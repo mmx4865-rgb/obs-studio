@@ -7,6 +7,8 @@
 
 #include "wasapi-output.h"
 
+#include <avrt.h>
+
 #define ACTUALLY_DEFINE_GUID(name, l, w1, w2, b1, b2, b3, b4, b5, b6, b7, b8) \
 	EXTERN_C const GUID DECLSPEC_SELECTANY name = {l, w1, w2, {b1, b2, b3, b4, b5, b6, b7, b8}}
 
@@ -22,6 +24,7 @@ ACTUALLY_DEFINE_GUID(CLSID_MMDeviceEnumerator, 0xBCDE0395, 0xE52F, 0x467C, 0x8E,
 ACTUALLY_DEFINE_GUID(IID_IMMDeviceEnumerator, 0xA95664D2, 0x9614, 0x4F35, 0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17,
 		     0xE6);
 ACTUALLY_DEFINE_GUID(IID_IAudioClient, 0x1CB9AD4C, 0xDBFA, 0x4C32, 0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2);
+ACTUALLY_DEFINE_GUID(IID_IAudioClient3, 0x7ED4EE07, 0x8E67, 0x4CD4, 0x8C, 0x1A, 0x2B, 0x7A, 0x59, 0x87, 0xAD, 0x42);
 ACTUALLY_DEFINE_GUID(IID_IAudioRenderClient, 0xF294ACFC, 0x3146, 0x4483, 0xA7, 0xBF, 0xAD, 0xDC, 0xA7, 0xC2, 0x60,
 		     0xE2);
 
@@ -45,6 +48,19 @@ struct audio_monitor {
 
 	DARRAY(float) buf;
 	SRWLOCK playback_mutex;
+
+	/* Low-latency mode (audio buffer size < 1024): the device runs an IAudioClient3 shared
+	 * stream with a short engine period; audio is queued in ll_fifo and written by an
+	 * event-driven render thread. Otherwise audio is written directly, as in stock OBS. */
+	bool ll;
+	UINT32 ll_period;        /* engine period, frames */
+	UINT32 ll_buffer_frames; /* device buffer size, frames */
+	HANDLE ll_event;
+	HANDLE ll_thread;
+	volatile long ll_stop;
+	volatile long ll_failed;
+	SRWLOCK ll_lock; /* guards ll_fifo */
+	struct deque ll_fifo;
 };
 
 /* #define DEBUG_AUDIO */
@@ -145,6 +161,152 @@ static enum speaker_layout convert_speaker_layout(DWORD layout, WORD channels)
 	return (enum speaker_layout)channels;
 }
 
+/* ------------------------------------------------------------------------------------------ */
+/* Low-latency monitoring                                                                      */
+
+/* Tries an IAudioClient3 shared stream whose engine period matches the audio buffer size the
+ * user chose. Returns false (client untouched) when the setting is the default 1024, or the
+ * device/OS does not offer a shorter period - the caller then uses the standard Initialize. */
+static bool try_init_low_latency(struct audio_monitor *monitor, WAVEFORMATEX *wfex)
+{
+	const uint32_t block = audio_output_get_block_frames();
+	if (block >= AUDIO_OUTPUT_FRAMES_MAX)
+		return false;
+
+	IAudioClient3 *c3 = NULL;
+	HRESULT hr = monitor->client->lpVtbl->QueryInterface(monitor->client, &IID_IAudioClient3, (void **)&c3);
+	if (FAILED(hr) || !c3)
+		return false;
+
+	bool ok = false;
+	UINT32 def = 0, fund = 0, minp = 0, maxp = 0;
+	hr = c3->lpVtbl->GetSharedModeEnginePeriod(c3, wfex, &def, &fund, &minp, &maxp);
+	if (SUCCEEDED(hr) && fund && minp < def) {
+		const uint32_t obs_rate = audio_output_get_sample_rate(obs->audio.audio);
+		uint64_t want = util_mul_div64(block, wfex->nSamplesPerSec, obs_rate ? obs_rate : 48000);
+		UINT32 period = (UINT32)(((want + fund - 1) / fund) * fund);
+		if (period < minp)
+			period = minp;
+		if (period > maxp)
+			period = maxp;
+
+		if (period < def) {
+			HANDLE ev = CreateEvent(NULL, FALSE, FALSE, NULL);
+			hr = ev ? c3->lpVtbl->InitializeSharedAudioStream(c3, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, period,
+									     wfex, NULL)
+				: E_FAIL;
+			if (SUCCEEDED(hr))
+				hr = monitor->client->lpVtbl->SetEventHandle(monitor->client, ev);
+			if (SUCCEEDED(hr)) {
+				monitor->ll_event = ev;
+				monitor->ll_period = period;
+				InitializeSRWLock(&monitor->ll_lock);
+				ok = true;
+				info("low-latency output: period %u frames (%.2f ms, default %.2f ms)", period,
+				     period * 1000.0 / wfex->nSamplesPerSec, def * 1000.0 / wfex->nSamplesPerSec);
+			} else {
+				if (ev)
+					CloseHandle(ev);
+				info("low-latency output not available (%08lX), using default", hr);
+			}
+		}
+	}
+	c3->lpVtbl->Release(c3);
+	return ok;
+}
+
+/* Event-driven writer. Keeps the queue as short as the incoming audio allows: once per second
+ * it looks at the smallest queue level seen and drops anything permanently queued beyond two
+ * periods (e.g. from clock drift between the input and output devices). */
+static DWORD WINAPI ll_render_thread(LPVOID param)
+{
+	struct audio_monitor *monitor = param;
+	DWORD task = 0;
+	HANDLE mm = AvSetMmThreadCharacteristicsW(L"Pro Audio", &task);
+	const size_t frame_bytes = monitor->channels * sizeof(float);
+	const uint64_t window = monitor->sample_rate; /* frames per second */
+	uint64_t seen = 0;
+	size_t min_fill = SIZE_MAX;
+
+	while (!os_atomic_load_long(&monitor->ll_stop)) {
+		WaitForSingleObject(monitor->ll_event, 200);
+		if (os_atomic_load_long(&monitor->ll_stop))
+			break;
+
+		UINT32 pad = 0;
+		HRESULT hr = monitor->client->lpVtbl->GetCurrentPadding(monitor->client, &pad);
+		if (FAILED(hr)) {
+			os_atomic_set_long(&monitor->ll_failed, 1);
+			break;
+		}
+		const UINT32 room = monitor->ll_buffer_frames > pad ? monitor->ll_buffer_frames - pad : 0;
+
+		AcquireSRWLockExclusive(&monitor->ll_lock);
+		size_t fill = monitor->ll_fifo.size / frame_bytes;
+		if (fill < min_fill)
+			min_fill = fill;
+		seen += monitor->ll_period;
+		if (seen >= window) {
+			const size_t keep = 2 * (size_t)monitor->ll_period;
+			if (min_fill != SIZE_MAX && min_fill > keep) {
+				deque_pop_front(&monitor->ll_fifo, NULL, (min_fill - keep) * frame_bytes);
+				fill -= min_fill - keep;
+			}
+			seen = 0;
+			min_fill = SIZE_MAX;
+		}
+
+		const UINT32 n = (UINT32)(fill < room ? fill : room);
+		if (n) {
+			BYTE *out = NULL;
+			hr = monitor->render->lpVtbl->GetBuffer(monitor->render, n, &out);
+			if (SUCCEEDED(hr)) {
+				deque_pop_front(&monitor->ll_fifo, out, n * frame_bytes);
+				hr = monitor->render->lpVtbl->ReleaseBuffer(monitor->render, n, 0);
+			}
+		}
+		ReleaseSRWLockExclusive(&monitor->ll_lock);
+
+		if (FAILED(hr)) {
+			os_atomic_set_long(&monitor->ll_failed, 1);
+			break;
+		}
+	}
+
+	if (mm)
+		AvRevertMmThreadCharacteristics(mm);
+	return 0;
+}
+
+/* Only called once the monitor struct is at its final address. */
+static void ll_start(struct audio_monitor *monitor)
+{
+	if (!monitor->ll || monitor->ll_thread)
+		return;
+	os_atomic_set_long(&monitor->ll_stop, 0);
+	os_atomic_set_long(&monitor->ll_failed, 0);
+	monitor->ll_thread = CreateThread(NULL, 0, ll_render_thread, monitor, 0, NULL);
+	if (!monitor->ll_thread)
+		warn("could not start low-latency render thread");
+}
+
+static void ll_stop(struct audio_monitor *monitor)
+{
+	if (monitor->ll_thread) {
+		os_atomic_set_long(&monitor->ll_stop, 1);
+		SetEvent(monitor->ll_event);
+		WaitForSingleObject(monitor->ll_thread, INFINITE);
+		CloseHandle(monitor->ll_thread);
+		monitor->ll_thread = NULL;
+	}
+	if (monitor->ll_event) {
+		CloseHandle(monitor->ll_event);
+		monitor->ll_event = NULL;
+	}
+	deque_free(&monitor->ll_fifo);
+	monitor->ll = false;
+}
+
 static bool audio_monitor_init_wasapi(struct audio_monitor *monitor)
 {
 	bool success = false;
@@ -194,10 +356,14 @@ static bool audio_monitor_init_wasapi(struct audio_monitor *monitor)
 		goto fail;
 	}
 
-	hr = monitor->client->lpVtbl->Initialize(monitor->client, AUDCLNT_SHAREMODE_SHARED, 0, 10000000, 0, wfex, NULL);
-	if (FAILED(hr)) {
-		warn("%s: Failed to initialize: %08lX", __FUNCTION__, hr);
-		goto fail;
+	monitor->ll = try_init_low_latency(monitor, wfex);
+	if (!monitor->ll) {
+		hr = monitor->client->lpVtbl->Initialize(monitor->client, AUDCLNT_SHAREMODE_SHARED, 0, 10000000, 0,
+							 wfex, NULL);
+		if (FAILED(hr)) {
+			warn("%s: Failed to initialize: %08lX", __FUNCTION__, hr);
+			goto fail;
+		}
 	}
 
 	/* ------------------------------------------ *
@@ -231,6 +397,7 @@ static bool audio_monitor_init_wasapi(struct audio_monitor *monitor)
 		warn("%s: Failed to get buffer size: %08lX", __FUNCTION__, hr);
 		goto fail;
 	}
+	monitor->ll_buffer_frames = frames;
 
 	hr = monitor->client->lpVtbl->GetService(monitor->client, &IID_IAudioRenderClient, (void **)&monitor->render);
 	if (FAILED(hr)) {
@@ -255,6 +422,8 @@ fail:
 
 static void audio_monitor_free_for_reconnect(struct audio_monitor *monitor)
 {
+	ll_stop(monitor);
+
 	if (monitor->client)
 		monitor->client->lpVtbl->Stop(monitor->client);
 
@@ -293,8 +462,14 @@ static void on_audio_playback(void *param, obs_source_t *source, const struct au
 		goto unlock;
 	}
 
-	if (!monitor->client && !audio_monitor_init_wasapi(monitor)) {
+	if (os_atomic_load_long(&monitor->ll_failed)) {
 		goto free_for_reconnect;
+	}
+
+	if (!monitor->client) {
+		if (!audio_monitor_init_wasapi(monitor))
+			goto free_for_reconnect;
+		ll_start(monitor);
 	}
 
 	success = audio_resampler_resample(monitor->resampler, resample_data, &resample_frames, &ts_offset,
@@ -308,6 +483,11 @@ static void on_audio_playback(void *param, obs_source_t *source, const struct au
 	if (FAILED(hr)) {
 		goto free_for_reconnect;
 	}
+	if (monitor->ll) {
+		AcquireSRWLockShared(&monitor->ll_lock);
+		pad += (UINT32)(monitor->ll_fifo.size / (monitor->channels * sizeof(float)));
+		ReleaseSRWLockShared(&monitor->ll_lock);
+	}
 
 	bool decouple_audio = source->async_unbuffered && source->async_decoupled;
 
@@ -317,6 +497,22 @@ static void on_audio_playback(void *param, obs_source_t *source, const struct au
 		if (!process_audio_delay(monitor, (float **)(&resample_data[0]), &resample_frames, ts, pad)) {
 			goto unlock;
 		}
+	}
+
+	if (monitor->ll) {
+		/* queue for the render thread (volume / mute applied here, like below) */
+		float *data = (float *)resample_data[0];
+		const size_t count = (size_t)resample_frames * monitor->channels;
+		if (muted) {
+			memset(data, 0, count * sizeof(float));
+		} else if (!close_float(vol, 1.0f, EPSILON)) {
+			for (size_t i = 0; i < count; i++)
+				data[i] *= vol;
+		}
+		AcquireSRWLockExclusive(&monitor->ll_lock);
+		deque_push_back(&monitor->ll_fifo, data, count * sizeof(float));
+		ReleaseSRWLockExclusive(&monitor->ll_lock);
+		goto unlock;
 	}
 
 	IAudioRenderClient *const render = monitor->render;
@@ -358,6 +554,8 @@ static inline void audio_monitor_free(struct audio_monitor *monitor)
 	if (monitor->source) {
 		obs_source_remove_audio_capture_callback(monitor->source, on_audio_playback, monitor);
 	}
+
+	ll_stop(monitor);
 
 	if (monitor->client)
 		monitor->client->lpVtbl->Stop(monitor->client);
@@ -404,6 +602,7 @@ static void audio_monitor_init_final(struct audio_monitor *monitor)
 		return;
 
 	monitor->source_has_video = (monitor->source->info.output_flags & OBS_SOURCE_VIDEO) != 0;
+	ll_start(monitor);
 	obs_source_add_audio_capture_callback(monitor->source, on_audio_playback, monitor);
 }
 
