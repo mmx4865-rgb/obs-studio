@@ -7,3 +7,12 @@
 [submodule "plugins/obs-websocket"]
 	path = plugins/obs-websocket
 	url = https://github.com/obsproject/obs-websocket.git
+[submodule "deps/vst3sdk/base"]
+	path = deps/vst3sdk/base
+	url = https://github.com/steinbergmedia/vst3_base.git
+[submodule "deps/vst3sdk/pluginterfaces"]
+	path = deps/vst3sdk/pluginterfaces
+	url = https://github.com/steinbergmedia/vst3_pluginterfaces.git
+[submodule "deps/vst3sdk/public.sdk"]
+	path = deps/vst3sdk/public.sdk
+	url = https://github.com/steinbergmedia/vst3_public_sdk.git

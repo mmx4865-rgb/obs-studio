@@ -1,0 +1,106 @@
+/******************************************************************************
+    VST 3 host for OBS audio filters.
+    Copyright (C) 2026
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 2 of the License, or
+    (at your option) any later version.
+******************************************************************************/
+#pragma once
+
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "pluginterfaces/vst/ivstaudioprocessor.h"
+#include "pluginterfaces/vst/ivstcomponent.h"
+#include "pluginterfaces/vst/ivstprocesscontext.h"
+#include "pluginterfaces/vst/ivsteditcontroller.h"
+#include "public.sdk/source/vst/hosting/module.h"
+#include "public.sdk/source/vst/hosting/parameterchanges.h"
+#include "public.sdk/source/vst/hosting/plugprovider.h"
+#include "public.sdk/source/vst/hosting/processdata.h"
+
+/* Receives parameter edits from the plugin's controller/editor (UI thread) and hands them to
+ * the processor on the audio thread. */
+class Vst3ComponentHandler : public Steinberg::Vst::IComponentHandler {
+public:
+	Steinberg::tresult PLUGIN_API beginEdit(Steinberg::Vst::ParamID) override { return Steinberg::kResultOk; }
+	Steinberg::tresult PLUGIN_API performEdit(Steinberg::Vst::ParamID id,
+						  Steinberg::Vst::ParamValue value) override;
+	Steinberg::tresult PLUGIN_API endEdit(Steinberg::Vst::ParamID) override { return Steinberg::kResultOk; }
+	Steinberg::tresult PLUGIN_API restartComponent(Steinberg::int32 flags) override;
+
+	Steinberg::tresult PLUGIN_API queryInterface(const Steinberg::TUID iid, void **obj) override;
+	Steinberg::uint32 PLUGIN_API addRef() override { return 1; }
+	Steinberg::uint32 PLUGIN_API release() override { return 1; }
+
+	/* Audio thread: move pending edits into `out`. Never blocks. */
+	void drain(Steinberg::Vst::ParameterChanges &out);
+
+	std::atomic<bool> latencyChanged{false};
+
+private:
+	std::mutex mutex;
+	std::vector<std::pair<Steinberg::Vst::ParamID, Steinberg::Vst::ParamValue>> pending;
+};
+
+class Vst3Host {
+public:
+	Vst3Host();
+	~Vst3Host();
+
+	/* UI thread. Returns false and fills `error` on failure. */
+	bool load(const std::string &path, double sampleRate, int obsChannels, std::string &error);
+	void unload();
+
+	bool loaded() const { return isLoaded.load(); }
+	const std::string &path() const { return modulePath; }
+	std::string pluginName() const;
+	int latencySamples() const;
+
+	/* State as opaque byte blobs (component + controller). UI thread. */
+	bool getState(std::vector<char> &component, std::vector<char> &controller);
+	bool setState(const std::vector<char> &component, const std::vector<char> &controller);
+
+	/* Audio thread. Planar float32, processed in place. Never blocks: if the plugin is being
+	 * (un)loaded the audio passes through untouched. */
+	void process(float **planes, uint32_t frames, int channels);
+
+	Steinberg::IPtr<Steinberg::Vst::IEditController> controller() const { return editController; }
+
+	static constexpr int kMaxBlock = 4096;
+
+private:
+	bool setupBuses(int obsChannels);
+	void shutdownLocked();
+
+	std::mutex lock;
+	std::atomic<bool> isLoaded{false};
+	std::string modulePath;
+	double rate = 48000.0;
+
+	VST3::Hosting::Module::Ptr module;
+	Steinberg::IPtr<Steinberg::Vst::PlugProvider> provider;
+	Steinberg::IPtr<Steinberg::Vst::IComponent> component;
+	Steinberg::IPtr<Steinberg::Vst::IAudioProcessor> processor;
+	Steinberg::IPtr<Steinberg::Vst::IEditController> editController;
+	Vst3ComponentHandler handler;
+
+	Steinberg::Vst::HostProcessData data;
+	Steinberg::Vst::ParameterChanges inChanges;
+	Steinberg::Vst::ProcessContext context{};
+	int inChannels = 0;
+	int outChannels = 0;
+	bool hasInput = false;
+};
+
+/* Call once at module load / unload. */
+void vst3_host_global_init();
+void vst3_host_global_free();
+
+/* Standard VST3 locations for this OS plus $VST3_PATH. Returns {display name, path}. */
+std::vector<std::pair<std::string, std::string>> vst3_scan_plugins();

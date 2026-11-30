@@ -1,0 +1,389 @@
+/******************************************************************************
+    VST 3 host for OBS audio filters.
+    Copyright (C) 2026
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 2 of the License, or
+    (at your option) any later version.
+******************************************************************************/
+#include "vst3-host.hpp"
+
+#include <obs-module.h>
+#include <util/platform.h>
+
+#include <algorithm>
+#include <cstring>
+#include <filesystem>
+#include <set>
+
+#include "public.sdk/source/common/memorystream.h"
+#include "public.sdk/source/vst/hosting/hostclasses.h"
+
+using namespace Steinberg;
+using namespace Steinberg::Vst;
+
+/* ------------------------------------------------------------------------------------------ */
+/* Component handler                                                                           */
+
+tresult PLUGIN_API Vst3ComponentHandler::performEdit(ParamID id, ParamValue value)
+{
+	std::lock_guard<std::mutex> g(mutex);
+	pending.emplace_back(id, value);
+	return kResultOk;
+}
+
+tresult PLUGIN_API Vst3ComponentHandler::restartComponent(int32 flags)
+{
+	if (flags & kLatencyChanged)
+		latencyChanged = true;
+	return kResultOk;
+}
+
+tresult PLUGIN_API Vst3ComponentHandler::queryInterface(const TUID iid, void **obj)
+{
+	if (FUnknownPrivate::iidEqual(iid, IComponentHandler::iid) || FUnknownPrivate::iidEqual(iid, FUnknown::iid)) {
+		*obj = this;
+		return kResultOk;
+	}
+	*obj = nullptr;
+	return kNoInterface;
+}
+
+void Vst3ComponentHandler::drain(ParameterChanges &out)
+{
+	std::unique_lock<std::mutex> g(mutex, std::try_to_lock);
+	if (!g.owns_lock() || pending.empty())
+		return;
+	for (auto &[id, value] : pending) {
+		int32 idx = 0;
+		if (auto *q = out.addParameterData(id, idx)) {
+			int32 pi = 0;
+			q->addPoint(0, value, pi);
+		}
+	}
+	pending.clear();
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Global host context                                                                         */
+
+static HostApplication *g_hostApp = nullptr;
+
+void vst3_host_global_init()
+{
+	if (!g_hostApp) {
+		g_hostApp = new HostApplication();
+		PluginContextFactory::instance().setPluginContext(g_hostApp);
+	}
+}
+
+void vst3_host_global_free()
+{
+	PluginContextFactory::instance().setPluginContext(nullptr);
+	delete g_hostApp;
+	g_hostApp = nullptr;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Host                                                                                        */
+
+Vst3Host::Vst3Host() : inChanges(64) {}
+
+Vst3Host::~Vst3Host()
+{
+	unload();
+}
+
+std::string Vst3Host::pluginName() const
+{
+	if (provider)
+		return provider->getClassInfo().name();
+	return {};
+}
+
+int Vst3Host::latencySamples() const
+{
+	return processor ? (int)processor->getLatencySamples() : 0;
+}
+
+bool Vst3Host::setupBuses(int obsChannels)
+{
+	const int32 nIn = component->getBusCount(kAudio, kInput);
+	const int32 nOut = component->getBusCount(kAudio, kOutput);
+	if (nOut < 1)
+		return false;
+	hasInput = nIn > 0;
+
+	/* Prefer an arrangement matching OBS (mono or stereo); fall back to whatever the plugin
+	 * proposes. Extra OBS channels (e.g. 5.1) beyond the plugin's bus pass through. */
+	SpeakerArrangement want = obsChannels == 1 ? SpeakerArr::kMono : SpeakerArr::kStereo;
+	std::vector<SpeakerArrangement> ins(std::max(nIn, 0), SpeakerArr::kEmpty);
+	std::vector<SpeakerArrangement> outs(nOut, SpeakerArr::kEmpty);
+	if (hasInput)
+		ins[0] = want;
+	outs[0] = want;
+	if (processor->setBusArrangements(ins.data(), nIn, outs.data(), nOut) != kResultTrue) {
+		SpeakerArrangement alt = want == SpeakerArr::kMono ? SpeakerArr::kStereo : SpeakerArr::kMono;
+		if (hasInput)
+			ins[0] = alt;
+		outs[0] = alt;
+		processor->setBusArrangements(ins.data(), nIn, outs.data(), nOut);
+	}
+
+	SpeakerArrangement arr = 0;
+	if (hasInput && processor->getBusArrangement(kInput, 0, arr) == kResultTrue)
+		inChannels = SpeakerArr::getChannelCount(arr);
+	if (processor->getBusArrangement(kOutput, 0, arr) == kResultTrue)
+		outChannels = SpeakerArr::getChannelCount(arr);
+
+	/* Only the main buses are used; side-chains etc. stay inactive. */
+	if (hasInput)
+		component->activateBus(kAudio, kInput, 0, true);
+	component->activateBus(kAudio, kOutput, 0, true);
+	return outChannels > 0;
+}
+
+bool Vst3Host::load(const std::string &path, double sampleRate, int obsChannels, std::string &error)
+{
+	unload();
+	std::lock_guard<std::mutex> g(lock);
+
+	module = VST3::Hosting::Module::create(path, error);
+	if (!module) {
+		if (error.empty())
+			error = "could not load module";
+		return false;
+	}
+
+	const VST3::Hosting::ClassInfo *fx = nullptr;
+	auto infos = module->getFactory().classInfos();
+	for (auto &ci : infos) {
+		if (ci.category() == kVstAudioEffectClass) {
+			fx = &ci;
+			break;
+		}
+	}
+	if (!fx) {
+		error = "no audio effect class in module";
+		shutdownLocked();
+		return false;
+	}
+
+	provider = owned(new PlugProvider(module->getFactory(), *fx, true));
+	if (!provider->initialize()) {
+		error = "plugin failed to initialize";
+		shutdownLocked();
+		return false;
+	}
+	component = provider->getComponentPtr();
+	editController = provider->getControllerPtr();
+	processor = FUnknownPtr<IAudioProcessor>(component);
+	if (!component || !processor) {
+		error = "plugin has no audio processor";
+		shutdownLocked();
+		return false;
+	}
+	if (editController)
+		editController->setComponentHandler(&handler);
+
+	rate = sampleRate;
+	if (!setupBuses(obsChannels)) {
+		error = "unsupported bus layout";
+		shutdownLocked();
+		return false;
+	}
+	if (processor->canProcessSampleSize(kSample32) != kResultTrue) {
+		error = "plugin does not support 32-bit float processing";
+		shutdownLocked();
+		return false;
+	}
+
+	ProcessSetup setup{kRealtime, kSample32, kMaxBlock, sampleRate};
+	if (processor->setupProcessing(setup) != kResultOk) {
+		error = "setupProcessing failed";
+		shutdownLocked();
+		return false;
+	}
+	if (component->setActive(true) != kResultOk) {
+		error = "setActive failed";
+		shutdownLocked();
+		return false;
+	}
+	data.prepare(*component, kMaxBlock, kSample32);
+	data.inputParameterChanges = &inChanges;
+	data.processMode = kRealtime;
+	data.symbolicSampleSize = kSample32;
+	std::memset(&context, 0, sizeof(context));
+	context.sampleRate = sampleRate;
+	context.state = ProcessContext::kPlaying;
+	data.processContext = &context;
+	processor->setProcessing(true);
+
+	modulePath = path;
+	isLoaded = true;
+	blog(LOG_INFO, "[VST3] loaded '%s' (%s), in %d ch / out %d ch, latency %d samples",
+	     provider->getClassInfo().name().c_str(), path.c_str(), inChannels, outChannels, latencySamples());
+	return true;
+}
+
+void Vst3Host::shutdownLocked()
+{
+	isLoaded = false;
+	if (processor)
+		processor->setProcessing(false);
+	if (component)
+		component->setActive(false);
+	data.unprepare();
+	if (editController)
+		editController->setComponentHandler(nullptr);
+	processor = nullptr;
+	editController = nullptr;
+	component = nullptr;
+	provider = nullptr; // terminates & disconnects component/controller
+	module = nullptr;
+	modulePath.clear();
+	inChannels = outChannels = 0;
+}
+
+void Vst3Host::unload()
+{
+	std::lock_guard<std::mutex> g(lock);
+	if (module)
+		shutdownLocked();
+}
+
+void Vst3Host::process(float **planes, uint32_t frames, int channels)
+{
+	std::unique_lock<std::mutex> g(lock, std::try_to_lock);
+	if (!g.owns_lock() || !isLoaded)
+		return;
+
+	AudioBusBuffers *in = hasInput ? data.inputs : nullptr;
+	AudioBusBuffers *out = data.outputs;
+	uint32_t done = 0;
+	while (done < frames) {
+		const int32 n = (int32)std::min<uint32_t>(frames - done, kMaxBlock);
+
+		if (in) {
+			for (int c = 0; c < inChannels; c++) {
+				const int src = std::min(c, channels - 1); // mono OBS -> stereo plugin: duplicate
+				std::memcpy(in[0].channelBuffers32[c], planes[src] + done, n * sizeof(float));
+			}
+			in[0].silenceFlags = 0;
+		}
+
+		inChanges.clearQueue();
+		handler.drain(inChanges);
+		data.numSamples = n;
+		context.projectTimeSamples += n;
+
+		if (processor->process(data) == kResultOk) {
+			const int copy = std::min(outChannels, channels);
+			for (int c = 0; c < copy; c++)
+				std::memcpy(planes[c] + done, out[0].channelBuffers32[c], n * sizeof(float));
+			/* stereo plugin on a mono-to-many layout is impossible here; if OBS has more
+			 * channels than the plugin outputs, they pass through unchanged. */
+		}
+		done += (uint32_t)n;
+	}
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* State                                                                                       */
+
+static void stream_to_vector(MemoryStream &s, std::vector<char> &out)
+{
+	int64 size = 0;
+	s.seek(0, IBStream::kIBSeekEnd, &size);
+	out.assign(s.getData(), s.getData() + size);
+}
+
+bool Vst3Host::getState(std::vector<char> &comp, std::vector<char> &ctrl)
+{
+	std::lock_guard<std::mutex> g(lock);
+	if (!isLoaded)
+		return false;
+	MemoryStream cs;
+	if (component->getState(&cs) != kResultOk)
+		return false;
+	stream_to_vector(cs, comp);
+	ctrl.clear();
+	if (editController && FUnknownPtr<IComponent>(editController).getInterface() != component.get()) {
+		MemoryStream es;
+		if (editController->getState(&es) == kResultOk)
+			stream_to_vector(es, ctrl);
+	}
+	return true;
+}
+
+bool Vst3Host::setState(const std::vector<char> &comp, const std::vector<char> &ctrl)
+{
+	std::lock_guard<std::mutex> g(lock);
+	if (!isLoaded || comp.empty())
+		return false;
+	processor->setProcessing(false);
+	MemoryStream cs((void *)comp.data(), (TSize)comp.size());
+	bool ok = component->setState(&cs) == kResultOk;
+	if (editController) {
+		cs.seek(0, IBStream::kIBSeekSet, nullptr);
+		editController->setComponentState(&cs);
+		if (!ctrl.empty()) {
+			MemoryStream es((void *)ctrl.data(), (TSize)ctrl.size());
+			editController->setState(&es);
+		}
+	}
+	processor->setProcessing(true);
+	return ok;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Scanning                                                                                    */
+
+std::vector<std::pair<std::string, std::string>> vst3_scan_plugins()
+{
+	std::vector<std::string> paths = VST3::Hosting::Module::getModulePaths();
+
+	if (const char *env = getenv("VST3_PATH")) {
+		namespace fs = std::filesystem;
+#ifdef _WIN32
+		const char sep = ';';
+#else
+		const char sep = ':';
+#endif
+		std::string list(env);
+		size_t pos = 0;
+		while (pos <= list.size()) {
+			size_t next = list.find(sep, pos);
+			std::string dir = list.substr(pos, next == std::string::npos ? std::string::npos : next - pos);
+			std::error_code ec;
+			if (!dir.empty() && fs::is_directory(dir, ec)) {
+				for (auto it = fs::recursive_directory_iterator(
+					     dir, fs::directory_options::follow_directory_symlink, ec);
+				     it != fs::recursive_directory_iterator(); it.increment(ec)) {
+					if (ec)
+						break;
+					if (it->path().extension() == ".vst3") {
+						paths.push_back(it->path().string());
+						it.disable_recursion_pending();
+					}
+				}
+			}
+			if (next == std::string::npos)
+				break;
+			pos = next + 1;
+		}
+	}
+
+	std::set<std::string> seen;
+	std::vector<std::pair<std::string, std::string>> result;
+	for (auto &p : paths) {
+		std::error_code ec;
+		std::string canon = std::filesystem::weakly_canonical(p, ec).string();
+		if (!seen.insert(ec ? p : canon).second)
+			continue;
+		result.emplace_back(std::filesystem::path(p).stem().string(), p);
+	}
+	std::sort(result.begin(), result.end(), [](auto &a, auto &b) { return a.first < b.first; });
+	return result;
+}
