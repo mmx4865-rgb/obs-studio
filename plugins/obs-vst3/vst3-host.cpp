@@ -20,6 +20,7 @@
 
 #include "public.sdk/source/common/memorystream.h"
 #include "public.sdk/source/vst/hosting/hostclasses.h"
+#include "public.sdk/source/vst/utility/stringconvert.h"
 
 using namespace Steinberg;
 using namespace Steinberg::Vst;
@@ -108,13 +109,22 @@ int Vst3Host::latencySamples() const
 	return processor ? (int)processor->getLatencySamples() : 0;
 }
 
-bool Vst3Host::setupBuses(int obsChannels)
+bool Vst3Host::setupBuses(int obsChannels, int wantOutBus)
 {
 	const int32 nIn = component->getBusCount(kAudio, kInput);
 	const int32 nOut = component->getBusCount(kAudio, kOutput);
 	if (nOut < 1)
 		return false;
 	hasInput = nIn > 0;
+
+	outNames.clear();
+	for (int32 i = 0; i < nOut; i++) {
+		BusInfo bi{};
+		component->getBusInfo(kAudio, kOutput, i, bi);
+		std::string n = Steinberg::Vst::StringConvert::convert(bi.name);
+		outNames.push_back(n.empty() ? "Output " + std::to_string(i + 1) : n);
+	}
+	outBus = (wantOutBus >= 0 && wantOutBus < nOut) ? wantOutBus : 0;
 
 	/* Prefer an arrangement matching OBS (mono or stereo); fall back to whatever the plugin
 	 * proposes. Extra OBS channels (e.g. 5.1) beyond the plugin's bus pass through. */
@@ -124,29 +134,37 @@ bool Vst3Host::setupBuses(int obsChannels)
 	if (hasInput)
 		ins[0] = want;
 	outs[0] = want;
+	outs[outBus] = want;
 	if (processor->setBusArrangements(ins.data(), nIn, outs.data(), nOut) != kResultTrue) {
 		SpeakerArrangement alt = want == SpeakerArr::kMono ? SpeakerArr::kStereo : SpeakerArr::kMono;
 		if (hasInput)
 			ins[0] = alt;
 		outs[0] = alt;
-		processor->setBusArrangements(ins.data(), nIn, outs.data(), nOut);
+		outs[outBus] = alt;
+		if (processor->setBusArrangements(ins.data(), nIn, outs.data(), nOut) != kResultTrue) {
+			/* keep whatever the plug-in proposes for the other buses */
+			for (int32 i = 0; i < nOut; i++)
+				processor->getBusArrangement(kOutput, i, outs[i]);
+		}
 	}
 
 	SpeakerArrangement arr = 0;
 	if (hasInput && processor->getBusArrangement(kInput, 0, arr) == kResultTrue)
 		inChannels = SpeakerArr::getChannelCount(arr);
-	if (processor->getBusArrangement(kOutput, 0, arr) == kResultTrue)
+	if (processor->getBusArrangement(kOutput, outBus, arr) == kResultTrue)
 		outChannels = SpeakerArr::getChannelCount(arr);
 
-	/* Only the main buses are used; side-chains etc. stay inactive. */
+	/* Main input, main output and the selected output are used; side-chains etc. stay off. */
 	if (hasInput)
 		component->activateBus(kAudio, kInput, 0, true);
 	component->activateBus(kAudio, kOutput, 0, true);
+	if (outBus != 0)
+		component->activateBus(kAudio, kOutput, outBus, true);
 	return outChannels > 0;
 }
 
 bool Vst3Host::load(const std::string &path, const std::string &classUid, double sampleRate, int obsChannels,
-		    std::string &error)
+		    std::string &error, int outputBus)
 {
 	unload();
 	std::lock_guard<std::mutex> g(lock);
@@ -192,7 +210,7 @@ bool Vst3Host::load(const std::string &path, const std::string &classUid, double
 		editController->setComponentHandler(&handler);
 
 	rate = sampleRate;
-	if (!setupBuses(obsChannels)) {
+	if (!setupBuses(obsChannels, outputBus)) {
 		error = "unsupported bus layout";
 		shutdownLocked();
 		return false;
@@ -227,8 +245,9 @@ bool Vst3Host::load(const std::string &path, const std::string &classUid, double
 	modulePath = path;
 	loadedUid = fx->ID().toString();
 	isLoaded = true;
-	blog(LOG_INFO, "[VST3] loaded '%s' (%s), in %d ch / out %d ch, latency %d samples",
-	     provider->getClassInfo().name().c_str(), path.c_str(), inChannels, outChannels, latencySamples());
+	blog(LOG_INFO, "[VST3] loaded '%s' (%s), in %d ch / out '%s' %d ch (%zu output bus(es)), latency %d samples",
+	     provider->getClassInfo().name().c_str(), path.c_str(), inChannels, outNames[outBus].c_str(), outChannels,
+	     outNames.size(), latencySamples());
 	return true;
 }
 
@@ -250,6 +269,8 @@ void Vst3Host::shutdownLocked()
 	modulePath.clear();
 	loadedUid.clear();
 	inChannels = outChannels = 0;
+	outBus = 0;
+	outNames.clear();
 }
 
 void Vst3Host::unload()
@@ -287,7 +308,10 @@ void Vst3Host::process(float **planes, uint32_t frames, int channels)
 		if (processor->process(data) == kResultOk) {
 			const int copy = std::min(outChannels, channels);
 			for (int c = 0; c < copy; c++)
-				std::memcpy(planes[c] + done, out[0].channelBuffers32[c], n * sizeof(float));
+				std::memcpy(planes[c] + done, out[outBus].channelBuffers32[c], n * sizeof(float));
+			/* mono bus on stereo OBS: put it in both channels */
+			for (int c = copy; c < channels && outChannels == 1; c++)
+				std::memcpy(planes[c] + done, out[outBus].channelBuffers32[0], n * sizeof(float));
 			/* stereo plugin on a mono-to-many layout is impossible here; if OBS has more
 			 * channels than the plugin outputs, they pass through unchanged. */
 		}

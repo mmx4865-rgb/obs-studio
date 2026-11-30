@@ -31,6 +31,7 @@ MODULE_EXPORT const char *obs_module_description(void)
 
 #define S_PLUGIN "plugin"           /* "<module path>|<class uid>" */
 #define S_PLUGIN_PATH "plugin_path" /* legacy (module path only) */
+#define S_OUTPUT_BUS "output_bus" /* which of the plug-in's output buses feeds OBS */
 #define S_STATE_PATH "state_path" /* plugin id the saved state belongs to */
 #define S_STATE_COMPONENT "state_component"
 #define S_STATE_CONTROLLER "state_controller"
@@ -114,8 +115,27 @@ static void vst3_update(void *data, obs_data_t *settings)
 		f->error.clear();
 		return;
 	}
-	if (f->host.loaded() && f->host.path() == path && (uid.empty() || f->host.classUid() == uid))
+	const int out_bus = (int)obs_data_get_int(settings, S_OUTPUT_BUS);
+	const bool same_plugin = f->host.loaded() && f->host.path() == path && (uid.empty() || f->host.classUid() == uid);
+	if (same_plugin && f->host.outputBus() == out_bus)
 		return;
+
+	/* Only the output bus changed: reconnect, keeping the plug-in's current state. */
+	if (same_plugin) {
+		std::vector<char> comp, ctrl;
+		const bool had_state = f->host.getState(comp, ctrl);
+		close_editor(f);
+		audio_t *a = obs_get_audio();
+		f->error.clear();
+		if (!f->host.load(path, uid, (double)audio_output_get_sample_rate(a), (int)audio_output_get_channels(a),
+				  f->error, out_bus)) {
+			blog(LOG_WARNING, "[VST3] '%s': %s", path.c_str(), f->error.c_str());
+			return;
+		}
+		if (had_state)
+			f->host.setState(comp, ctrl);
+		return;
+	}
 
 	close_editor(f);
 	audio_t *audio = obs_get_audio();
@@ -123,7 +143,7 @@ static void vst3_update(void *data, obs_data_t *settings)
 	const int channels = (int)audio_output_get_channels(audio);
 
 	f->error.clear();
-	if (!f->host.load(path, uid, rate, channels, f->error)) {
+	if (!f->host.load(path, uid, rate, channels, f->error, out_bus)) {
 		blog(LOG_WARNING, "[VST3] '%s': %s", path.c_str(), f->error.c_str());
 		return;
 	}
@@ -253,6 +273,15 @@ static obs_properties_t *vst3_properties(void *data)
 		obs_property_list_add_string(list, label.c_str(), make_id(e.path, e.uid).c_str());
 	}
 	obs_property_set_modified_callback2(list, plugin_changed, data);
+
+	/* Plug-ins with several outputs (e.g. SYNCROOM VST Bridge): choose the one that feeds OBS. */
+	if (f && f->host.loaded() && f->host.outputBusNames().size() > 1) {
+		obs_property_t *outs = obs_properties_add_list(props, S_OUTPUT_BUS, obs_module_text("Output"),
+							       OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+		const auto &names = f->host.outputBusNames();
+		for (size_t i = 0; i < names.size(); i++)
+			obs_property_list_add_int(outs, names[i].c_str(), (long long)i);
+	}
 
 	obs_properties_add_button(props, P_OPEN, obs_module_text("OpenEditor"), open_clicked);
 	obs_properties_add_button(props, P_CLOSE, obs_module_text("CloseEditor"), close_clicked);

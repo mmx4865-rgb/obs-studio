@@ -56,12 +56,15 @@ public:
 	/* UI thread. Returns false and fills `error` on failure. `classUid` picks one plug-in inside a
 	 * module that contains several (e.g. a Waves WaveShell); empty = first audio effect. */
 	bool load(const std::string &path, const std::string &classUid, double sampleRate, int obsChannels,
-		  std::string &error);
+		  std::string &error, int outputBus = 0);
 	void unload();
 
 	bool loaded() const { return isLoaded.load(); }
 	const std::string &path() const { return modulePath; }
 	const std::string &classUid() const { return loadedUid; }
+	/* Audio output buses the plug-in offers (names), and the one feeding OBS. */
+	const std::vector<std::string> &outputBusNames() const { return outNames; }
+	int outputBus() const { return outBus; }
 	std::string pluginName() const;
 	int latencySamples() const;
 
@@ -78,7 +81,7 @@ public:
 	static constexpr int kMaxBlock = 4096;
 
 private:
-	bool setupBuses(int obsChannels);
+	bool setupBuses(int obsChannels, int wantOutBus);
 	void shutdownLocked();
 
 	std::mutex lock;
@@ -98,7 +101,9 @@ private:
 	Steinberg::Vst::ParameterChanges inChanges;
 	Steinberg::Vst::ProcessContext context{};
 	int inChannels = 0;
-	int outChannels = 0;
+	int outChannels = 0; /* channels of the selected output bus */
+	int outBus = 0;      /* selected output bus */
+	std::vector<std::string> outNames;
 	bool hasInput = false;
 };
 
