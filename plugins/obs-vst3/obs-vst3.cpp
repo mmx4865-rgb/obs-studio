@@ -16,7 +16,9 @@
 #include <QPointer>
 #include <QThread>
 
+#include <atomic>
 #include <map>
+#include <vector>
 
 #include "vst3-editor.hpp"
 #include "vst3-host.hpp"
@@ -32,6 +34,7 @@ MODULE_EXPORT const char *obs_module_description(void)
 #define S_PLUGIN "plugin"           /* "<module path>|<class uid>" */
 #define S_PLUGIN_PATH "plugin_path" /* legacy (module path only) */
 #define S_OUTPUT_BUS "output_bus" /* which of the plug-in's output buses feeds OBS */
+#define S_DRY_MIX "dry_mix" /* add the unprocessed input to the plug-in's output */
 #define S_STATE_PATH "state_path" /* plugin id the saved state belongs to */
 #define S_STATE_COMPONENT "state_component"
 #define S_STATE_CONTROLLER "state_controller"
@@ -44,6 +47,8 @@ struct vst3_filter {
 	Vst3Host host;
 	QPointer<Vst3EditorWindow> editor;
 	std::string error;
+	std::atomic<bool> dry_mix{false};
+	std::vector<float> dry[MAX_AUDIO_CHANNELS]; // audio thread only
 };
 
 /* Runs `fn` on the Qt UI thread (synchronously when already there). */
@@ -105,6 +110,7 @@ static const char *vst3_name(void *)
 static void vst3_update(void *data, obs_data_t *settings)
 {
 	auto *f = static_cast<vst3_filter *>(data);
+	f->dry_mix = obs_data_get_bool(settings, S_DRY_MIX);
 	const std::string id = selected_id(settings);
 	std::string path, uid;
 	split_id(id, path, uid);
@@ -194,7 +200,20 @@ static struct obs_audio_data *vst3_filter_audio(void *data, struct obs_audio_dat
 {
 	auto *f = static_cast<vst3_filter *>(data);
 	const int channels = (int)audio_output_get_channels(obs_get_audio());
-	f->host.process(reinterpret_cast<float **>(audio->data), audio->frames, channels);
+	float **planes = reinterpret_cast<float **>(audio->data);
+	const bool dry = f->dry_mix && f->host.loaded();
+	if (dry) {
+		for (int c = 0; c < channels; c++)
+			if (planes[c])
+				f->dry[c].assign(planes[c], planes[c] + audio->frames);
+	}
+	f->host.process(planes, audio->frames, channels);
+	if (dry) {
+		for (int c = 0; c < channels; c++)
+			if (planes[c] && f->dry[c].size() == audio->frames)
+				for (uint32_t i = 0; i < audio->frames; i++)
+					planes[c][i] += f->dry[c][i];
+	}
 	return audio;
 }
 
@@ -282,6 +301,8 @@ static obs_properties_t *vst3_properties(void *data)
 		for (size_t i = 0; i < names.size(); i++)
 			obs_property_list_add_int(outs, names[i].c_str(), (long long)i);
 	}
+
+	obs_properties_add_bool(props, S_DRY_MIX, obs_module_text("DryMix"));
 
 	obs_properties_add_button(props, P_OPEN, obs_module_text("OpenEditor"), open_clicked);
 	obs_properties_add_button(props, P_CLOSE, obs_module_text("CloseEditor"), close_clicked);
