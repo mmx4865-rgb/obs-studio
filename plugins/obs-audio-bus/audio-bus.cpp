@@ -84,6 +84,29 @@ public:
 		}
 	}
 
+	/* Name of the Bus Return source currently attached, or "" if none. UI thread. */
+	std::string returnName()
+	{
+		std::lock_guard<std::mutex> g(mutex);
+		std::string n;
+		if (obs_source_t *src = ret ? obs_weak_source_get_source(ret) : nullptr) {
+			n = obs_source_get_name(src);
+			obs_source_release(src);
+		}
+		return n;
+	}
+
+	/* True if audio was written within the last second. */
+	bool recentlyActive()
+	{
+		std::lock_guard<std::mutex> g(mutex);
+		const uint64_t now = os_gettime_ns();
+		for (auto &[k, s] : sends)
+			if (s.written_end >= 0 && now - s.last_write_wall < 1000000000ULL)
+				return true;
+		return false;
+	}
+
 	void removeSend(const void *key)
 	{
 		std::lock_guard<std::mutex> g(mutex);
@@ -498,12 +521,47 @@ static bool add_return_names(void *param, obs_source_t *src)
 	return true;
 }
 
-static obs_properties_t *send_properties(void *)
+static std::string send_status(bus_send *s)
+{
+	std::shared_ptr<Bus> bus;
+	{
+		std::lock_guard<std::mutex> g(s->bus_mutex);
+		bus = s->bus;
+	}
+	if (!bus)
+		return obs_module_text("StatusNoName");
+	const std::string ret = bus->returnName();
+	if (ret.empty())
+		return std::string(obs_module_text("StatusNoReturn")) + " (\"" + bus->name + "\")";
+	std::string text = std::string(obs_module_text("StatusConnected")) + ": \"" + ret + "\"";
+	if (s->gain <= 0.0f)
+		text += "  -  " + std::string(obs_module_text("StatusLevelOff"));
+	else if (!bus->recentlyActive())
+		text += "  -  " + std::string(obs_module_text("StatusNoSignal"));
+	return text;
+}
+
+static bool send_refresh_status(void *data, obs_properties_t *props, obs_property_t *, obs_data_t *settings)
+{
+	auto *s = static_cast<bus_send *>(data);
+	if (!s)
+		return false;
+	send_update(s, settings); /* apply the edited name first so the status matches it */
+	obs_property_set_description(obs_properties_get(props, "status"), send_status(s).c_str());
+	return true;
+}
+
+static obs_properties_t *send_properties(void *data)
 {
 	obs_properties_t *props = obs_properties_create();
 	obs_property_t *list = obs_properties_add_list(props, S_BUS, obs_module_text("BusName"),
 						       OBS_COMBO_TYPE_EDITABLE, OBS_COMBO_FORMAT_STRING);
 	obs_enum_sources(add_return_names, list);
+	obs_property_set_modified_callback2(list, send_refresh_status, data);
+
+	obs_property_t *status = obs_properties_add_text(props, "status",
+		data ? send_status(static_cast<bus_send *>(data)).c_str() : "", OBS_TEXT_INFO);
+	obs_property_text_set_info_word_wrap(status, true);
 
 	obs_property_t *lvl = obs_properties_add_float_slider(props, S_LEVEL, obs_module_text("SendLevel"), -60.0, 6.0, 0.1);
 	obs_property_float_set_suffix(lvl, " dB");
