@@ -56,7 +56,7 @@ public:
 	/* UI thread. Returns false and fills `error` on failure. `classUid` picks one plug-in inside a
 	 * module that contains several (e.g. a Waves WaveShell); empty = first audio effect. */
 	bool load(const std::string &path, const std::string &classUid, double sampleRate, int obsChannels,
-		  std::string &error, int outputBus = 0);
+		  std::string &error, int outputBus = 0, uint64_t extraOutputs = 0);
 	void unload();
 
 	bool loaded() const { return isLoaded.load(); }
@@ -65,6 +65,8 @@ public:
 	/* Audio output buses the plug-in offers (names), and the one feeding OBS. */
 	const std::vector<std::string> &outputBusNames() const { return outNames; }
 	int outputBus() const { return outBus; }
+	/* Further output buses mixed into the selected one (bit i = bus i). */
+	uint64_t extraOutputs() const { return extraMask; }
 	std::string pluginName() const;
 	int latencySamples() const;
 
@@ -81,7 +83,7 @@ public:
 	static constexpr int kMaxBlock = 4096;
 
 private:
-	bool setupBuses(int obsChannels, int wantOutBus);
+	bool setupBuses(int obsChannels, int wantOutBus, uint64_t wantExtra);
 	void shutdownLocked();
 
 	std::mutex lock;
@@ -103,6 +105,8 @@ private:
 	int inChannels = 0;
 	int outChannels = 0; /* channels of the selected output bus */
 	int outBus = 0;      /* selected output bus */
+	uint64_t extraMask = 0; /* extra output buses summed into it */
+	std::vector<int> extraChannels; /* channel count per output bus (0 = unused) */
 	std::vector<std::string> outNames;
 	bool hasInput = false;
 };

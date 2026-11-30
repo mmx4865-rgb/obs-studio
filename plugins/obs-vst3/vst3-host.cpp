@@ -109,7 +109,7 @@ int Vst3Host::latencySamples() const
 	return processor ? (int)processor->getLatencySamples() : 0;
 }
 
-bool Vst3Host::setupBuses(int obsChannels, int wantOutBus)
+bool Vst3Host::setupBuses(int obsChannels, int wantOutBus, uint64_t wantExtra)
 {
 	const int32 nIn = component->getBusCount(kAudio, kInput);
 	const int32 nOut = component->getBusCount(kAudio, kOutput);
@@ -125,6 +125,10 @@ bool Vst3Host::setupBuses(int obsChannels, int wantOutBus)
 		outNames.push_back(n.empty() ? "Output " + std::to_string(i + 1) : n);
 	}
 	outBus = (wantOutBus >= 0 && wantOutBus < nOut) ? wantOutBus : 0;
+	extraMask = 0;
+	for (int32 i = 0; i < nOut && i < 64; i++)
+		if ((wantExtra >> i) & 1 && i != outBus)
+			extraMask |= 1ULL << i;
 
 	/* Prefer an arrangement matching OBS (mono or stereo); fall back to whatever the plugin
 	 * proposes. Extra OBS channels (e.g. 5.1) beyond the plugin's bus pass through. */
@@ -133,14 +137,17 @@ bool Vst3Host::setupBuses(int obsChannels, int wantOutBus)
 	std::vector<SpeakerArrangement> outs(nOut, SpeakerArr::kEmpty);
 	if (hasInput)
 		ins[0] = want;
-	outs[0] = want;
-	outs[outBus] = want;
+	auto used = [&](int32 i) { return i == 0 || i == outBus || ((extraMask >> i) & 1); };
+	for (int32 i = 0; i < nOut; i++)
+		if (used(i))
+			outs[i] = want;
 	if (processor->setBusArrangements(ins.data(), nIn, outs.data(), nOut) != kResultTrue) {
 		SpeakerArrangement alt = want == SpeakerArr::kMono ? SpeakerArr::kStereo : SpeakerArr::kMono;
 		if (hasInput)
 			ins[0] = alt;
-		outs[0] = alt;
-		outs[outBus] = alt;
+		for (int32 i = 0; i < nOut; i++)
+			if (used(i))
+				outs[i] = alt;
 		if (processor->setBusArrangements(ins.data(), nIn, outs.data(), nOut) != kResultTrue) {
 			/* keep whatever the plug-in proposes for the other buses */
 			for (int32 i = 0; i < nOut; i++)
@@ -153,18 +160,23 @@ bool Vst3Host::setupBuses(int obsChannels, int wantOutBus)
 		inChannels = SpeakerArr::getChannelCount(arr);
 	if (processor->getBusArrangement(kOutput, outBus, arr) == kResultTrue)
 		outChannels = SpeakerArr::getChannelCount(arr);
+	extraChannels.assign(nOut, 0);
+	for (int32 i = 0; i < nOut; i++)
+		if ((extraMask >> i) & 1 && processor->getBusArrangement(kOutput, i, arr) == kResultTrue)
+			extraChannels[i] = SpeakerArr::getChannelCount(arr);
 
 	/* Main input, main output and the selected output are used; side-chains etc. stay off. */
 	if (hasInput)
 		component->activateBus(kAudio, kInput, 0, true);
 	component->activateBus(kAudio, kOutput, 0, true);
-	if (outBus != 0)
-		component->activateBus(kAudio, kOutput, outBus, true);
+	for (int32 i = 1; i < nOut; i++)
+		if (i == outBus || ((extraMask >> i) & 1))
+			component->activateBus(kAudio, kOutput, i, true);
 	return outChannels > 0;
 }
 
 bool Vst3Host::load(const std::string &path, const std::string &classUid, double sampleRate, int obsChannels,
-		    std::string &error, int outputBus)
+		    std::string &error, int outputBus, uint64_t extraOutputs)
 {
 	unload();
 	std::lock_guard<std::mutex> g(lock);
@@ -210,7 +222,7 @@ bool Vst3Host::load(const std::string &path, const std::string &classUid, double
 		editController->setComponentHandler(&handler);
 
 	rate = sampleRate;
-	if (!setupBuses(obsChannels, outputBus)) {
+	if (!setupBuses(obsChannels, outputBus, extraOutputs)) {
 		error = "unsupported bus layout";
 		shutdownLocked();
 		return false;
@@ -270,6 +282,8 @@ void Vst3Host::shutdownLocked()
 	loadedUid.clear();
 	inChannels = outChannels = 0;
 	outBus = 0;
+	extraMask = 0;
+	extraChannels.clear();
 	outNames.clear();
 }
 
@@ -314,6 +328,19 @@ void Vst3Host::process(float **planes, uint32_t frames, int channels)
 				std::memcpy(planes[c] + done, out[outBus].channelBuffers32[0], n * sizeof(float));
 			/* stereo plugin on a mono-to-many layout is impossible here; if OBS has more
 			 * channels than the plugin outputs, they pass through unchanged. */
+
+			/* extra output buses are summed in (e.g. every SYNCROOM member output) */
+			for (size_t b = 0; b < extraChannels.size(); b++) {
+				const int bc = extraChannels[b];
+				if (!bc || !out[b].channelBuffers32)
+					continue;
+				for (int c = 0; c < std::max(copy, outChannels == 1 ? channels : copy); c++) {
+					const float *src = out[b].channelBuffers32[std::min(c, bc - 1)];
+					float *dst = planes[c] + done;
+					for (int32 i = 0; i < n; i++)
+						dst[i] += src[i];
+				}
+			}
 		}
 		done += (uint32_t)n;
 	}

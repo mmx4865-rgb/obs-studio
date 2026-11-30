@@ -34,6 +34,7 @@ MODULE_EXPORT const char *obs_module_description(void)
 #define S_PLUGIN "plugin"           /* "<module path>|<class uid>" */
 #define S_PLUGIN_PATH "plugin_path" /* legacy (module path only) */
 #define S_OUTPUT_BUS "output_bus" /* which of the plug-in's output buses feeds OBS */
+#define S_EXTRA_OUT "extra_out_" /* + bus index: also mix this output bus in */
 #define S_DRY_MIX "dry_mix" /* add the unprocessed input to the plug-in's output */
 #define S_STATE_PATH "state_path" /* plugin id the saved state belongs to */
 #define S_STATE_COMPONENT "state_component"
@@ -93,6 +94,17 @@ static void split_id(const std::string &id, std::string &path, std::string &uid)
 	uid = bar == std::string::npos ? std::string() : id.substr(bar + 1);
 }
 
+static uint64_t extra_outputs(obs_data_t *settings)
+{
+	uint64_t mask = 0;
+	for (int i = 0; i < 64; i++) {
+		const std::string key = S_EXTRA_OUT + std::to_string(i);
+		if (obs_data_has_user_value(settings, key.c_str()) && obs_data_get_bool(settings, key.c_str()))
+			mask |= 1ULL << i;
+	}
+	return mask;
+}
+
 /* The selected plug-in: new "plugin" setting, or a legacy module-only "plugin_path". */
 static std::string selected_id(obs_data_t *settings)
 {
@@ -122,8 +134,9 @@ static void vst3_update(void *data, obs_data_t *settings)
 		return;
 	}
 	const int out_bus = (int)obs_data_get_int(settings, S_OUTPUT_BUS);
+	uint64_t extra = extra_outputs(settings) & ~(1ULL << (out_bus & 63));
 	const bool same_plugin = f->host.loaded() && f->host.path() == path && (uid.empty() || f->host.classUid() == uid);
-	if (same_plugin && f->host.outputBus() == out_bus)
+	if (same_plugin && f->host.outputBus() == out_bus && f->host.extraOutputs() == extra)
 		return;
 
 	/* Only the output bus changed: reconnect, keeping the plug-in's current state. */
@@ -134,7 +147,7 @@ static void vst3_update(void *data, obs_data_t *settings)
 		audio_t *a = obs_get_audio();
 		f->error.clear();
 		if (!f->host.load(path, uid, (double)audio_output_get_sample_rate(a), (int)audio_output_get_channels(a),
-				  f->error, out_bus)) {
+				  f->error, out_bus, extra)) {
 			blog(LOG_WARNING, "[VST3] '%s': %s", path.c_str(), f->error.c_str());
 			return;
 		}
@@ -149,7 +162,7 @@ static void vst3_update(void *data, obs_data_t *settings)
 	const int channels = (int)audio_output_get_channels(audio);
 
 	f->error.clear();
-	if (!f->host.load(path, uid, rate, channels, f->error, out_bus)) {
+	if (!f->host.load(path, uid, rate, channels, f->error, out_bus, extra)) {
 		blog(LOG_WARNING, "[VST3] '%s': %s", path.c_str(), f->error.c_str());
 		return;
 	}
@@ -300,6 +313,14 @@ static obs_properties_t *vst3_properties(void *data)
 		const auto &names = f->host.outputBusNames();
 		for (size_t i = 0; i < names.size(); i++)
 			obs_property_list_add_int(outs, names[i].c_str(), (long long)i);
+
+		/* Several outputs can be summed, e.g. every SYNCROOM member output without your own voice. */
+		obs_properties_t *grp = obs_properties_create();
+		for (size_t i = 0; i < names.size() && i < 64; i++) {
+			const std::string key = S_EXTRA_OUT + std::to_string(i);
+			obs_properties_add_bool(grp, key.c_str(), names[i].c_str());
+		}
+		obs_properties_add_group(props, "extra_outputs", obs_module_text("ExtraOutputs"), OBS_GROUP_NORMAL, grp);
 	}
 
 	obs_properties_add_bool(props, S_DRY_MIX, obs_module_text("DryMix"));
