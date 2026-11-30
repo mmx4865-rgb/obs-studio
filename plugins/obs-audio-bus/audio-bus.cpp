@@ -1,0 +1,492 @@
+/******************************************************************************
+    DAW-style audio routing for OBS: "Send" filter + "Bus Return" source.
+    Copyright (C) 2026
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 2 of the License, or
+    (at your option) any later version.
+
+    How it works
+    ------------
+    Any audio source can carry one or more "Send" filters. A Send copies the audio at its
+    position in the filter chain (so pre-/post-FX is decided by where you put it) to a named
+    bus. A "Bus Return" source with the same bus name outputs the mix of all sends. Because
+    the Return is an ordinary audio source, it appears in the Audio Mixer (fader, mute,
+    monitoring, track routing) and accepts filters - including VST 3 plug-ins - like an
+    FX return track in a DAW.
+
+    Timing: every send's timestamps are mapped to the system clock (the same rule libobs uses)
+    and summed on a shared timeline. The bus only emits audio up to the point that every
+    active send has delivered, so sends from different sources stay sample-aligned with each
+    other and with the original sources. No extra buffering is added beyond waiting for the
+    slowest active send.
+******************************************************************************/
+#include <obs-module.h>
+#include <util/platform.h>
+#include <util/util_uint64.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+OBS_DECLARE_MODULE()
+OBS_MODULE_USE_DEFAULT_LOCALE("obs-audio-bus", "en-US")
+
+MODULE_EXPORT const char *obs_module_description(void)
+{
+	return "Audio bus routing (Send filter / Bus Return source)";
+}
+
+#define S_BUS "bus"
+#define S_LEVEL "level_db"
+#define S_SEND_ONLY "send_only"
+
+static constexpr uint64_t MAX_TS_VAR_NS = 2000000000ULL;     // same as libobs
+static constexpr uint64_t SEND_IDLE_NS = 200000000ULL;       // send counts as stopped after 200 ms
+static constexpr uint64_t MAX_TIMELINE_NS = 1000000000ULL;   // never buffer more than 1 s
+static constexpr uint64_t TS_SMOOTHING_NS = 70000000ULL;     // same as libobs TS_SMOOTHING_THRESHOLD
+
+/* ------------------------------------------------------------------------------------------ */
+/* Bus                                                                                         */
+
+struct SendState {
+	/* end of what this send has written, in timeline samples */
+	int64_t written_end = -1;
+	uint64_t last_write_wall = 0;
+};
+
+class Bus {
+public:
+	explicit Bus(std::string n) : name(std::move(n)) {}
+
+	void setReturn(obs_source_t *src)
+	{
+		std::lock_guard<std::mutex> g(mutex);
+		obs_weak_source_release(ret);
+		ret = src ? obs_source_get_weak_source(src) : nullptr;
+		resetLocked();
+	}
+
+	void clearReturn(obs_source_t *src)
+	{
+		std::lock_guard<std::mutex> g(mutex);
+		if (ret && obs_weak_source_references_source(ret, src)) {
+			obs_weak_source_release(ret);
+			ret = nullptr;
+			resetLocked();
+		}
+	}
+
+	void removeSend(const void *key)
+	{
+		std::lock_guard<std::mutex> g(mutex);
+		sends.erase(key);
+	}
+
+	/* Called from the sending source's audio thread (inside its filter chain).
+	 * `ts` is the block's start time on the system clock (see SendClock). */
+	void write(const void *key, uint64_t ts, const obs_audio_data *audio, size_t channels, uint32_t rate,
+		   float gain);
+
+	const std::string name;
+
+private:
+	void resetLocked()
+	{
+		for (auto &c : acc)
+			c.clear();
+		base_ts = 0;
+		emitted = 0;
+		for (auto &[k, s] : sends)
+			s.written_end = -1;
+	}
+	void emit(size_t channels, uint32_t rate);
+
+	std::mutex mutex;      // timeline + send table
+	std::mutex emit_mutex; // keeps emitted blocks in order; only ever try-locked
+	obs_weak_source_t *ret = nullptr;
+	std::map<const void *, SendState> sends;
+
+	/* Timeline in samples: sample k is at base_ts + k / rate. acc[c][0] is sample `emitted`. */
+	std::vector<float> acc[MAX_AUDIO_CHANNELS];
+	uint64_t base_ts = 0;
+	int64_t emitted = 0;
+};
+
+static inline uint64_t frames_to_ns(uint64_t frames, uint32_t rate)
+{
+	return util_mul_div64(frames, 1000000000ULL, rate);
+}
+
+static inline uint64_t udiff(uint64_t a, uint64_t b)
+{
+	return a > b ? a - b : b - a;
+}
+
+/* Signed ns -> nearest sample. */
+static inline int64_t ns_to_samples(int64_t ns, uint32_t rate)
+{
+	const uint64_t half = 500000000ULL;
+	const uint64_t m = (uint64_t)(ns < 0 ? -ns : ns);
+	const int64_t s = (int64_t)util_mul_div64(m * 1ULL, rate, 1000000000ULL);
+	/* round to nearest using the remainder */
+	const uint64_t back = util_mul_div64((uint64_t)s, 1000000000ULL, rate);
+	const int64_t r = (m - back) * rate >= half ? s + 1 : s;
+	return ns < 0 ? -r : r;
+}
+
+void Bus::write(const void *key, uint64_t ts, const obs_audio_data *audio, size_t channels, uint32_t rate,
+		float gain)
+{
+	const uint64_t now = os_gettime_ns();
+	{
+		std::lock_guard<std::mutex> g(mutex);
+		if (!ret)
+			return;
+
+		const uint64_t head_ts = base_ts + frames_to_ns((uint64_t)emitted, rate);
+		if (base_ts == 0 || ts + MAX_TIMELINE_NS < head_ts || ts > head_ts + MAX_TIMELINE_NS) {
+			resetLocked();
+			base_ts = ts;
+		}
+
+		SendState &s = sends[key];
+		const int64_t start = ns_to_samples((int64_t)(ts - base_ts), rate); // ts >= base_ts - 1 s
+		const int64_t skip = std::max<int64_t>(0, emitted - start);          // already emitted: drop
+		const int64_t n = (int64_t)audio->frames - skip;
+		if (n > 0) {
+			const size_t at = (size_t)(start + skip - emitted);
+			for (size_t c = 0; c < channels; c++) {
+				auto &a = acc[c];
+				if (a.size() < at + (size_t)n)
+					a.resize(at + (size_t)n, 0.0f);
+				const float *src = reinterpret_cast<const float *>(audio->data[c]) + skip;
+				float *dst = a.data() + at;
+				for (int64_t i = 0; i < n; i++)
+					dst[i] += src[i] * gain;
+			}
+		}
+		s.written_end = std::max(s.written_end, start + (int64_t)audio->frames);
+		s.last_write_wall = now;
+	}
+	emit(channels, rate);
+}
+
+/* Emit everything that every active send has already delivered. Runs on whichever send thread
+ * gets here first; never blocks (try_lock), so no routing - not even a feedback loop - can
+ * deadlock. Output happens outside the timeline mutex. */
+void Bus::emit(size_t channels, uint32_t rate)
+{
+	std::unique_lock<std::mutex> order(emit_mutex, std::try_to_lock);
+	if (!order.owns_lock())
+		return;
+
+	std::vector<float> block[MAX_AUDIO_CHANNELS];
+	uint64_t block_ts = 0;
+	size_t frames = 0;
+	obs_source_t *out = nullptr;
+	{
+		std::lock_guard<std::mutex> g(mutex);
+		if (!ret || base_ts == 0)
+			return;
+		const uint64_t now = os_gettime_ns();
+		int64_t safe_end = INT64_MAX;
+		for (auto &[k, s] : sends) {
+			if (s.written_end >= 0 && now - s.last_write_wall < SEND_IDLE_NS)
+				safe_end = std::min(safe_end, s.written_end);
+		}
+		if (safe_end == INT64_MAX || safe_end <= emitted)
+			return;
+		frames = std::min((size_t)(safe_end - emitted), acc[0].size());
+		if (!frames)
+			return;
+		for (size_t c = 0; c < channels; c++) {
+			auto &a = acc[c];
+			block[c].assign(a.begin(), a.begin() + frames);
+			a.erase(a.begin(), a.begin() + frames);
+		}
+		block_ts = base_ts + frames_to_ns((uint64_t)emitted, rate);
+		emitted += (int64_t)frames;
+		out = obs_weak_source_get_source(ret);
+	}
+	if (!out)
+		return;
+
+	obs_source_audio oa = {};
+	for (size_t c = 0; c < channels; c++)
+		oa.data[c] = reinterpret_cast<const uint8_t *>(block[c].data());
+	oa.frames = (uint32_t)frames;
+	oa.speakers = audio_output_get_info(obs_get_audio())->speakers;
+	oa.format = AUDIO_FORMAT_FLOAT_PLANAR;
+	oa.samples_per_sec = rate;
+	oa.timestamp = block_ts;
+	obs_source_output_audio(out, &oa);
+	obs_source_release(out);
+}
+
+/* Maps a source's audio timestamps onto the system clock exactly the way libobs does for the
+ * source itself (source_output_audio_data): direct timestamps are used as-is; otherwise the
+ * offset is anchored on the first packet and kept, with small jitter smoothed away. Updated on
+ * every packet from the filter's first one - even with no bus attached - so it matches the
+ * anchor libobs chose for the parent source. */
+struct SendClock {
+	bool timing_set = false;
+	int64_t adjust = 0;
+	uint64_t next_ts = 0;
+
+	uint64_t map(uint64_t in_ts, uint32_t frames, uint32_t rate)
+	{
+		const uint64_t now = os_gettime_ns();
+		const bool direct = udiff(in_ts, now) < MAX_TS_VAR_NS;
+		if (direct) {
+			adjust = 0;
+			timing_set = true;
+		}
+		if (!timing_set) {
+			adjust = (int64_t)now - (int64_t)in_ts;
+			timing_set = true;
+		} else if (next_ts) {
+			const uint64_t diff = udiff(next_ts, in_ts);
+			if (diff > MAX_TS_VAR_NS && !direct)
+				adjust = (int64_t)now - (int64_t)in_ts; // timestamp jump: re-anchor
+			else if (diff < TS_SMOOTHING_NS)
+				in_ts = next_ts;
+		}
+		next_ts = in_ts + frames_to_ns(frames, rate);
+		return (uint64_t)((int64_t)in_ts + adjust);
+	}
+};
+
+/* Registry of named buses. */
+static std::mutex g_buses_mutex;
+static std::map<std::string, std::shared_ptr<Bus>> g_buses;
+
+static std::shared_ptr<Bus> get_bus(const std::string &name)
+{
+	std::lock_guard<std::mutex> g(g_buses_mutex);
+	auto &b = g_buses[name];
+	if (!b)
+		b = std::make_shared<Bus>(name);
+	return b;
+}
+
+static std::string clean_bus_name(const char *s)
+{
+	std::string n = s ? s : "";
+	n.erase(0, n.find_first_not_of(" \t"));
+	n.erase(n.find_last_not_of(" \t") + 1);
+	return n;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Bus Return source                                                                           */
+
+struct bus_return {
+	obs_source_t *source;
+	std::shared_ptr<Bus> bus;
+};
+
+static const char *return_name(void *)
+{
+	return obs_module_text("BusReturn");
+}
+
+static void return_update(void *data, obs_data_t *settings)
+{
+	auto *r = static_cast<bus_return *>(data);
+	std::string name = clean_bus_name(obs_data_get_string(settings, S_BUS));
+	if (r->bus && r->bus->name == name)
+		return;
+	if (r->bus)
+		r->bus->clearReturn(r->source);
+	r->bus = name.empty() ? nullptr : get_bus(name);
+	if (r->bus)
+		r->bus->setReturn(r->source);
+}
+
+static void *return_create(obs_data_t *settings, obs_source_t *source)
+{
+	auto *r = new bus_return{source, nullptr};
+	return_update(r, settings);
+	return r;
+}
+
+static void return_destroy(void *data)
+{
+	auto *r = static_cast<bus_return *>(data);
+	if (r->bus)
+		r->bus->clearReturn(r->source);
+	delete r;
+}
+
+static void return_defaults(obs_data_t *settings)
+{
+	obs_data_set_default_string(settings, S_BUS, "FX 1");
+}
+
+static obs_properties_t *return_properties(void *)
+{
+	obs_properties_t *props = obs_properties_create();
+	obs_properties_add_text(props, S_BUS, obs_module_text("BusName"), OBS_TEXT_DEFAULT);
+	obs_property_t *info = obs_properties_add_text(props, "info", obs_module_text("ReturnInfo"), OBS_TEXT_INFO);
+	obs_property_text_set_info_word_wrap(info, true);
+	return props;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Send filter                                                                                 */
+
+struct bus_send {
+	obs_source_t *filter;
+	std::shared_ptr<Bus> bus;
+	std::mutex bus_mutex; // guards `bus` between update (UI) and filter_audio (audio thread)
+	float gain = 1.0f;
+	bool send_only = false;
+	SendClock clock; // audio thread only
+};
+
+static const char *send_name(void *)
+{
+	return obs_module_text("Send");
+}
+
+static void send_update(void *data, obs_data_t *settings)
+{
+	auto *s = static_cast<bus_send *>(data);
+	std::string name = clean_bus_name(obs_data_get_string(settings, S_BUS));
+	const double db = obs_data_get_double(settings, S_LEVEL);
+	s->gain = db <= -60.0 ? 0.0f : (float)std::pow(10.0, db / 20.0);
+	s->send_only = obs_data_get_bool(settings, S_SEND_ONLY);
+
+	std::lock_guard<std::mutex> g(s->bus_mutex);
+	if (s->bus && s->bus->name == name)
+		return;
+	if (s->bus)
+		s->bus->removeSend(s);
+	s->bus = name.empty() ? nullptr : get_bus(name);
+}
+
+static void *send_create(obs_data_t *settings, obs_source_t *filter)
+{
+	auto *s = new bus_send();
+	s->filter = filter;
+	send_update(s, settings);
+	return s;
+}
+
+static void send_destroy(void *data)
+{
+	auto *s = static_cast<bus_send *>(data);
+	{
+		std::lock_guard<std::mutex> g(s->bus_mutex);
+		if (s->bus)
+			s->bus->removeSend(s);
+	}
+	delete s;
+}
+
+static struct obs_audio_data *send_filter_audio(void *data, struct obs_audio_data *audio)
+{
+	auto *s = static_cast<bus_send *>(data);
+	const audio_output_info *info = audio_output_get_info(obs_get_audio());
+	const size_t channels = audio_output_get_channels(obs_get_audio());
+
+	const uint64_t ts = s->clock.map(audio->timestamp, audio->frames, info->samples_per_sec);
+
+	std::shared_ptr<Bus> bus;
+	{
+		std::unique_lock<std::mutex> g(s->bus_mutex, std::try_to_lock);
+		if (g.owns_lock())
+			bus = s->bus;
+	}
+	if (bus && s->gain > 0.0f)
+		bus->write(s, ts, audio, channels, info->samples_per_sec, s->gain);
+
+	if (s->send_only) {
+		for (size_t c = 0; c < channels; c++)
+			if (audio->data[c])
+				memset(audio->data[c], 0, audio->frames * sizeof(float));
+	}
+	return audio;
+}
+
+static void send_defaults(obs_data_t *settings)
+{
+	obs_data_set_default_string(settings, S_BUS, "FX 1");
+	obs_data_set_default_double(settings, S_LEVEL, 0.0);
+	obs_data_set_default_bool(settings, S_SEND_ONLY, false);
+}
+
+static bool add_return_names(void *param, obs_source_t *src)
+{
+	auto *list = static_cast<obs_property_t *>(param);
+	if (strcmp(obs_source_get_unversioned_id(src), "audio_bus_return") == 0) {
+		obs_data_t *st = obs_source_get_settings(src);
+		std::string bus = clean_bus_name(obs_data_get_string(st, S_BUS));
+		obs_data_release(st);
+		if (!bus.empty()) {
+			std::string label = bus + "  (" + obs_source_get_name(src) + ")";
+			obs_property_list_add_string(list, label.c_str(), bus.c_str());
+		}
+	}
+	return true;
+}
+
+static obs_properties_t *send_properties(void *)
+{
+	obs_properties_t *props = obs_properties_create();
+	obs_property_t *list = obs_properties_add_list(props, S_BUS, obs_module_text("BusName"),
+						       OBS_COMBO_TYPE_EDITABLE, OBS_COMBO_FORMAT_STRING);
+	obs_enum_sources(add_return_names, list);
+
+	obs_property_t *lvl = obs_properties_add_float_slider(props, S_LEVEL, obs_module_text("SendLevel"), -60.0, 6.0, 0.1);
+	obs_property_float_set_suffix(lvl, " dB");
+	obs_properties_add_bool(props, S_SEND_ONLY, obs_module_text("SendOnly"));
+	obs_property_t *info = obs_properties_add_text(props, "info", obs_module_text("SendInfo"), OBS_TEXT_INFO);
+	obs_property_text_set_info_word_wrap(info, true);
+	return props;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+
+bool obs_module_load(void)
+{
+	struct obs_source_info ret = {};
+	ret.id = "audio_bus_return";
+	ret.type = OBS_SOURCE_TYPE_INPUT;
+	ret.output_flags = OBS_SOURCE_AUDIO;
+	ret.icon_type = OBS_ICON_TYPE_AUDIO_OUTPUT;
+	ret.get_name = return_name;
+	ret.create = return_create;
+	ret.destroy = return_destroy;
+	ret.update = return_update;
+	ret.get_defaults = return_defaults;
+	ret.get_properties = return_properties;
+	obs_register_source(&ret);
+
+	struct obs_source_info send = {};
+	send.id = "audio_bus_send";
+	send.type = OBS_SOURCE_TYPE_FILTER;
+	send.output_flags = OBS_SOURCE_AUDIO;
+	send.get_name = send_name;
+	send.create = send_create;
+	send.destroy = send_destroy;
+	send.update = send_update;
+	send.get_defaults = send_defaults;
+	send.get_properties = send_properties;
+	send.filter_audio = send_filter_audio;
+	obs_register_source(&send);
+	return true;
+}
+
+void obs_module_unload(void)
+{
+	std::lock_guard<std::mutex> g(g_buses_mutex);
+	g_buses.clear();
+}
