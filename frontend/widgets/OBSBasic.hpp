@@ -1166,6 +1166,7 @@ private slots:
 
 	void ActivateAudioSource(OBSSource source);
 	void DeactivateAudioSource(OBSSource source);
+	void MoveVolControl(OBSSource source, VolControl *target, bool after);
 
 	void ReorderSources(OBSScene scene);
 	void RefreshSources(OBSScene scene);
@@ -1621,6 +1622,9 @@ private:
 	void UpdateVolumeControlsPeakMeterType();
 	void ClearVolumeControls();
 	void VolControlContextMenu();
+	void InsertVolControlOrdered(VolControl *vol);
+	void LayoutVolControls();
+	void StoreMixerOrder();
 	void ToggleVolControlLayout();
 	void ToggleMixerLayout(bool vertical);
 

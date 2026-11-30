@@ -23,6 +23,10 @@ private:
 	VolumeSlider *slider;
 	MuteCheckBox *mute;
 	QPushButton *config = nullptr;
+	QPushButton *monitor = nullptr; /* headphone: monitoring on/off */
+	QPoint dragStart;
+	bool dragArmed = false;
+	int dropSide = 0; /* drag & drop indicator: 0 none, -1 before, 1 after */
 	float levelTotal;
 	float levelCount;
 	OBSFader obs_fader;
@@ -44,11 +48,24 @@ private slots:
 	void MixersOrMonitoringChanged();
 
 	void SetMuted(bool checked);
+	void MonitorClicked(bool checked);
 	void SliderChanged(int vol);
 	void updateText();
 
 signals:
 	void ConfigClicked();
+	/* A mixer strip was dropped on this one: move `source` before (or after) this strip. */
+	void MoveRequested(OBSSource source, VolControl *target, bool after);
+
+protected:
+	void mousePressEvent(QMouseEvent *event) override;
+	void mouseMoveEvent(QMouseEvent *event) override;
+	void mouseReleaseEvent(QMouseEvent *event) override;
+	void dragEnterEvent(QDragEnterEvent *event) override;
+	void dragMoveEvent(QDragMoveEvent *event) override;
+	void dragLeaveEvent(QDragLeaveEvent *event) override;
+	void dropEvent(QDropEvent *event) override;
+	void paintEvent(QPaintEvent *event) override;
 
 public:
 	explicit VolControl(OBSSource source, bool showConfig = false, bool vertical = false);
@@ -63,4 +80,6 @@ public:
 	inline void SetContextMenu(QMenu *cm) { contextMenu = cm; }
 
 	void refreshColors();
+	void UpdateMonitorButton();
+	inline bool IsVertical() const { return vertical; }
 };

@@ -197,15 +197,10 @@ void OBSBasic::ActivateAudioSource(OBSSource source)
 
 	connect(vol, &QWidget::customContextMenuRequested, this, &OBSBasic::VolControlContextMenu);
 	connect(vol, &VolControl::ConfigClicked, this, &OBSBasic::VolControlContextMenu);
+	connect(vol, &VolControl::MoveRequested, this, &OBSBasic::MoveVolControl);
 
-	InsertQObjectByName(volumes, vol);
-
-	for (auto volume : volumes) {
-		if (vertical)
-			ui->vVolControlLayout->addWidget(volume);
-		else
-			ui->hVolControlLayout->addWidget(volume);
-	}
+	InsertVolControlOrdered(vol);
+	LayoutVolControls();
 }
 
 void OBSBasic::DeactivateAudioSource(OBSSource source)

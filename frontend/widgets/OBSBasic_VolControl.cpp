@@ -19,6 +19,9 @@
 
 #include "OBSBasic.hpp"
 
+#include <algorithm>
+#include <climits>
+
 #include <widgets/VolControl.hpp>
 
 using namespace std;
@@ -152,6 +155,37 @@ void OBSBasic::VolControlContextMenu()
 	QAction propertiesAction(QTStr("Properties"), this);
 	QAction advPropAction(QTStr("Basic.MainMenu.Edit.AdvAudio"), this);
 
+	QAction moveEarlierAction(QTStr("Mixer.MoveEarlier"), this);
+	QAction moveLaterAction(QTStr("Mixer.MoveLater"), this);
+	QAction resetOrderAction(QTStr("Mixer.ResetOrder"), this);
+	{
+		auto pos = std::find(volumes.begin(), volumes.end(), vol);
+		moveEarlierAction.setEnabled(pos != volumes.begin());
+		moveLaterAction.setEnabled(pos != volumes.end() && pos + 1 != volumes.end());
+	}
+	connect(&moveEarlierAction, &QAction::triggered, this, [this, vol]() {
+		auto pos = std::find(volumes.begin(), volumes.end(), vol);
+		if (pos != volumes.end() && pos != volumes.begin())
+			MoveVolControl(vol->GetSource(), *(pos - 1), false);
+	});
+	connect(&moveLaterAction, &QAction::triggered, this, [this, vol]() {
+		auto pos = std::find(volumes.begin(), volumes.end(), vol);
+		if (pos != volumes.end() && pos + 1 != volumes.end())
+			MoveVolControl(vol->GetSource(), *(pos + 1), true);
+	});
+	connect(&resetOrderAction, &QAction::triggered, this, [this]() {
+		for (VolControl *v : volumes) {
+			OBSDataAutoRelease priv = obs_source_get_private_settings(v->GetSource());
+			obs_data_erase(priv, "mixer_order");
+		}
+		std::vector<VolControl *> old;
+		old.swap(volumes);
+		for (VolControl *v : old)
+			InsertVolControlOrdered(v);
+		LayoutVolControls();
+		SaveProject();
+	});
+
 	QAction toggleControlLayoutAction(QTStr("VerticalLayout"), this);
 	toggleControlLayoutAction.setCheckable(true);
 	toggleControlLayoutAction.setChecked(
@@ -206,6 +240,10 @@ void OBSBasic::VolControlContextMenu()
 	popup.addSeparator();
 	popup.addAction(&copyFiltersAction);
 	popup.addAction(&pasteFiltersAction);
+	popup.addSeparator();
+	popup.addAction(&moveEarlierAction);
+	popup.addAction(&moveLaterAction);
+	popup.addAction(&resetOrderAction);
 	popup.addSeparator();
 	popup.addAction(&toggleControlLayoutAction);
 	popup.addSeparator();
@@ -314,4 +352,65 @@ void OBSBasic::on_actionMixerToolbarMenu_triggered()
 	popup.addSeparator();
 	popup.addAction(&toggleControlLayoutAction);
 	popup.exec(QCursor::pos());
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Mixer order: kept per source (private setting "mixer_order", saved with the scene collection),
+ * so strips stay where the user put them instead of being sorted by name. Sources that were never
+ * placed go after the placed ones, by name. */
+
+static long long MixerOrder(obs_source_t *source)
+{
+	OBSDataAutoRelease priv = obs_source_get_private_settings(source);
+	return obs_data_has_user_value(priv, "mixer_order") ? obs_data_get_int(priv, "mixer_order") : LLONG_MAX;
+}
+
+void OBSBasic::InsertVolControlOrdered(VolControl *vol)
+{
+	const long long order = MixerOrder(vol->GetSource());
+	const QString name = vol->objectName();
+	auto it = std::find_if(volumes.begin(), volumes.end(), [&](VolControl *other) {
+		const long long o = MixerOrder(other->GetSource());
+		if (order != o)
+			return order < o;
+		return name.localeAwareCompare(other->objectName()) < 0;
+	});
+	volumes.insert(it, vol);
+}
+
+void OBSBasic::LayoutVolControls()
+{
+	const bool vertical = config_get_bool(App()->GetUserConfig(), "BasicWindow", "VerticalVolControl");
+	for (VolControl *volume : volumes) {
+		if (vertical)
+			ui->vVolControlLayout->addWidget(volume);
+		else
+			ui->hVolControlLayout->addWidget(volume);
+	}
+}
+
+void OBSBasic::StoreMixerOrder()
+{
+	for (size_t i = 0; i < volumes.size(); i++) {
+		OBSDataAutoRelease priv = obs_source_get_private_settings(volumes[i]->GetSource());
+		obs_data_set_int(priv, "mixer_order", (long long)i);
+	}
+	SaveProject();
+}
+
+void OBSBasic::MoveVolControl(OBSSource source, VolControl *target, bool after)
+{
+	auto from = std::find_if(volumes.begin(), volumes.end(),
+				 [&](VolControl *v) { return v->GetSource() == source; });
+	if (from == volumes.end() || *from == target)
+		return;
+	VolControl *moving = *from;
+	volumes.erase(from);
+	auto to = std::find(volumes.begin(), volumes.end(), target);
+	if (to == volumes.end())
+		volumes.push_back(moving);
+	else
+		volumes.insert(after ? to + 1 : to, moving);
+	LayoutVolControls();
+	StoreMixerOrder();
 }

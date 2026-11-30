@@ -6,7 +6,36 @@
 #include <components/OBSSourceLabel.hpp>
 #include <components/VolumeSlider.hpp>
 
+#include <QApplication>
+#include <QDrag>
 #include <QMessageBox>
+#include <QMimeData>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QSvgRenderer>
+
+static const char *VOL_MIME = "application/x-obs-volcontrol";
+
+/* Headphone icon, drawn in the palette's text colour so it fits light and dark themes. */
+static QIcon headphone_icon(const QColor &color, bool slashed)
+{
+	QString svg = QString("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' "
+			      "stroke='%1' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'>"
+			      "<path d='M3 18v-6a9 9 0 0 1 18 0v6'/>"
+			      "<path d='M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3z'/>"
+			      "<path d='M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z'/>%2</svg>")
+			      .arg(color.name(), slashed ? "<path d='M2 2l20 20'/>" : "");
+	QSvgRenderer r(svg.toUtf8());
+	QIcon icon;
+	for (int size : {16, 32, 48}) {
+		QPixmap pm(size, size);
+		pm.fill(Qt::transparent);
+		QPainter p(&pm);
+		r.render(&p);
+		icon.addPixmap(pm);
+	}
+	return icon;
+}
 
 #include "moc_VolControl.cpp"
 
@@ -104,6 +133,7 @@ void VolControl::OBSMixersOrMonitoringChanged(void *data, calldata_t *)
 
 void VolControl::MixersOrMonitoringChanged()
 {
+	UpdateMonitorButton();
 	bool muted = obs_source_muted(source);
 	bool unassigned = IsSourceUnassigned(source);
 
@@ -234,6 +264,16 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 		connect(config, &QAbstractButton::clicked, this, &VolControl::EmitConfigClicked);
 	}
 
+	/* Headphone button next to mute: monitoring on (monitor and output) / off. */
+	monitor = new QPushButton(this);
+	monitor->setCheckable(true);
+	monitor->setAutoDefault(false);
+	monitor->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+	monitor->setAccessibleName(QTStr("VolControl.Monitor").arg(sourceName));
+	connect(monitor, &QPushButton::clicked, this, &VolControl::MonitorClicked);
+
+	setAcceptDrops(true);
+
 	QVBoxLayout *mainLayout = new QVBoxLayout;
 	mainLayout->setContentsMargins(0, 0, 0, 0);
 	mainLayout->setSpacing(0);
@@ -264,7 +304,7 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 		controlLayout->setContentsMargins(0, 0, 0, 0);
 		controlLayout->setSpacing(0);
 
-		// Add Headphone (audio monitoring) widget here
+		controlLayout->addWidget(monitor);
 		controlLayout->addWidget(mute);
 
 		if (showConfig) {
@@ -332,6 +372,7 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 			buttonLayout->addWidget(config);
 		}
 		buttonLayout->addItem(new QSpacerItem(0, 0, QSizePolicy::Minimum, QSizePolicy::MinimumExpanding));
+		buttonLayout->addWidget(monitor);
 		buttonLayout->addWidget(mute);
 
 		controlLayout->addItem(buttonLayout);
@@ -371,6 +412,132 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 
 	/* Call volume changed once to init the slider position and label */
 	VolumeChanged();
+	UpdateMonitorButton();
+}
+
+void VolControl::UpdateMonitorButton()
+{
+	const obs_monitoring_type type = obs_source_get_monitoring_type(source);
+	const bool on = type != OBS_MONITORING_TYPE_NONE;
+	monitor->setChecked(on);
+	const QPalette pal = palette();
+	QColor off = pal.color(QPalette::WindowText);
+	off.setAlpha(110);
+	monitor->setIcon(headphone_icon(on ? pal.color(QPalette::Highlight) : off, !on));
+	QString tip = type == OBS_MONITORING_TYPE_MONITOR_ONLY ? QTStr("Basic.AdvAudio.Monitoring.MonitorOnly")
+			: type == OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT
+				? QTStr("Basic.AdvAudio.Monitoring.Both")
+				: QTStr("Basic.AdvAudio.Monitoring.None");
+	monitor->setToolTip(QTStr("Basic.AdvAudio.Monitoring") + ": " + tip);
+}
+
+void VolControl::MonitorClicked(bool checked)
+{
+	obs_source_set_monitoring_type(source, checked ? OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT
+						       : OBS_MONITORING_TYPE_NONE);
+	UpdateMonitorButton();
+	OBSBasic *main = OBSBasic::Get();
+	if (main)
+		main->SaveProject();
+}
+
+/* ---- drag & drop reordering of mixer strips ---- */
+
+void VolControl::mousePressEvent(QMouseEvent *event)
+{
+	if (event->button() == Qt::LeftButton) {
+		dragStart = event->position().toPoint();
+		dragArmed = true;
+	}
+	QFrame::mousePressEvent(event);
+}
+
+void VolControl::mouseReleaseEvent(QMouseEvent *event)
+{
+	dragArmed = false;
+	QFrame::mouseReleaseEvent(event);
+}
+
+void VolControl::mouseMoveEvent(QMouseEvent *event)
+{
+	if (!dragArmed || !(event->buttons() & Qt::LeftButton) ||
+	    (event->position().toPoint() - dragStart).manhattanLength() < QApplication::startDragDistance()) {
+		QFrame::mouseMoveEvent(event);
+		return;
+	}
+	dragArmed = false;
+
+	auto *mime = new QMimeData;
+	mime->setData(VOL_MIME, QByteArray(obs_source_get_uuid(source)));
+	auto *drag = new QDrag(this);
+	drag->setMimeData(mime);
+	drag->setPixmap(grab().scaled(vertical ? QSize(60, 160) : QSize(240, 50), Qt::KeepAspectRatio,
+				      Qt::SmoothTransformation));
+	drag->exec(Qt::MoveAction);
+}
+
+static int drop_side(const VolControl *w, const QPointF &pos)
+{
+	/* vertical strips sit side by side; horizontal ones are stacked */
+	if (w->IsVertical())
+		return pos.x() < w->width() / 2 ? -1 : 1;
+	return pos.y() < w->height() / 2 ? -1 : 1;
+}
+
+void VolControl::dragEnterEvent(QDragEnterEvent *event)
+{
+	if (event->mimeData()->hasFormat(VOL_MIME) && event->source() != this) {
+		dropSide = drop_side(this, event->position());
+		event->acceptProposedAction();
+		update();
+	}
+}
+
+void VolControl::dragMoveEvent(QDragMoveEvent *event)
+{
+	if (!event->mimeData()->hasFormat(VOL_MIME) || event->source() == this)
+		return;
+	const int side = drop_side(this, event->position());
+	if (side != dropSide) {
+		dropSide = side;
+		update();
+	}
+	event->acceptProposedAction();
+}
+
+void VolControl::dragLeaveEvent(QDragLeaveEvent *)
+{
+	dropSide = 0;
+	update();
+}
+
+void VolControl::dropEvent(QDropEvent *event)
+{
+	const int side = dropSide;
+	dropSide = 0;
+	update();
+	if (!event->mimeData()->hasFormat(VOL_MIME) || event->source() == this)
+		return;
+	const QByteArray uuid = event->mimeData()->data(VOL_MIME);
+	OBSSourceAutoRelease moved = obs_get_source_by_uuid(uuid.constData());
+	if (!moved)
+		return;
+	event->acceptProposedAction();
+	emit MoveRequested(OBSSource(moved.Get()), this, side > 0);
+}
+
+void VolControl::paintEvent(QPaintEvent *event)
+{
+	QFrame::paintEvent(event);
+	if (!dropSide)
+		return;
+	QPainter p(this);
+	p.setPen(Qt::NoPen);
+	p.setBrush(palette().color(QPalette::Highlight));
+	if (vertical)
+		p.drawRect(dropSide < 0 ? 0 : width() - 3, 0, 3, height());
+	else
+		p.drawRect(0, dropSide < 0 ? 0 : height() - 3, width(), 3);
 }
 
 void VolControl::EnableSlider(bool enable)
