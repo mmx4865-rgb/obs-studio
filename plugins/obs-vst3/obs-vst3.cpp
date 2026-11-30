@@ -16,6 +16,8 @@
 #include <QPointer>
 #include <QThread>
 
+#include <map>
+
 #include "vst3-editor.hpp"
 #include "vst3-host.hpp"
 
@@ -27,8 +29,9 @@ MODULE_EXPORT const char *obs_module_description(void)
 	return "VST 3.x Plug-in filter";
 }
 
-#define S_PLUGIN_PATH "plugin_path"
-#define S_STATE_PATH "state_path"
+#define S_PLUGIN "plugin"           /* "<module path>|<class uid>" */
+#define S_PLUGIN_PATH "plugin_path" /* legacy (module path only) */
+#define S_STATE_PATH "state_path" /* plugin id the saved state belongs to */
 #define S_STATE_COMPONENT "state_component"
 #define S_STATE_CONTROLLER "state_controller"
 #define P_OPEN "open_editor"
@@ -72,6 +75,27 @@ static std::string to_b64(const std::vector<char> &v)
 	return QByteArray(v.data(), (qsizetype)v.size()).toBase64().toStdString();
 }
 
+static std::string make_id(const std::string &path, const std::string &uid)
+{
+	return uid.empty() ? path : path + "|" + uid;
+}
+
+static void split_id(const std::string &id, std::string &path, std::string &uid)
+{
+	const size_t bar = id.rfind('|');
+	path = bar == std::string::npos ? id : id.substr(0, bar);
+	uid = bar == std::string::npos ? std::string() : id.substr(bar + 1);
+}
+
+/* The selected plug-in: new "plugin" setting, or a legacy module-only "plugin_path". */
+static std::string selected_id(obs_data_t *settings)
+{
+	std::string id = obs_data_get_string(settings, S_PLUGIN);
+	if (id.empty())
+		id = obs_data_get_string(settings, S_PLUGIN_PATH);
+	return id;
+}
+
 static const char *vst3_name(void *)
 {
 	return obs_module_text("Vst3Plugin");
@@ -80,7 +104,9 @@ static const char *vst3_name(void *)
 static void vst3_update(void *data, obs_data_t *settings)
 {
 	auto *f = static_cast<vst3_filter *>(data);
-	std::string path = obs_data_get_string(settings, S_PLUGIN_PATH);
+	const std::string id = selected_id(settings);
+	std::string path, uid;
+	split_id(id, path, uid);
 
 	if (path.empty()) {
 		close_editor(f);
@@ -88,7 +114,7 @@ static void vst3_update(void *data, obs_data_t *settings)
 		f->error.clear();
 		return;
 	}
-	if (f->host.loaded() && f->host.path() == path)
+	if (f->host.loaded() && f->host.path() == path && (uid.empty() || f->host.classUid() == uid))
 		return;
 
 	close_editor(f);
@@ -97,13 +123,14 @@ static void vst3_update(void *data, obs_data_t *settings)
 	const int channels = (int)audio_output_get_channels(audio);
 
 	f->error.clear();
-	if (!f->host.load(path, rate, channels, f->error)) {
+	if (!f->host.load(path, uid, rate, channels, f->error)) {
 		blog(LOG_WARNING, "[VST3] '%s': %s", path.c_str(), f->error.c_str());
 		return;
 	}
 
-	/* Restore the saved state only if it belongs to this plugin. */
-	if (path == obs_data_get_string(settings, S_STATE_PATH)) {
+	/* Restore the saved state only if it belongs to this plug-in (same module and class). */
+	const std::string state_id = obs_data_get_string(settings, S_STATE_PATH);
+	if (state_id == id || state_id == make_id(path, f->host.classUid())) {
 		auto comp = from_b64(obs_data_get_string(settings, S_STATE_COMPONENT));
 		auto ctrl = from_b64(obs_data_get_string(settings, S_STATE_CONTROLLER));
 		if (!comp.empty())
@@ -137,7 +164,7 @@ static void vst3_save(void *data, obs_data_t *settings)
 	auto *f = static_cast<vst3_filter *>(data);
 	std::vector<char> comp, ctrl;
 	if (f->host.loaded() && f->host.getState(comp, ctrl)) {
-		obs_data_set_string(settings, S_STATE_PATH, f->host.path().c_str());
+		obs_data_set_string(settings, S_STATE_PATH, make_id(f->host.path(), f->host.classUid()).c_str());
 		obs_data_set_string(settings, S_STATE_COMPONENT, to_b64(comp).c_str());
 		obs_data_set_string(settings, S_STATE_CONTROLLER, to_b64(ctrl).c_str());
 	}
@@ -210,11 +237,21 @@ static obs_properties_t *vst3_properties(void *data)
 	auto *f = static_cast<vst3_filter *>(data);
 	obs_properties_t *props = obs_properties_create();
 
-	obs_property_t *list = obs_properties_add_list(props, S_PLUGIN_PATH, obs_module_text("Vst3Plugin"),
+	obs_property_t *list = obs_properties_add_list(props, S_PLUGIN, obs_module_text("Vst3Plugin"),
 						       OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
 	obs_property_list_add_string(list, obs_module_text("SelectPlugin"), "");
-	for (auto &[name, path] : vst3_scan_plugins())
-		obs_property_list_add_string(list, name.c_str(), path.c_str());
+	/* One entry per plug-in, so shells containing many plug-ins (Waves WaveShell) list them all.
+	 * Same-named plug-ins from different files are told apart by the file name. */
+	auto entries = vst3_scan_plugins();
+	std::map<std::string, int> name_count;
+	for (auto &e : entries)
+		name_count[e.name]++;
+	for (auto &e : entries) {
+		std::string label = e.name;
+		if (name_count[e.name] > 1 || e.name != e.module)
+			label += "   [" + e.module + "]";
+		obs_property_list_add_string(list, label.c_str(), make_id(e.path, e.uid).c_str());
+	}
 	obs_property_set_modified_callback2(list, plugin_changed, data);
 
 	obs_properties_add_button(props, P_OPEN, obs_module_text("OpenEditor"), open_clicked);

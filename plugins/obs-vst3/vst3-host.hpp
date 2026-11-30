@@ -53,12 +53,15 @@ public:
 	Vst3Host();
 	~Vst3Host();
 
-	/* UI thread. Returns false and fills `error` on failure. */
-	bool load(const std::string &path, double sampleRate, int obsChannels, std::string &error);
+	/* UI thread. Returns false and fills `error` on failure. `classUid` picks one plug-in inside a
+	 * module that contains several (e.g. a Waves WaveShell); empty = first audio effect. */
+	bool load(const std::string &path, const std::string &classUid, double sampleRate, int obsChannels,
+		  std::string &error);
 	void unload();
 
 	bool loaded() const { return isLoaded.load(); }
 	const std::string &path() const { return modulePath; }
+	const std::string &classUid() const { return loadedUid; }
 	std::string pluginName() const;
 	int latencySamples() const;
 
@@ -81,6 +84,7 @@ private:
 	std::mutex lock;
 	std::atomic<bool> isLoaded{false};
 	std::string modulePath;
+	std::string loadedUid;
 	double rate = 48000.0;
 
 	VST3::Hosting::Module::Ptr module;
@@ -102,5 +106,13 @@ private:
 void vst3_host_global_init();
 void vst3_host_global_free();
 
-/* Standard VST3 locations for this OS plus $VST3_PATH. Returns {display name, path}. */
-std::vector<std::pair<std::string, std::string>> vst3_scan_plugins();
+struct Vst3PluginEntry {
+	std::string name;   // plug-in (class) name, e.g. "RVox Mono"
+	std::string module; // file name of the module, e.g. "WaveShell1-VST3 15.0_x64"
+	std::string path;   // module path
+	std::string uid;    // class UID
+};
+
+/* Every audio-effect class in every VST3 module found in the standard VST3 locations for this OS
+ * plus $VST3_PATH. Modules are inspected once and cached (by path + modification time). */
+std::vector<Vst3PluginEntry> vst3_scan_plugins();

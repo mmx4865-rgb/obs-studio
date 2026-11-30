@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
+#include <map>
 #include <set>
 
 #include "public.sdk/source/common/memorystream.h"
@@ -144,7 +145,8 @@ bool Vst3Host::setupBuses(int obsChannels)
 	return outChannels > 0;
 }
 
-bool Vst3Host::load(const std::string &path, double sampleRate, int obsChannels, std::string &error)
+bool Vst3Host::load(const std::string &path, const std::string &classUid, double sampleRate, int obsChannels,
+		    std::string &error)
 {
 	unload();
 	std::lock_guard<std::mutex> g(lock);
@@ -159,13 +161,15 @@ bool Vst3Host::load(const std::string &path, double sampleRate, int obsChannels,
 	const VST3::Hosting::ClassInfo *fx = nullptr;
 	auto infos = module->getFactory().classInfos();
 	for (auto &ci : infos) {
-		if (ci.category() == kVstAudioEffectClass) {
+		if (ci.category() != kVstAudioEffectClass)
+			continue;
+		if (classUid.empty() || ci.ID().toString() == classUid) {
 			fx = &ci;
 			break;
 		}
 	}
 	if (!fx) {
-		error = "no audio effect class in module";
+		error = classUid.empty() ? "no audio effect class in module" : "plug-in not found in module";
 		shutdownLocked();
 		return false;
 	}
@@ -221,6 +225,7 @@ bool Vst3Host::load(const std::string &path, double sampleRate, int obsChannels,
 	processor->setProcessing(true);
 
 	modulePath = path;
+	loadedUid = fx->ID().toString();
 	isLoaded = true;
 	blog(LOG_INFO, "[VST3] loaded '%s' (%s), in %d ch / out %d ch, latency %d samples",
 	     provider->getClassInfo().name().c_str(), path.c_str(), inChannels, outChannels, latencySamples());
@@ -243,6 +248,7 @@ void Vst3Host::shutdownLocked()
 	provider = nullptr; // terminates & disconnects component/controller
 	module = nullptr;
 	modulePath.clear();
+	loadedUid.clear();
 	inChannels = outChannels = 0;
 }
 
@@ -340,7 +346,7 @@ bool Vst3Host::setState(const std::vector<char> &comp, const std::vector<char> &
 /* ------------------------------------------------------------------------------------------ */
 /* Scanning                                                                                    */
 
-std::vector<std::pair<std::string, std::string>> vst3_scan_plugins()
+static std::vector<std::string> module_paths()
 {
 	std::vector<std::string> paths = VST3::Hosting::Module::getModulePaths();
 
@@ -374,16 +380,68 @@ std::vector<std::pair<std::string, std::string>> vst3_scan_plugins()
 			pos = next + 1;
 		}
 	}
+	return paths;
+}
 
+struct ModuleCacheEntry {
+	std::filesystem::file_time_type mtime;
+	std::vector<Vst3PluginEntry> classes;
+};
+static std::mutex g_scan_mutex;
+static std::map<std::string, ModuleCacheEntry> g_scan_cache;
+
+/* Path of the binary inside a bundle (for the modification time), or the path itself. */
+static std::filesystem::file_time_type module_mtime(const std::string &path)
+{
+	namespace fs = std::filesystem;
+	std::error_code ec;
+	auto t = fs::last_write_time(path, ec);
+	if (fs::is_directory(path, ec)) {
+		for (auto it = fs::recursive_directory_iterator(path, ec); it != fs::recursive_directory_iterator();
+		     it.increment(ec)) {
+			if (ec)
+				break;
+			if (it->is_regular_file(ec))
+				t = std::max(t, it->last_write_time(ec));
+		}
+	}
+	return t;
+}
+
+std::vector<Vst3PluginEntry> vst3_scan_plugins()
+{
+	std::lock_guard<std::mutex> g(g_scan_mutex);
 	std::set<std::string> seen;
-	std::vector<std::pair<std::string, std::string>> result;
-	for (auto &p : paths) {
+	std::vector<Vst3PluginEntry> result;
+
+	for (auto &p : module_paths()) {
 		std::error_code ec;
 		std::string canon = std::filesystem::weakly_canonical(p, ec).string();
 		if (!seen.insert(ec ? p : canon).second)
 			continue;
-		result.emplace_back(std::filesystem::path(p).stem().string(), p);
+
+		const auto mtime = module_mtime(p);
+		auto it = g_scan_cache.find(p);
+		if (it == g_scan_cache.end() || it->second.mtime != mtime) {
+			ModuleCacheEntry entry{mtime, {}};
+			std::string err;
+			const std::string stem = std::filesystem::path(p).stem().string();
+			if (auto mod = VST3::Hosting::Module::create(p, err)) {
+				for (auto &ci : mod->getFactory().classInfos()) {
+					if (ci.category() == kVstAudioEffectClass)
+						entry.classes.push_back({ci.name(), stem, p, ci.ID().toString()});
+				}
+				blog(LOG_INFO, "[VST3] scanned '%s': %zu effect(s)", p.c_str(), entry.classes.size());
+			} else {
+				blog(LOG_WARNING, "[VST3] could not inspect '%s': %s", p.c_str(), err.c_str());
+			}
+			it = g_scan_cache.insert_or_assign(p, std::move(entry)).first;
+		}
+		result.insert(result.end(), it->second.classes.begin(), it->second.classes.end());
 	}
-	std::sort(result.begin(), result.end(), [](auto &a, auto &b) { return a.first < b.first; });
+
+	std::sort(result.begin(), result.end(), [](const Vst3PluginEntry &a, const Vst3PluginEntry &b) {
+		return a.name != b.name ? a.name < b.name : a.module < b.module;
+	});
 	return result;
 }
