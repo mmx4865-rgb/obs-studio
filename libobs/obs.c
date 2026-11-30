@@ -1574,7 +1574,8 @@ bool obs_reset_audio2(const struct obs_audio_info2 *oai)
 		max_frames += (AUDIO_OUTPUT_FRAMES - 1);
 		audio->max_buffering_ticks = max_frames / AUDIO_OUTPUT_FRAMES;
 	} else {
-		audio->max_buffering_ticks = 45;
+		/* 45 ticks of 1024 frames (960 ms @ 48 kHz), whatever the block size */
+		audio->max_buffering_ticks = (45 * AUDIO_OUTPUT_FRAMES_MAX + AUDIO_OUTPUT_FRAMES - 1) / AUDIO_OUTPUT_FRAMES;
 	}
 	audio->fixed_buffer = oai->fixed_buffering;
 
@@ -1592,9 +1593,11 @@ bool obs_reset_audio2(const struct obs_audio_info2 *oai)
 	     "audio settings reset:\n"
 	     "\tsamples per sec: %d\n"
 	     "\tspeakers:        %d\n"
+	     "\tblock size:      %u frames (%.2f ms)\n"
 	     "\tmax buffering:   %d milliseconds\n"
 	     "\tbuffering type:  %s",
-	     (int)ai.samples_per_sec, (int)ai.speakers, max_buffering_ms,
+	     (int)ai.samples_per_sec, (int)ai.speakers, AUDIO_OUTPUT_FRAMES,
+	     AUDIO_OUTPUT_FRAMES * 1000.0 / (double)ai.samples_per_sec, max_buffering_ms,
 	     oai->fixed_buffering ? "fixed" : "dynamically increasing");
 
 	return obs_init_audio(&ai);

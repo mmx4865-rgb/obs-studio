@@ -102,7 +102,7 @@ struct scene_source_mix {
 	size_t pos;
 	size_t count;
 	bool apply_buf;
-	float buf[AUDIO_OUTPUT_FRAMES];
+	float buf[AUDIO_OUTPUT_FRAMES_MAX];
 };
 
 struct obs_scene {

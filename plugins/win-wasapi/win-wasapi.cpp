@@ -14,6 +14,7 @@
 #include <util/threading.h>
 #include <util/util_uint64.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cinttypes>
 
@@ -248,6 +249,7 @@ class WASAPISource {
 	static void ClearBuffer(IMMDevice *device);
 	static ComPtr<IAudioCaptureClient> InitCapture(IAudioClient *client, HANDLE receiveSignal);
 	void Initialize();
+	static bool TryInitializeLowLatency(IAudioClient *client, DWORD flags, const WAVEFORMATEX *pFormat);
 
 	bool TryInitialize();
 
@@ -707,11 +709,56 @@ ComPtr<IAudioClient> WASAPISource::InitClient(IMMDevice *device, SourceType type
 	DWORD flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
 	if (type != SourceType::Input)
 		flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
-	res = client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, BUFFER_TIME_100NS, 0, pFormat, nullptr);
-	if (FAILED(res))
-		throw HRError("Failed to initialize audio client", res);
+
+	/* Low-latency capture: when the user picked an audio buffer size below the default, ask
+	 * the Windows audio engine (IAudioClient3, Windows 10+) for a matching shared-mode period.
+	 * Falls back to the standard initialization if unsupported. Loopback cannot use it. */
+	bool initialized = false;
+	if (type == SourceType::Input)
+		initialized = TryInitializeLowLatency(client, flags, pFormat);
+
+	if (!initialized) {
+		res = client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, BUFFER_TIME_100NS, 0, pFormat, nullptr);
+		if (FAILED(res))
+			throw HRError("Failed to initialize audio client", res);
+	}
 
 	return client;
+}
+
+bool WASAPISource::TryInitializeLowLatency(IAudioClient *client, DWORD flags, const WAVEFORMATEX *pFormat)
+{
+	const uint32_t block = audio_output_get_block_frames();
+	if (block >= AUDIO_OUTPUT_FRAMES_MAX)
+		return false; /* default setting: keep stock behaviour */
+
+	ComPtr<IAudioClient3> client3;
+	if (FAILED(client->QueryInterface(__uuidof(IAudioClient3), (void **)client3.Assign())))
+		return false;
+
+	UINT32 defPeriod = 0, fundPeriod = 0, minPeriod = 0, maxPeriod = 0;
+	if (FAILED(client3->GetSharedModeEnginePeriod(pFormat, &defPeriod, &fundPeriod, &minPeriod, &maxPeriod)) ||
+	    !fundPeriod || minPeriod >= defPeriod)
+		return false;
+
+	/* requested block duration, converted to the device rate, rounded up to the
+	 * engine's period granularity and clamped to what it supports */
+	const uint32_t obsRate = audio_output_get_sample_rate(obs_get_audio());
+	uint64_t want = util_mul_div64(block, pFormat->nSamplesPerSec, obsRate ? obsRate : 48000);
+	UINT32 period = (UINT32)(((want + fundPeriod - 1) / fundPeriod) * fundPeriod);
+	period = std::clamp(period, minPeriod, maxPeriod);
+	if (period >= defPeriod)
+		return false;
+
+	HRESULT res = client3->InitializeSharedAudioStream(flags, period, pFormat, nullptr);
+	if (FAILED(res)) {
+		blog(LOG_INFO, "[win-wasapi] low-latency capture not available (%08lX), using default", res);
+		return false;
+	}
+	blog(LOG_INFO, "[win-wasapi] low-latency capture: period %u frames (%.2f ms, default %.2f ms)", period,
+	     period * 1000.0 / pFormat->nSamplesPerSec,
+	     defPeriod * 1000.0 / pFormat->nSamplesPerSec);
+	return true;
 }
 
 void WASAPISource::ClearBuffer(IMMDevice *device)

@@ -6233,6 +6233,23 @@
                      </property>
                     </widget>
                    </item>
+                   <item row="3" column="0">
+                    <widget class="QLabel" name="audioBlockSizeLabel">
+                     <property name="text">
+                      <string>Basic.Settings.Audio.BlockSize</string>
+                     </property>
+                     <property name="buddy">
+                      <cstring>audioBlockSize</cstring>
+                     </property>
+                    </widget>
+                   </item>
+                   <item row="3" column="1">
+                    <widget class="QComboBox" name="audioBlockSize">
+                     <property name="toolTip">
+                      <string>Basic.Settings.Audio.BlockSize.ToolTip</string>
+                     </property>
+                    </widget>
+                   </item>
                   </layout>
                  </widget>
                 </item>

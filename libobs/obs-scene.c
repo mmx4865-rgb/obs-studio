@@ -1627,7 +1627,7 @@ static bool scene_audio_render_internal(struct obs_scene *scene, struct obs_scen
 					size_t sample_rate, float *parent_buf)
 {
 	uint64_t timestamp = 0;
-	float buf[AUDIO_OUTPUT_FRAMES];
+	float buf[AUDIO_OUTPUT_FRAMES_MAX];
 	struct obs_source_audio_mix child_audio;
 	struct obs_scene_item *item;
 	struct obs_scene *mix_scene = parent ? parent : scene;

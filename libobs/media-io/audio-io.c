@@ -56,14 +56,36 @@ static inline void audio_input_free(struct audio_input *input)
 	audio_resampler_destroy(input->resampler);
 }
 
+static volatile long open_outputs = 0;
+static uint32_t block_frames = AUDIO_OUTPUT_FRAMES_MAX;
+
+uint32_t audio_output_get_block_frames(void)
+{
+	return block_frames;
+}
+
+bool audio_output_set_block_frames(uint32_t frames)
+{
+	if (os_atomic_load_long(&open_outputs) > 0)
+		return false;
+	frames = (frames + AUDIO_OUTPUT_FRAMES_STEP / 2) / AUDIO_OUTPUT_FRAMES_STEP * AUDIO_OUTPUT_FRAMES_STEP;
+	if (frames < AUDIO_OUTPUT_FRAMES_MIN)
+		frames = AUDIO_OUTPUT_FRAMES_MIN;
+	if (frames > AUDIO_OUTPUT_FRAMES_MAX)
+		frames = AUDIO_OUTPUT_FRAMES_MAX;
+	block_frames = frames;
+	return true;
+}
+
 struct audio_mix {
 	DARRAY(struct audio_input) inputs;
-	float buffer[MAX_AUDIO_CHANNELS][AUDIO_OUTPUT_FRAMES];
-	float buffer_unclamped[MAX_AUDIO_CHANNELS][AUDIO_OUTPUT_FRAMES];
+	float buffer[MAX_AUDIO_CHANNELS][AUDIO_OUTPUT_FRAMES_MAX];
+	float buffer_unclamped[MAX_AUDIO_CHANNELS][AUDIO_OUTPUT_FRAMES_MAX];
 };
 
 struct audio_output {
 	struct audio_output_info info;
+	bool counted_open; /* contributes to open_outputs */
 	size_t block_size;
 	size_t channels;
 	size_t planes;
@@ -114,7 +136,7 @@ static inline void do_audio_output(struct audio_output *audio, size_t mix_idx, u
 	for (size_t i = mix->inputs.num; i > 0; i--) {
 		struct audio_input *input = mix->inputs.array + (i - 1);
 
-		float(*buf)[AUDIO_OUTPUT_FRAMES] = input->conversion.allow_clipping ? mix->buffer_unclamped
+		float(*buf)[AUDIO_OUTPUT_FRAMES_MAX] = input->conversion.allow_clipping ? mix->buffer_unclamped
 										    : mix->buffer;
 		for (size_t i = 0; i < audio->planes; i++)
 			data.data[i] = (uint8_t *)buf[i];
@@ -378,6 +400,8 @@ int audio_output_open(audio_t **audio, struct audio_output_info *info)
 
 	out->initialized = true;
 	*audio = out;
+	os_atomic_inc_long(&open_outputs);
+	out->counted_open = true;
 	return AUDIO_OUTPUT_SUCCESS;
 
 fail2:
@@ -392,6 +416,9 @@ fail0:
 void audio_output_close(audio_t *audio)
 {
 	void *thread_ret;
+
+	if (audio && audio->counted_open)
+		os_atomic_dec_long(&open_outputs);
 
 	if (!audio)
 		return;

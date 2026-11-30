@@ -1592,6 +1592,12 @@ bool OBSBasic::ResetAudio()
 		ai.fixed_buffering = true;
 	}
 
+	/* Audio block size (frames per audio tick), 64..1024 in steps of 64. Default 1024. */
+	uint32_t blockSize = (uint32_t)config_get_uint(App()->GetUserConfig(), "Audio", "AudioBlockSize");
+	if (!blockSize)
+		blockSize = AUDIO_OUTPUT_FRAMES_MAX;
+	audio_output_set_block_frames(blockSize);
+
 	return obs_reset_audio2(&ai);
 }
 

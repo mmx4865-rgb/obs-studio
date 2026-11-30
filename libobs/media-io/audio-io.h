@@ -28,9 +28,15 @@ extern "C" {
 #define MAX_AUDIO_MIXES 6
 #define MAX_AUDIO_CHANNELS 8
 #define MAX_DEVICE_INPUT_CHANNELS 64
-#define AUDIO_OUTPUT_FRAMES 1024
+/* Audio is processed in fixed-size blocks ("ticks"). The block size is selectable at startup
+ * (multiples of 64 from 64 to 1024, default 1024); AUDIO_OUTPUT_FRAMES is the active size.
+ * Buffers are always allocated for AUDIO_OUTPUT_FRAMES_MAX. */
+#define AUDIO_OUTPUT_FRAMES_MAX 1024
+#define AUDIO_OUTPUT_FRAMES_MIN 64
+#define AUDIO_OUTPUT_FRAMES_STEP 64
+#define AUDIO_OUTPUT_FRAMES (audio_output_get_block_frames())
 
-#define TOTAL_AUDIO_SIZE (MAX_AUDIO_MIXES * MAX_AUDIO_CHANNELS * AUDIO_OUTPUT_FRAMES * sizeof(float))
+#define TOTAL_AUDIO_SIZE (MAX_AUDIO_MIXES * MAX_AUDIO_CHANNELS * AUDIO_OUTPUT_FRAMES_MAX * sizeof(float))
 
 /*
  * Base audio output component.  Use this to create an audio output track
@@ -38,6 +44,12 @@ extern "C" {
  */
 
 struct audio_output;
+
+/* Active audio block size in frames. */
+EXPORT uint32_t audio_output_get_block_frames(void);
+/* Sets the block size used by the next audio output that is opened (rounded to a multiple of
+ * 64 and clamped to 64..1024). Returns false while an audio output is open. */
+EXPORT bool audio_output_set_block_frames(uint32_t frames);
 typedef struct audio_output audio_t;
 
 enum audio_format {

@@ -1236,7 +1236,7 @@ struct obs_output {
 
 	char *last_error_message;
 
-	float audio_data[MAX_AUDIO_CHANNELS][AUDIO_OUTPUT_FRAMES];
+	float audio_data[MAX_AUDIO_CHANNELS][AUDIO_OUTPUT_FRAMES_MAX];
 };
 
 static inline void do_output_signal(struct obs_output *output, const char *signal)
