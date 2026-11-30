@@ -49,7 +49,11 @@ MODULE_EXPORT const char *obs_module_description(void)
 #define S_POST_FADER "post_fader"
 
 static constexpr uint64_t MAX_TS_VAR_NS = 2000000000ULL;     // same as libobs
-static constexpr uint64_t SEND_IDLE_NS = 200000000ULL;       // send counts as stopped after 200 ms
+static constexpr uint64_t SEND_IDLE_NS = 40000000ULL;        // send counts as stopped after 40 ms
+/* Audio older than this (vs. the system clock) is never emitted: a late block would make libobs
+ * raise its audio buffering for good (dynamic mode) or drop the source (fixed mode). A send whose
+ * audio is this late is not waited for either. */
+static constexpr uint64_t MAX_LATENESS_NS = 40000000ULL;
 static constexpr uint64_t MAX_TIMELINE_NS = 1000000000ULL;   // never buffer more than 1 s
 static constexpr uint64_t TS_SMOOTHING_NS = 70000000ULL;     // same as libobs TS_SMOOTHING_THRESHOLD
 
@@ -141,6 +145,8 @@ private:
 	std::vector<float> acc[MAX_AUDIO_CHANNELS];
 	uint64_t base_ts = 0;
 	int64_t emitted = 0;
+	uint64_t dropped_frames = 0; // for the log only
+	uint64_t last_drop_log = 0;
 };
 
 static inline uint64_t frames_to_ns(uint64_t frames, uint32_t rate)
@@ -230,14 +236,44 @@ void Bus::emit(size_t channels, uint32_t rate)
 		if (!ret || base_ts == 0)
 			return;
 		const uint64_t now = os_gettime_ns();
+		/* timeline position before which audio counts as late */
+		const int64_t late_pos = ns_to_samples((int64_t)now - (int64_t)MAX_LATENESS_NS - (int64_t)base_ts, rate);
+
+		/* Wait only for sends that are running and on time. A stalled send (its thread blocked,
+		 * e.g. by a plug-in connecting to another program) or a chronically late one must not hold
+		 * back the whole bus - that would push everything downstream late. */
 		int64_t safe_end = INT64_MAX;
+		int64_t any_end = -1;
 		for (auto &[k, s] : sends) {
-			if (s.written_end >= 0 && now - s.last_write_wall < SEND_IDLE_NS)
+			if (s.written_end < 0 || now - s.last_write_wall >= SEND_IDLE_NS)
+				continue;
+			any_end = std::max(any_end, s.written_end);
+			if (s.written_end > late_pos)
 				safe_end = std::min(safe_end, s.written_end);
 		}
-		if (safe_end == INT64_MAX || safe_end <= emitted)
+		if (safe_end == INT64_MAX)
+			safe_end = any_end;
+		if (safe_end <= emitted)
 			return;
 		frames = std::min((size_t)(safe_end - emitted), acc[0].size());
+
+		/* Skip what is already late instead of emitting it late. */
+		if (late_pos > emitted) {
+			const size_t drop = std::min(frames, (size_t)(late_pos - emitted));
+			for (size_t c = 0; c < channels; c++) {
+				auto &a = acc[c];
+				a.erase(a.begin(), a.begin() + std::min(drop, a.size()));
+			}
+			emitted += (int64_t)drop;
+			frames -= drop;
+			dropped_frames += drop;
+		}
+		if (dropped_frames && now - last_drop_log >= 2000000000ULL) {
+			blog(LOG_INFO, "[audio-bus] '%s': skipped %.1f ms of late audio", name.c_str(),
+			     (double)dropped_frames * 1000.0 / rate);
+			dropped_frames = 0;
+			last_drop_log = now;
+		}
 		if (!frames)
 			return;
 		for (size_t c = 0; c < channels; c++) {
