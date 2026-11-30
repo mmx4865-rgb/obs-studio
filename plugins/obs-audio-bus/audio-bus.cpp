@@ -345,6 +345,11 @@ static std::string clean_bus_name(const char *s)
 	std::string n = s ? s : "";
 	n.erase(0, n.find_first_not_of(" \t"));
 	n.erase(n.find_last_not_of(" \t") + 1);
+	/* Earlier versions listed buses as "<bus>  (<source name>)" in an editable combo box, which
+	 * stores the visible text - so settings may contain that label. Strip the suffix. */
+	const size_t p = n.rfind("  (");
+	if (p != std::string::npos && !n.empty() && n.back() == ')')
+		n.erase(p);
 	return n;
 }
 
@@ -478,6 +483,12 @@ static struct obs_audio_data *send_filter_audio(void *data, struct obs_audio_dat
 		if (g.owns_lock())
 			bus = s->bus;
 	}
+	/* a Bus Return sending into its own bus would feed back on itself: ignore it */
+	if (bus && parent && strcmp(obs_source_get_unversioned_id(parent), "audio_bus_return") == 0) {
+		auto *r = static_cast<bus_return *>(obs_obj_get_data(parent));
+		if (r && r->bus == bus)
+			bus = nullptr;
+	}
 	/* Post-fader: follow the parent source's volume fader and mute, like a DAW post-fader send. */
 	float target = s->gain;
 	if (s->post_fader) {
@@ -513,9 +524,13 @@ static bool add_return_names(void *param, obs_source_t *src)
 		obs_data_t *st = obs_source_get_settings(src);
 		std::string bus = clean_bus_name(obs_data_get_string(st, S_BUS));
 		obs_data_release(st);
-		if (!bus.empty()) {
-			std::string label = bus + "  (" + obs_source_get_name(src) + ")";
-			obs_property_list_add_string(list, label.c_str(), bus.c_str());
+		if (!bus.empty() && obs_property_list_item_count(list) < 256) {
+			/* editable combo boxes store the visible text, so the label must be the bus name */
+			bool dup = false;
+			for (size_t i = 0; i < obs_property_list_item_count(list); i++)
+				dup = dup || bus == obs_property_list_item_string(list, i);
+			if (!dup)
+				obs_property_list_add_string(list, bus.c_str(), bus.c_str());
 		}
 	}
 	return true;
