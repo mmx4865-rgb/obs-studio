@@ -30,14 +30,27 @@ jobs:
           submodules: recursive
           fetch-depth: 1
 
+      - name: Prepare
+        shell: pwsh
+        run: |
+          # same tools OBS's own CI installs (.github/scripts/.Wingetfile)
+          "C:\Program Files\7-Zip" | Out-File -FilePath $env:GITHUB_PATH -Append
+          New-Item -ItemType Directory -Force -Path logs | Out-Null
+          cmake --version | Tee-Object -FilePath logs/env.log
+          git submodule status --recursive | Tee-Object -FilePath logs/env.log -Append
+
       - name: Configure
         shell: pwsh
         # Warnings stay visible in the log but do not fail the build.
-        run: cmake --preset windows-x64 -DCMAKE_COMPILE_WARNING_AS_ERROR=OFF
+        run: |
+          cmake --preset windows-x64 -DCMAKE_COMPILE_WARNING_AS_ERROR=OFF 2>&1 | Tee-Object -FilePath logs/configure.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build
         shell: pwsh
-        run: cmake --build --preset windows-x64 --parallel
+        run: |
+          cmake --build --preset windows-x64 --parallel -- /consoleLoggerParameters:Summary /noLogo 2>&1 | Tee-Object -FilePath logs/build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package
         id: pkg
@@ -82,3 +95,17 @@ jobs:
           Unzip and run bin\64bit\obs64.exe. Runs in portable mode (own settings, separate from an installed OBS).
           "@
           gh release create $tag "dist/${{ steps.pkg.outputs.name }}.zip" --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "OBS VOX 31.1.2 ($tag)" --notes $notes
+
+      - name: Publish logs on failure
+        if: failure()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Force -Path logs | Out-Null
+          Copy-Item build_x64/CMakeFiles/CMakeConfigureLog.yaml logs/ -ErrorAction SilentlyContinue
+          if (Test-Path logs/build.log) { Select-String -Path logs/build.log -Pattern "error" | Select-Object -First 200 | Out-File logs/build-errors.txt }
+          Compress-Archive -Path logs/* -DestinationPath build-logs.zip -Force
+          $tag = "build-log-" + "${{ github.sha }}".Substring(0, 7)
+          gh release delete $tag --repo "${{ github.repository }}" --yes --cleanup-tag 2>$null
+          gh release create $tag build-logs.zip --repo "${{ github.repository }}" --target "${{ github.sha }}" --prerelease --title "Build log $tag (failed)" --notes "Automatic build log for a failed VOX Windows build."
