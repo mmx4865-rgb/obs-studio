@@ -1,0 +1,84 @@
+name: Build OBS VOX (Windows)
+run-name: OBS VOX Windows build ${{ github.ref_name }}
+
+# Builds this branch (OBS 31.1.2 + VST3 filter + Send/Bus Return + audio buffer size) for
+# Windows x64 and publishes a ready-to-run zip as a GitHub Release.
+on:
+  push:
+    branches:
+      - vox-31.1.2
+    paths-ignore:
+      - '**.md'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: vox-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-2022
+    timeout-minutes: 150
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Configure
+        shell: pwsh
+        # Warnings stay visible in the log but do not fail the build.
+        run: cmake --preset windows-x64 -DCMAKE_COMPILE_WARNING_AS_ERROR=OFF
+
+      - name: Build
+        shell: pwsh
+        run: cmake --build --preset windows-x64 --parallel
+
+      - name: Package
+        id: pkg
+        shell: pwsh
+        run: |
+          $short = "${{ github.sha }}".Substring(0, 7)
+          $name = "OBS-VOX-31.1.2-windows-x64-$short"
+          $src = "build_x64/rundir/RelWithDebInfo"
+          if (-not (Test-Path "$src/bin/64bit/obs64.exe")) { throw "obs64.exe not found in $src" }
+          New-Item -ItemType Directory -Force -Path "dist/$name" | Out-Null
+          Copy-Item -Recurse -Path "$src/*" -Destination "dist/$name"
+          # debug symbols are large and not needed to run OBS
+          Get-ChildItem -Recurse -Path "dist/$name" -Filter *.pdb | Remove-Item -Force
+          # portable mode: settings are kept next to obs64.exe, separate from an installed OBS
+          New-Item -ItemType File -Force -Path "dist/$name/portable_mode.txt" | Out-Null
+          Copy-Item "VOX-README.md" "dist/$name/VOX-README.md" -ErrorAction SilentlyContinue
+          Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip" -CompressionLevel Optimal
+          "name=$name" >> $env:GITHUB_OUTPUT
+          "short=$short" >> $env:GITHUB_OUTPUT
+          Get-Item "dist/$name.zip" | Select-Object Name, Length
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pkg.outputs.name }}
+          path: dist/${{ steps.pkg.outputs.name }}.zip
+          retention-days: 30
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "vox-31.1.2-${{ steps.pkg.outputs.short }}"
+          $notes = @"
+          OBS Studio 31.1.2 VOX build (Windows x64, portable).
+
+          - VST 3.x plug-in filter
+          - Send to Bus filter + Bus Return (FX track) source
+          - Settings > Audio > Advanced > Audio Buffer Size (64-1024)
+
+          Unzip and run bin\64bit\obs64.exe. Runs in portable mode (own settings, separate from an installed OBS).
+          "@
+          gh release create $tag "dist/${{ steps.pkg.outputs.name }}.zip" --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "OBS VOX 31.1.2 ($tag)" --notes $notes
