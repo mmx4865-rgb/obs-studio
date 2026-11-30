@@ -190,6 +190,8 @@ void Bus::write(const void *key, uint64_t ts, const obs_audio_data *audio, size_
 				auto &a = acc[c];
 				if (a.size() < at + (size_t)n)
 					a.resize(at + (size_t)n, 0.0f);
+				if (gain_start == 0.0f && gain_end == 0.0f)
+					continue; /* muted: timeline extended with silence above, nothing to add */
 				const float *src = reinterpret_cast<const float *>(audio->data[c]) + skip;
 				float *dst = a.data() + at;
 				if (gain_start == gain_end) {
@@ -498,7 +500,10 @@ static struct obs_audio_data *send_filter_audio(void *data, struct obs_audio_dat
 	const float start = s->last_gain < 0.0f ? target : s->last_gain;
 	s->last_gain = target;
 
-	if (bus && (start > 0.0f || target > 0.0f))
+	/* Always write, even when muted / at zero level: a send that stops writing makes the bus
+	 * wait for it (up to SEND_IDLE_NS) before it notices, which stalls the whole bus and adds
+	 * that much delay to everything downstream. Writing silence keeps the timeline flowing. */
+	if (bus)
 		bus->write(s, ts, audio, channels, info->samples_per_sec, start, target);
 
 	if (s->send_only) {
