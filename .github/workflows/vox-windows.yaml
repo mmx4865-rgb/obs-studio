@@ -35,6 +35,10 @@ jobs:
         run: |
           # same tools OBS's own CI installs (.github/scripts/.Wingetfile)
           "C:\Program Files\7-Zip" | Out-File -FilePath $env:GITHUB_PATH -Append
+          # OBS derives its version from `git describe`; the shallow checkout has no tags, and the
+          # 32-bit helper sub-build does not receive -DOBS_VERSION_OVERRIDE, so tag HEAD locally.
+          git tag -f 31.1.2 HEAD
+          git describe --always --tags
           New-Item -ItemType Directory -Force -Path logs | Out-Null
           cmake --version | Tee-Object -FilePath logs/env.log
           git submodule status --recursive | Tee-Object -FilePath logs/env.log -Append
