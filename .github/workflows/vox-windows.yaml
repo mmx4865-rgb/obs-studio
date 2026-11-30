@@ -43,7 +43,7 @@ jobs:
         shell: pwsh
         # Warnings stay visible in the log but do not fail the build.
         run: |
-          cmake --preset windows-x64 -DCMAKE_COMPILE_WARNING_AS_ERROR=OFF -DOBS_VERSION_OVERRIDE=31.1.2 2>&1 | Tee-Object -FilePath logs/configure.log
+          cmake --preset windows-x64 "-DCMAKE_COMPILE_WARNING_AS_ERROR=OFF" "-DOBS_VERSION_OVERRIDE=31.1.2" 2>&1 | Tee-Object -FilePath logs/configure.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build
