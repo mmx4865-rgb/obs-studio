@@ -75,8 +75,8 @@ public:
 	bool setState(const std::vector<char> &component, const std::vector<char> &controller);
 
 	/* Audio thread. Planar float32, processed in place. Never blocks: if the plugin is being
-	 * (un)loaded the audio passes through untouched. */
-	void process(float **planes, uint32_t frames, int channels);
+	 * (un)loaded the audio passes through untouched and false is returned. */
+	bool process(float **planes, uint32_t frames, int channels);
 
 	Steinberg::IPtr<Steinberg::Vst::IEditController> controller() const { return editController; }
 

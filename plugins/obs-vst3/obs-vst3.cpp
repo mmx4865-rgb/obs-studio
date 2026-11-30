@@ -17,7 +17,10 @@
 #include <QThread>
 
 #include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <map>
+#include <thread>
 #include <vector>
 
 #include "vst3-editor.hpp"
@@ -36,6 +39,7 @@ MODULE_EXPORT const char *obs_module_description(void)
 #define S_OUTPUT_BUS "output_bus" /* which of the plug-in's output buses feeds OBS */
 #define S_EXTRA_OUT "extra_out_" /* + bus index: also mix this output bus in */
 #define S_DRY_MIX "dry_mix" /* add the unprocessed input to the plug-in's output */
+#define S_ASYNC "async" /* with dry mix: run the plug-in on its own thread, never delaying the dry signal */
 #define S_STATE_PATH "state_path" /* plugin id the saved state belongs to */
 #define S_STATE_COMPONENT "state_component"
 #define S_STATE_CONTROLLER "state_controller"
@@ -50,7 +54,70 @@ struct vst3_filter {
 	std::string error;
 	std::atomic<bool> dry_mix{false};
 	std::vector<float> dry[MAX_AUDIO_CHANNELS]; // audio thread only
+
+	/* Asynchronous mode: the audio thread hands its input to `worker` and mixes in whatever the
+	 * plug-in has already produced, so a plug-in that blocks (e.g. SYNCROOM VST Bridge waiting on
+	 * the SYNCROOM app) never holds back the dry signal or the source's thread. */
+	std::atomic<bool> async{false};
+	std::thread worker;
+	std::mutex q_mutex;
+	std::condition_variable q_cv;
+	bool q_stop = false;
+	int q_channels = 0;
+	std::deque<float> in_q[MAX_AUDIO_CHANNELS];
+	std::deque<float> out_q[MAX_AUDIO_CHANNELS];
+	std::vector<float> wet[MAX_AUDIO_CHANNELS]; // audio thread only
 };
+
+static void worker_main(vst3_filter *f)
+{
+	std::vector<float> buf[MAX_AUDIO_CHANNELS];
+	std::unique_lock<std::mutex> g(f->q_mutex);
+	for (;;) {
+		f->q_cv.wait(g, [f] { return f->q_stop || !f->in_q[0].empty(); });
+		if (f->q_stop)
+			return;
+		const int ch = f->q_channels;
+		const size_t n = f->in_q[0].size();
+		float *planes[MAX_AUDIO_CHANNELS] = {};
+		for (int c = 0; c < ch; c++) {
+			buf[c].assign(f->in_q[c].begin(), f->in_q[c].begin() + n);
+			f->in_q[c].erase(f->in_q[c].begin(), f->in_q[c].begin() + n);
+			planes[c] = buf[c].data();
+		}
+		g.unlock();
+		if (!f->host.process(planes, (uint32_t)n, ch))
+			for (int c = 0; c < ch; c++)
+				std::fill(buf[c].begin(), buf[c].end(), 0.0f);
+		g.lock();
+		for (int c = 0; c < ch; c++)
+			f->out_q[c].insert(f->out_q[c].end(), buf[c].begin(), buf[c].end());
+	}
+}
+
+static void stop_worker(vst3_filter *f)
+{
+	if (!f->worker.joinable())
+		return;
+	{
+		std::lock_guard<std::mutex> g(f->q_mutex);
+		f->q_stop = true;
+	}
+	f->q_cv.notify_all();
+	f->worker.join();
+	std::lock_guard<std::mutex> g(f->q_mutex);
+	f->q_stop = false;
+	for (auto &q : f->in_q)
+		q.clear();
+	for (auto &q : f->out_q)
+		q.clear();
+}
+
+static void start_worker(vst3_filter *f)
+{
+	if (!f->worker.joinable())
+		f->worker = std::thread(worker_main, f);
+}
 
 /* Runs `fn` on the Qt UI thread (synchronously when already there). */
 template<typename F> static void run_on_ui(F &&fn, bool wait)
@@ -123,6 +190,12 @@ static void vst3_update(void *data, obs_data_t *settings)
 {
 	auto *f = static_cast<vst3_filter *>(data);
 	f->dry_mix = obs_data_get_bool(settings, S_DRY_MIX);
+	const bool want_async = f->dry_mix && obs_data_get_bool(settings, S_ASYNC);
+	if (want_async)
+		start_worker(f);
+	f->async = want_async;
+	if (!want_async)
+		stop_worker(f);
 	const std::string id = selected_id(settings);
 	std::string path, uid;
 	split_id(id, path, uid);
@@ -192,6 +265,7 @@ static void vst3_destroy(void *data)
 	 * module is unloaded. filter_audio is no longer called once destroy runs. */
 	run_on_ui(
 		[f]() {
+			stop_worker(f);
 			close_editor(f);
 			delete f;
 		},
@@ -214,13 +288,53 @@ static struct obs_audio_data *vst3_filter_audio(void *data, struct obs_audio_dat
 	auto *f = static_cast<vst3_filter *>(data);
 	const int channels = (int)audio_output_get_channels(obs_get_audio());
 	float **planes = reinterpret_cast<float **>(audio->data);
+	if (f->async && f->host.loaded()) {
+		/* dry passes straight through; the plug-in output arrives from the worker */
+		const uint32_t frames = audio->frames;
+		{
+			std::lock_guard<std::mutex> g(f->q_mutex);
+			if (f->q_channels != channels) {
+				for (auto &q : f->in_q)
+					q.clear();
+				for (auto &q : f->out_q)
+					q.clear();
+				f->q_channels = channels;
+			}
+			/* keep the plug-in path's delay bounded: drop what piled up while it was blocked */
+			const size_t keep = (size_t)frames * 2;
+			if (f->in_q[0].size() > keep * 8)
+				for (int c = 0; c < channels; c++)
+					f->in_q[c].erase(f->in_q[c].begin(), f->in_q[c].end() - keep);
+			if (f->out_q[0].size() > frames + keep)
+				for (int c = 0; c < channels; c++)
+					f->out_q[c].erase(f->out_q[c].begin(), f->out_q[c].end() - (frames + keep));
+			const size_t avail = std::min<size_t>(f->out_q[0].size(), frames);
+			for (int c = 0; c < channels; c++) {
+				if (!planes[c])
+					continue;
+				f->in_q[c].insert(f->in_q[c].end(), planes[c], planes[c] + frames);
+				f->wet[c].assign(frames, 0.0f);
+				std::copy(f->out_q[c].begin(), f->out_q[c].begin() + avail, f->wet[c].begin() + (frames - avail));
+				f->out_q[c].erase(f->out_q[c].begin(), f->out_q[c].begin() + avail);
+			}
+		}
+		f->q_cv.notify_one();
+		for (int c = 0; c < channels; c++)
+			if (planes[c])
+				for (uint32_t i = 0; i < frames; i++)
+					planes[c][i] += f->wet[c][i];
+		return audio;
+	}
+
 	const bool dry = f->dry_mix && f->host.loaded();
 	if (dry) {
 		for (int c = 0; c < channels; c++)
 			if (planes[c])
 				f->dry[c].assign(planes[c], planes[c] + audio->frames);
 	}
-	f->host.process(planes, audio->frames, channels);
+	const bool processed = f->host.process(planes, audio->frames, channels);
+	if (dry && !processed) /* plug-in skipped this block: output just the dry signal */
+		return audio;
 	if (dry) {
 		for (int c = 0; c < channels; c++)
 			if (planes[c] && f->dry[c].size() == audio->frames)
@@ -324,6 +438,7 @@ static obs_properties_t *vst3_properties(void *data)
 	}
 
 	obs_properties_add_bool(props, S_DRY_MIX, obs_module_text("DryMix"));
+	obs_properties_add_bool(props, S_ASYNC, obs_module_text("Async"));
 
 	obs_properties_add_button(props, P_OPEN, obs_module_text("OpenEditor"), open_clicked);
 	obs_properties_add_button(props, P_CLOSE, obs_module_text("CloseEditor"), close_clicked);

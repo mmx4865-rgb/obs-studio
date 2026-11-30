@@ -294,11 +294,11 @@ void Vst3Host::unload()
 		shutdownLocked();
 }
 
-void Vst3Host::process(float **planes, uint32_t frames, int channels)
+bool Vst3Host::process(float **planes, uint32_t frames, int channels)
 {
 	std::unique_lock<std::mutex> g(lock, std::try_to_lock);
 	if (!g.owns_lock() || !isLoaded)
-		return;
+		return false;
 
 	AudioBusBuffers *in = hasInput ? data.inputs : nullptr;
 	AudioBusBuffers *out = data.outputs;
@@ -344,6 +344,7 @@ void Vst3Host::process(float **planes, uint32_t frames, int channels)
 		}
 		done += (uint32_t)n;
 	}
+	return true;
 }
 
 /* ------------------------------------------------------------------------------------------ */
