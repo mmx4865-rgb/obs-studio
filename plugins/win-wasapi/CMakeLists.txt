@@ -5,7 +5,7 @@ add_library(OBS::wasapi ALIAS win-wasapi)
 
 target_sources(
   win-wasapi
-  PRIVATE win-wasapi.cpp wasapi-notify.cpp wasapi-notify.hpp enum-wasapi.cpp enum-wasapi.hpp plugin-main.cpp
+  PRIVATE win-wasapi.cpp direct-monitor.cpp direct-monitor.hpp wasapi-notify.cpp wasapi-notify.hpp enum-wasapi.cpp enum-wasapi.hpp plugin-main.cpp
 )
 
 configure_file(cmake/windows/obs-module.rc.in win-wasapi.rc)

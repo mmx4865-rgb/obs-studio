@@ -1,5 +1,6 @@
 #include "wasapi-notify.hpp"
 #include "enum-wasapi.hpp"
+#include "direct-monitor.hpp"
 
 #include <obs-module.h>
 #include <obs.h>
@@ -17,6 +18,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cinttypes>
+#include <memory>
 
 #include <audioclientactivationparams.h>
 #include <avrt.h>
@@ -28,6 +30,8 @@ using namespace std;
 #define OPT_DEVICE_ID "device_id"
 #define OPT_USE_DEVICE_TIMING "use_device_timing"
 #define OPT_EXCLUSIVE "exclusive_mode"
+#define OPT_DIRECT "direct_monitor"
+#define OPT_DIRECT_DEVICE "direct_monitor_device"
 #define OPT_WINDOW "window"
 #define OPT_PRIORITY "priority"
 
@@ -169,6 +173,11 @@ class WASAPISource {
 	const SourceType sourceType;
 	std::atomic<bool> useDeviceTiming = false;
 	std::atomic<bool> exclusive = false;
+	/* direct monitoring: the microphone is captured at the shortest period and played on the
+	 * headphones from the capture thread */
+	std::atomic<bool> directMonitor = false;
+	string directDevice;
+	std::unique_ptr<DirectMonitor> direct;
 	std::atomic<bool> isDefaultDevice = false;
 	std::atomic<bool> sawBadTimestamp = false;
 	bool hooked = false;
@@ -245,7 +254,8 @@ class WASAPISource {
 					    const string device_id);
 	static ComPtr<IAudioClient> InitExclusive(IMMDevice *device, const WAVEFORMATEX *mix, audio_format &format,
 						  speaker_layout &speakers, uint32_t &samples_per_sec);
-	static ComPtr<IAudioClient> InitClient(IMMDevice *device, SourceType type, bool exclusive, DWORD process_id,
+	static ComPtr<IAudioClient> InitClient(IMMDevice *device, SourceType type, bool exclusive, bool shortest,
+					       DWORD process_id,
 					       PFN_ActivateAudioInterfaceAsync activate_audio_interface_async,
 					       speaker_layout &speakers, audio_format &format, uint32_t &sampleRate);
 	static void InitFormat(const WAVEFORMATEX *wfex, enum speaker_layout &speakers, enum audio_format &format,
@@ -253,7 +263,8 @@ class WASAPISource {
 	static void ClearBuffer(IMMDevice *device);
 	static ComPtr<IAudioCaptureClient> InitCapture(IAudioClient *client, HANDLE receiveSignal);
 	void Initialize();
-	static bool TryInitializeLowLatency(IAudioClient *client, DWORD flags, const WAVEFORMATEX *pFormat);
+	static bool TryInitializeLowLatency(IAudioClient *client, DWORD flags, const WAVEFORMATEX *pFormat,
+					    bool shortest);
 
 	bool TryInitialize();
 
@@ -261,6 +272,8 @@ class WASAPISource {
 		string device_id;
 		bool useDeviceTiming;
 		bool exclusive;
+		bool directMonitor;
+		string directDevice;
 		bool isDefaultDevice;
 		window_priority priority;
 		string window_class;
@@ -305,6 +318,8 @@ WASAPISource::WASAPISource(obs_data_t *settings, obs_source_t *source_, SourceTy
 	  sampleReady(this),
 	  restart(this)
 {
+	if (type == SourceType::Input)
+		direct = std::make_unique<DirectMonitor>(source);
 	mmdevapi_module = LoadLibrary(L"Mmdevapi");
 	if (mmdevapi_module) {
 		activate_audio_interface_async =
@@ -422,6 +437,10 @@ WASAPISource::WASAPISource(obs_data_t *settings, obs_source_t *source_, SourceTy
 									std::placeholders::_3));
 	}
 
+	/* registered last: the constructor can no longer fail and leave it dangling */
+	if (direct)
+		obs_source_add_audio_capture_callback(source, DirectMonitor::AudioCallback, direct.get());
+
 	Start();
 }
 
@@ -467,6 +486,8 @@ void WASAPISource::Stop()
 
 WASAPISource::~WASAPISource()
 {
+	if (direct) /* waits for a callback in progress */
+		obs_source_remove_audio_capture_callback(source, DirectMonitor::AudioCallback, direct.get());
 	auto notify = GetNotify();
 	if (notify) {
 		notify->RemoveDefaultDeviceChangedCallback(this);
@@ -481,6 +502,8 @@ WASAPISource::UpdateParams WASAPISource::BuildUpdateParams(obs_data_t *settings)
 	params.device_id = obs_data_get_string(settings, OPT_DEVICE_ID);
 	params.useDeviceTiming = obs_data_get_bool(settings, OPT_USE_DEVICE_TIMING);
 	params.exclusive = sourceType == SourceType::Input && obs_data_get_bool(settings, OPT_EXCLUSIVE);
+	params.directMonitor = sourceType == SourceType::Input && obs_data_get_bool(settings, OPT_DIRECT);
+	params.directDevice = obs_data_get_string(settings, OPT_DIRECT_DEVICE);
 	params.isDefaultDevice = _strcmpi(params.device_id.c_str(), "default") == 0;
 	params.priority = (window_priority)obs_data_get_int(settings, "priority");
 	params.window_class.clear();
@@ -514,6 +537,10 @@ void WASAPISource::UpdateSettings(UpdateParams &&params)
 	device_id = std::move(params.device_id);
 	useDeviceTiming = params.useDeviceTiming;
 	exclusive = params.exclusive;
+	directMonitor = params.directMonitor;
+	directDevice = std::move(params.directDevice);
+	if (direct)
+		direct->Configure(directMonitor, directDevice);
 	isDefaultDevice = params.isDefaultDevice;
 	priority = params.priority;
 	window_class = std::move(params.window_class);
@@ -537,8 +564,10 @@ void WASAPISource::LogSettings()
 		     "[win-wasapi: '%s'] update settings:\n"
 		     "\tdevice id: %s\n"
 		     "\tuse device timing: %d\n"
-		     "\texclusive: %d",
-		     obs_source_get_name(source), device_id.c_str(), (int)useDeviceTiming, (int)exclusive);
+		     "\texclusive: %d\n"
+		     "\tdirect monitoring: %d",
+		     obs_source_get_name(source), device_id.c_str(), (int)useDeviceTiming, (int)exclusive,
+		     (int)directMonitor);
 	}
 }
 
@@ -549,7 +578,8 @@ void WASAPISource::Update(obs_data_t *settings)
 	const bool restart = (sourceType == SourceType::ProcessOutput)
 				     ? ((priority != params.priority) || (window_class != params.window_class) ||
 					(title != params.title) || (executable != params.executable))
-				     : (device_id.compare(params.device_id) != 0 || exclusive != params.exclusive);
+				     : (device_id.compare(params.device_id) != 0 || exclusive != params.exclusive ||
+					directMonitor != params.directMonitor); /* capture period changes */
 
 	UpdateSettings(std::move(params));
 	LogSettings();
@@ -715,7 +745,8 @@ ComPtr<IAudioClient> WASAPISource::InitExclusive(IMMDevice *device, const WAVEFO
 	return nullptr;
 }
 
-ComPtr<IAudioClient> WASAPISource::InitClient(IMMDevice *device, SourceType type, bool exclusive, DWORD process_id,
+ComPtr<IAudioClient> WASAPISource::InitClient(IMMDevice *device, SourceType type, bool exclusive, bool shortest,
+					      DWORD process_id,
 					      PFN_ActivateAudioInterfaceAsync activate_audio_interface_async,
 					      speaker_layout &speakers, audio_format &format, uint32_t &samples_per_sec)
 {
@@ -804,7 +835,7 @@ ComPtr<IAudioClient> WASAPISource::InitClient(IMMDevice *device, SourceType type
 	 * Falls back to the standard initialization if unsupported. Loopback cannot use it. */
 	bool initialized = false;
 	if (type == SourceType::Input)
-		initialized = TryInitializeLowLatency(client, flags, pFormat);
+		initialized = TryInitializeLowLatency(client, flags, pFormat, shortest);
 
 	if (!initialized) {
 		res = client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, BUFFER_TIME_100NS, 0, pFormat, nullptr);
@@ -815,10 +846,11 @@ ComPtr<IAudioClient> WASAPISource::InitClient(IMMDevice *device, SourceType type
 	return client;
 }
 
-bool WASAPISource::TryInitializeLowLatency(IAudioClient *client, DWORD flags, const WAVEFORMATEX *pFormat)
+bool WASAPISource::TryInitializeLowLatency(IAudioClient *client, DWORD flags, const WAVEFORMATEX *pFormat,
+					    bool shortest)
 {
 	const uint32_t block = audio_output_get_block_frames();
-	if (block >= AUDIO_OUTPUT_FRAMES_MAX)
+	if (block >= AUDIO_OUTPUT_FRAMES_MAX && !shortest)
 		return false; /* default setting: keep stock behaviour */
 
 	ComPtr<IAudioClient3> client3;
@@ -833,7 +865,8 @@ bool WASAPISource::TryInitializeLowLatency(IAudioClient *client, DWORD flags, co
 	/* requested block duration, converted to the device rate, rounded up to the
 	 * engine's period granularity and clamped to what it supports */
 	const uint32_t obsRate = audio_output_get_sample_rate(obs_get_audio());
-	uint64_t want = util_mul_div64(block, pFormat->nSamplesPerSec, obsRate ? obsRate : 48000);
+	/* direct monitoring: the shortest period the engine offers, whatever OBS's block size */
+	uint64_t want = shortest ? minPeriod : util_mul_div64(block, pFormat->nSamplesPerSec, obsRate ? obsRate : 48000);
 	UINT32 period = (UINT32)(((want + fundPeriod - 1) / fundPeriod) * fundPeriod);
 	period = std::clamp(period, minPeriod, maxPeriod);
 	if (period >= defPeriod)
@@ -970,7 +1003,7 @@ void WASAPISource::Initialize()
 
 	ResetEvent(receiveSignal);
 
-	ComPtr<IAudioClient> temp_client = InitClient(device, sourceType, exclusive, process_id, activate_audio_interface_async,
+	ComPtr<IAudioClient> temp_client = InitClient(device, sourceType, exclusive, directMonitor, process_id, activate_audio_interface_async,
 						      speakers, format, sampleRate);
 	if (sourceType == SourceType::DeviceOutput)
 		ClearBuffer(device);
@@ -1460,6 +1493,7 @@ static void GetWASAPIDefaultsInput(obs_data_t *settings)
 {
 	obs_data_set_default_string(settings, OPT_DEVICE_ID, "default");
 	obs_data_set_default_bool(settings, OPT_USE_DEVICE_TIMING, false);
+	obs_data_set_default_string(settings, OPT_DIRECT_DEVICE, DIRECT_MONITOR_DEVICE_MONITORING);
 }
 
 static void GetWASAPIDefaultsDeviceOutput(obs_data_t *settings)
@@ -1611,6 +1645,17 @@ static obs_properties_t *GetWASAPIPropertiesInput(void *)
 	obs_properties_add_bool(props, OPT_USE_DEVICE_TIMING, obs_module_text("UseDeviceTiming"));
 	obs_property_t *ex = obs_properties_add_bool(props, OPT_EXCLUSIVE, obs_module_text("ExclusiveMode"));
 	obs_property_set_long_description(ex, obs_module_text("ExclusiveMode.Description"));
+
+	obs_property_t *dm = obs_properties_add_bool(props, OPT_DIRECT, obs_module_text("DirectMonitor"));
+	obs_property_set_long_description(dm, obs_module_text("DirectMonitor.Description"));
+	obs_property_t *dd = obs_properties_add_list(props, OPT_DIRECT_DEVICE, obs_module_text("DirectMonitor.Device"),
+						     OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(dd, obs_module_text("DirectMonitor.Device.Monitoring"),
+				     DIRECT_MONITOR_DEVICE_MONITORING);
+	vector<AudioDeviceInfo> outs;
+	GetWASAPIAudioDevices(outs, false);
+	for (auto &o : outs)
+		obs_property_list_add_string(dd, o.name.c_str(), o.id.c_str());
 
 	return props;
 }
