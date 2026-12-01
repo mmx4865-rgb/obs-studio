@@ -5904,7 +5904,10 @@ void OBSBasicSettings::ApplyPlatformPreset()
 		/* saved only when marked as changed */
 		streamEncoderProps->setProperty("changed", QVariant(true));
 	}
-	SetComboByName(ui->advOutTrack1Bitrate, std::to_string(p.audio_kbps).c_str());
+	/* every audio track (stream, recording, VOD tracks) */
+	for (QComboBox *track : {ui->advOutTrack1Bitrate, ui->advOutTrack2Bitrate, ui->advOutTrack3Bitrate,
+				 ui->advOutTrack4Bitrate, ui->advOutTrack5Bitrate, ui->advOutTrack6Bitrate})
+		SetComboByName(track, std::to_string(p.audio_kbps).c_str());
 	OutputsChanged();
 	VideoChanged();
 
