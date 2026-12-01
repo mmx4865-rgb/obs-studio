@@ -1596,7 +1596,8 @@ bool OBSBasic::ResetAudio()
 	uint32_t blockSize = (uint32_t)config_get_uint(App()->GetUserConfig(), "Audio", "AudioBlockSize");
 	if (!blockSize)
 		blockSize = AUDIO_OUTPUT_FRAMES_MAX;
-	audio_output_set_block_frames(blockSize);
+	if (!audio_output_set_block_frames(blockSize))
+		blog(LOG_WARNING, "Audio buffer size %u not applied (audio is running); restart OBS to use it", blockSize);
 
 	return obs_reset_audio2(&ai);
 }

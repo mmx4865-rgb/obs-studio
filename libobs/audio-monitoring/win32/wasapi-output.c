@@ -233,7 +233,7 @@ static DWORD WINAPI ll_render_thread(LPVOID param)
 	size_t min_fill = SIZE_MAX;
 
 	while (!os_atomic_load_long(&monitor->ll_stop)) {
-		WaitForSingleObject(monitor->ll_event, 200);
+		const DWORD w = WaitForSingleObject(monitor->ll_event, 200);
 		if (os_atomic_load_long(&monitor->ll_stop))
 			break;
 
@@ -249,7 +249,8 @@ static DWORD WINAPI ll_render_thread(LPVOID param)
 		size_t fill = monitor->ll_fifo.size / frame_bytes;
 		if (fill < min_fill)
 			min_fill = fill;
-		seen += monitor->ll_period;
+		if (w == WAIT_OBJECT_0)
+			seen += monitor->ll_period; /* count device periods, not timeouts */
 		if (seen >= window) {
 			const size_t keep = (size_t)os_atomic_load_long(&monitor->ll_chunk) + monitor->ll_period;
 			if (min_fill != SIZE_MAX && min_fill > keep) {
@@ -292,8 +293,11 @@ static void ll_start(struct audio_monitor *monitor)
 	os_atomic_set_long(&monitor->ll_stop, 0);
 	os_atomic_set_long(&monitor->ll_failed, 0);
 	monitor->ll_thread = CreateThread(NULL, 0, ll_render_thread, monitor, 0, NULL);
-	if (!monitor->ll_thread)
+	if (!monitor->ll_thread) {
+		/* nothing would drain the queue: reconnect (and try again) on the next callback */
 		warn("could not start low-latency render thread");
+		os_atomic_set_long(&monitor->ll_failed, 1);
+	}
 }
 
 static void ll_stop(struct audio_monitor *monitor)
@@ -311,6 +315,8 @@ static void ll_stop(struct audio_monitor *monitor)
 	}
 	deque_free(&monitor->ll_fifo);
 	monitor->ll = false;
+	/* the failure was handled by tearing the stream down: let the next callback re-open it */
+	os_atomic_set_long(&monitor->ll_failed, 0);
 }
 
 static bool audio_monitor_init_wasapi(struct audio_monitor *monitor)

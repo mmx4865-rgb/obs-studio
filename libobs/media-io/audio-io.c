@@ -417,9 +417,6 @@ void audio_output_close(audio_t *audio)
 {
 	void *thread_ret;
 
-	if (audio && audio->counted_open)
-		os_atomic_dec_long(&open_outputs);
-
 	if (!audio)
 		return;
 
@@ -429,6 +426,10 @@ void audio_output_close(audio_t *audio)
 		os_event_destroy(audio->stop_event);
 		pthread_mutex_destroy(&audio->input_mutex);
 	}
+
+	/* only now may the block size change: the audio thread has stopped */
+	if (audio->counted_open)
+		os_atomic_dec_long(&open_outputs);
 
 	for (size_t mix_idx = 0; mix_idx < MAX_AUDIO_MIXES; mix_idx++) {
 		struct audio_mix *mix = &audio->mixes[mix_idx];
