@@ -9,13 +9,18 @@
 ******************************************************************************/
 #include "vst3-editor.hpp"
 
+#include <algorithm>
+#include <cmath>
+
 #include <QCloseEvent>
 #include <QResizeEvent>
 #include <QSocketNotifier>
 #include <QTimer>
 
-#include <QWindow>
+#include <QCursor>
+#include <QGuiApplication>
 #include <QScreen>
+#include <QWindow>
 
 #include <obs-module.h>
 
@@ -92,6 +97,13 @@ bool Vst3EditorWindow::open()
 	if (auto fn = dpi_hosting_fn())
 		prevHosting = fn(DPI_HOSTING_BEHAVIOR_MIXED);
 #endif
+	/* open on the monitor the user is working on (where the mouse is: the button was just
+	 * clicked), so its scale is used from the start - monitors can have different scales */
+	QScreen *target = QGuiApplication::screenAt(QCursor::pos());
+	if (!target)
+		target = QGuiApplication::primaryScreen();
+	if (target)
+		setScreen(target);
 	void *handle = reinterpret_cast<void *>(winId()); /* creates the native window */
 #ifdef _WIN32
 	if (auto fn = dpi_hosting_fn(); fn && prevHosting != DPI_HOSTING_BEHAVIOR_INVALID)
@@ -114,10 +126,34 @@ bool Vst3EditorWindow::open()
 	}
 
 	ViewRect r;
-	if (view->getSize(&r) == kResultTrue && r.getWidth() > 0 && r.getHeight() > 0)
+	bool fitted = false;
+	if (view->getSize(&r) == kResultTrue && r.getWidth() > 0 && r.getHeight() > 0) {
+		/* larger than the screen (small laptop screen, big plug-in): shrink it if the plug-in
+		 * can be resized */
+		const QRect avail = target ? target->availableGeometry() : QRect();
+		if (avail.isValid() && view->canResize() == kResultTrue &&
+		    (toLogical(r.getWidth()) > avail.width() || toLogical(r.getHeight()) > avail.height() - 40)) {
+			ViewRect fit(0, 0, std::min(r.getWidth(), toPixels(avail.width())),
+				     std::min(r.getHeight(), toPixels(avail.height() - 40)));
+			if (view->checkSizeConstraint(&fit) == kResultTrue) {
+				r = fit;
+				fitted = true; /* applied with onSize once attached */
+			}
+		}
 		resize(toLogical(r.getWidth()), toLogical(r.getHeight()));
+	}
 	if (view->canResize() != kResultTrue)
 		setFixedSize(size());
+
+	/* centre on that monitor, but keep the title bar on screen even if the window is larger */
+	if (target) {
+		const QRect avail = target->availableGeometry();
+		int x = avail.x() + (avail.width() - width()) / 2;
+		int y = avail.y() + (avail.height() - height()) / 2;
+		x = std::max(x, avail.x());
+		y = std::max(y, avail.y() + 30);
+		move(x, y);
+	}
 
 	view->setFrame(this);
 	tresult res;
@@ -132,6 +168,8 @@ bool Vst3EditorWindow::open()
 #else
 	res = view->attached(handle, kPlatform);
 #endif
+	if (res == kResultOk && fitted)
+		view->onSize(&r);
 	if (res != kResultOk) {
 		blog(LOG_WARNING, "[VST3] editor failed to attach");
 		view->setFrame(nullptr);
@@ -164,12 +202,14 @@ bool Vst3EditorWindow::open()
 
 int Vst3EditorWindow::toLogical(int px) const
 {
-	return legacyScaling || scale <= 0.0 ? px : (int)(px / scale + 0.5);
+	/* round up: at fractional scales (125 %, 175 %) the window must never be a pixel smaller
+	 * than the plug-in, or its right/bottom edge is cut off */
+	return legacyScaling || scale <= 0.0 ? px : (int)std::ceil(px / scale - 1e-6);
 }
 
 int Vst3EditorWindow::toPixels(int logical) const
 {
-	return legacyScaling || scale <= 0.0 ? logical : (int)(logical * scale + 0.5);
+	return legacyScaling || scale <= 0.0 ? logical : (int)std::floor(logical * scale + 1e-6);
 }
 
 void Vst3EditorWindow::detach()
