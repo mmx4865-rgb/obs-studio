@@ -5899,10 +5899,17 @@ void OBSBasicSettings::ApplyPlatformPreset()
 		return;
 	const PlatformPreset &p = kPlatformPresets[idx];
 
-	/* video: 1080p60 (the base/canvas resolution is left as it is) */
-	ui->outputResolution->lineEdit()->setText("1920x1080");
+	/* video: 60 fps; the stream is 1080p. A bigger output (set for 1440p/4K recording) is kept
+	 * and only the stream is scaled down (Lanczos); otherwise the output itself is 1080p. */
 	ui->fpsType->setCurrentIndex(0);
 	ui->fpsCommon->setCurrentText("60");
+	bool keep_big_output = false;
+	{
+		const QStringList parts = ui->outputResolution->lineEdit()->text().split('x');
+		keep_big_output = parts.size() == 2 && parts[1].trimmed().toInt() > 1080;
+	}
+	if (!keep_big_output)
+		ui->outputResolution->lineEdit()->setText("1920x1080");
 
 	/* output: advanced mode (the keyframe interval is only settable there) */
 	ui->outputMode->setCurrentIndex(1);
@@ -5919,6 +5926,13 @@ void OBSBasicSettings::ApplyPlatformPreset()
 	if (!enc)
 		return;
 	SetComboByValue(ui->advOutEncoder, enc); /* recreates the encoder settings if it changed */
+	{
+		const int f = ui->advOutRescaleFilter->findData(keep_big_output ? OBS_SCALE_LANCZOS : OBS_SCALE_DISABLE);
+		if (f >= 0)
+			ui->advOutRescaleFilter->setCurrentIndex(f);
+		if (keep_big_output)
+			ui->advOutRescale->lineEdit()->setText("1920x1080");
+	}
 	if (!streamEncoderProps)
 		on_advOutEncoder_currentIndexChanged();
 	if (streamEncoderProps) {
@@ -5931,6 +5945,19 @@ void OBSBasicSettings::ApplyPlatformPreset()
 		streamEncoderProps->ReloadProperties();
 		/* saved only when marked as changed */
 		streamEncoderProps->setProperty("changed", QVariant(true));
+	}
+	/* a recording preset applied at 24-30 fps gets its 60 fps bitrate now that the FPS is 60 */
+	if (recordEncoderProps) {
+		obs_data_t *rs = recordEncoderProps->GetSettings();
+		const int cur = (int)obs_data_get_int(rs, "bitrate");
+		for (const auto &rp : kRecordPresets) {
+			if (cur == rp.kbps_std_fps) {
+				obs_data_set_int(rs, "bitrate", rp.kbps_high_fps);
+				recordEncoderProps->ReloadProperties();
+				recordEncoderProps->setProperty("changed", QVariant(true));
+				break;
+			}
+		}
 	}
 	/* every audio track (stream, recording, VOD tracks) */
 	for (QComboBox *track : {ui->advOutTrack1Bitrate, ui->advOutTrack2Bitrate, ui->advOutTrack3Bitrate,
@@ -5957,13 +5984,11 @@ void OBSBasicSettings::ApplyRecordPreset()
 		return;
 	const RecordPreset &p = kRecordPresets[idx];
 
-	/* YouTube: high frame rates (48/50/60) get the higher bitrate */
-	bool high_fps = true;
-	if (ui->fpsType->currentIndex() == 0) {
-		const double fps = ui->fpsCommon->currentText().toDouble();
-		high_fps = fps <= 0.0 || fps > 40.0;
-	}
-	const int kbps = high_fps ? p.kbps_high_fps : p.kbps_std_fps;
+	/* recordings are 60 fps: YouTube's high frame rate bitrate */
+	ui->fpsType->setCurrentIndex(0);
+	ui->fpsCommon->setCurrentText("60");
+	const bool high_fps = true;
+	const int kbps = p.kbps_high_fps;
 
 	ui->outputMode->setCurrentIndex(1); /* advanced: separate recording encoder, all tracks */
 	ui->advOutRecType->setCurrentIndex(0); /* standard */
@@ -6005,29 +6030,33 @@ void OBSBasicSettings::ApplyRecordPreset()
 				 ui->advOutTrack4Bitrate, ui->advOutTrack5Bitrate, ui->advOutTrack6Bitrate})
 		SetComboByName(track, "320");
 
-	/* recording resolution: rescaled from the output when it differs (Lanczos: the sharpest) */
+	/* Video: canvas and output at the recording resolution (real detail, no upscaling); the
+	 * recording uses the output as is; the stream is scaled down to 1080p (Lanczos). */
 	const QString target = QString("%1x%2").arg(p.cx).arg(p.cy);
-	const bool same = ui->outputResolution->lineEdit()->text() == target;
-	const int filterIdx = ui->advOutRecRescaleFilter->findData(same ? OBS_SCALE_DISABLE : OBS_SCALE_LANCZOS);
-	if (filterIdx >= 0)
-		ui->advOutRecRescaleFilter->setCurrentIndex(filterIdx);
-	if (!same)
-		ui->advOutRecRescale->lineEdit()->setText(target);
+	const QString old_base = ui->baseResolution->lineEdit()->text();
+	ui->baseResolution->lineEdit()->setText(target); /* resets the output list ... */
+	ui->outputResolution->lineEdit()->setText(target); /* ... so the output is set after it */
+
+	const int recFilter = ui->advOutRecRescaleFilter->findData(OBS_SCALE_DISABLE);
+	if (recFilter >= 0)
+		ui->advOutRecRescaleFilter->setCurrentIndex(recFilter);
+
+	const bool stream_scaled = p.cy > 1080;
+	const int strFilter = ui->advOutRescaleFilter->findData(stream_scaled ? OBS_SCALE_LANCZOS : OBS_SCALE_DISABLE);
+	if (strFilter >= 0)
+		ui->advOutRescaleFilter->setCurrentIndex(strFilter);
+	if (stream_scaled)
+		ui->advOutRescale->lineEdit()->setText("1920x1080");
 
 	OutputsChanged();
+	VideoChanged();
 
-	/* upscaling does not add detail: say so when the canvas is smaller than the target */
-	int base_cx = 0, base_cy = 0;
-	{
-		const QStringList parts = ui->baseResolution->lineEdit()->text().split('x');
-		if (parts.size() == 2) {
-			base_cx = parts[0].trimmed().toInt();
-			base_cy = parts[1].trimmed().toInt();
-		}
-	}
+	/* a bigger canvas makes the sources look smaller: tell how to fit them */
 	QString note;
-	if (base_cx && base_cy && (base_cx < p.cx || base_cy < p.cy))
-		note = QTStr("Basic.Settings.Output.RecordPreset.Upscale").arg(base_cx).arg(base_cy).arg(target);
+	if (old_base != target)
+		note = QTStr("Basic.Settings.Output.RecordPreset.Canvas").arg(old_base).arg(target);
+	if (stream_scaled)
+		note += QTStr("Basic.Settings.Output.RecordPreset.StreamScaled");
 
 	blog(LOG_INFO, "[settings] recording preset %s: %s, %d kbps CBR, keyframe 2 s, hybrid MP4, tracks 1-6 at 320 kbps",
 	     QT_TO_UTF8(target), enc, kbps);
