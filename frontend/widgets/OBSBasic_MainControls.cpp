@@ -343,6 +343,8 @@ void OBSBasic::on_actionCheckForUpdates_triggered()
 
 void OBSBasic::on_actionRepair_triggered()
 {
+	if (App()->IsUpdaterDisabled()) /* would reinstall stock OBS files over this edition */
+		return;
 #if defined(_WIN32)
 	ui->actionCheckForUpdates->setEnabled(false);
 	ui->actionRepair->setEnabled(false);

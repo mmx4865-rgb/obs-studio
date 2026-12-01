@@ -194,6 +194,10 @@ void OBSBasic::TimedCheckForUpdates()
 
 void OBSBasic::CheckForUpdates(bool manualUpdate)
 {
+	/* every path (timer, menu, settings) ends here: nothing is fetched from the official update
+	 * servers in this edition */
+	if (App()->IsUpdaterDisabled())
+		return;
 #if _WIN32
 	ui->actionCheckForUpdates->setEnabled(false);
 	ui->actionRepair->setEnabled(false);

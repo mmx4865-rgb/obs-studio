@@ -1169,7 +1169,11 @@ bool OBSApp::IsPortableMode()
 
 bool OBSApp::IsUpdaterDisabled()
 {
-	return opt_disable_updater;
+	/* This is a modified OBS: the official updater (and "Repair") would replace it with the stock
+	 * build and remove its features. Updating happens only by installing a newer build of this
+	 * edition. */
+	(void)opt_disable_updater;
+	return true;
 }
 
 bool OBSApp::IsMissingFilesCheckDisabled()

@@ -1253,9 +1253,13 @@ void OBSBasic::OBSInit()
 
 #if defined(_WIN32) || defined(__APPLE__)
 	if (App()->IsUpdaterDisabled()) {
+		/* not just greyed out: this edition never updates or "repairs" itself from the
+		 * official servers (that would overwrite it with stock OBS) */
 		ui->actionCheckForUpdates->setEnabled(false);
+		ui->actionCheckForUpdates->setVisible(false);
 #if defined(_WIN32)
 		ui->actionRepair->setEnabled(false);
+		ui->actionRepair->setVisible(false);
 #endif
 	}
 #endif
@@ -1263,6 +1267,9 @@ void OBSBasic::OBSInit()
 #ifndef WHATSNEW_ENABLED
 	delete ui->actionShowWhatsNew;
 	ui->actionShowWhatsNew = nullptr;
+#else
+	if (App()->IsUpdaterDisabled())
+		ui->actionShowWhatsNew->setVisible(false);
 #endif
 
 	if (safe_mode) {
@@ -1298,8 +1305,9 @@ void OBSBasic::OnFirstLoad()
 	OnEvent(OBS_FRONTEND_EVENT_FINISHED_LOADING);
 
 #ifdef WHATSNEW_ENABLED
-	/* Attempt to load init screen if available */
-	if (cef) {
+	/* Attempt to load init screen if available (not in this edition: it advertises official
+	 * releases, which would replace it) */
+	if (cef && !App()->IsUpdaterDisabled()) {
 		WhatsNewInfoThread *wnit = new WhatsNewInfoThread();
 		connect(wnit, &WhatsNewInfoThread::Result, this, &OBSBasic::ReceivedIntroJson, Qt::QueuedConnection);
 
