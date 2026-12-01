@@ -39,6 +39,11 @@ public:
 
 	/* obs_source audio capture callback (capture thread, after the filters) */
 	static void AudioCallback(void *param, obs_source_t *source, const struct audio_data *audio, bool muted);
+	/* "bus_send_tap" signal: a Bus Send in "send only" mode hands over the audio right before it
+	 * silences the source (same thread, before AudioCallback) - otherwise only silence would
+	 * reach the end of the filter chain and direct monitoring would play nothing. */
+	static void SendTapCallback(void *param, calldata_t *cd);
+	static void DeclareSignals(obs_source_t *source);
 
 private:
 	void Process(const struct audio_data *audio, bool muted);
@@ -63,6 +68,8 @@ private:
 	uint64_t retry_ns = 0;
 	uint64_t check_ns = 0;
 	std::vector<float> silence;
-	bool warned_open = false;          /* an open failure is logged once until it works again */
+	bool warned_open = false; /* an open failure is logged once until it works again */
 	bool paused_for_monitoring = false;
+	uint64_t tapped_ts = 0; /* capture thread: block already played from a send tap */
+	uint32_t tapped_frames = 0;
 };

@@ -78,9 +78,8 @@ void DirectMonitor::Close()
  * SPEAKERS_UNKNOWN if OBS has no matching layout */
 static enum speaker_layout layout_for(const WAVEFORMATEX *wfex)
 {
-	const DWORD mask = wfex->wFormatTag == WAVE_FORMAT_EXTENSIBLE
-				   ? ((const WAVEFORMATEXTENSIBLE *)wfex)->dwChannelMask
-				   : 0;
+	const DWORD mask =
+		wfex->wFormatTag == WAVE_FORMAT_EXTENSIBLE ? ((const WAVEFORMATEXTENSIBLE *)wfex)->dwChannelMask : 0;
 	switch (mask) {
 	case KSAUDIO_SPEAKER_2POINT1:
 		return SPEAKERS_2POINT1;
@@ -132,10 +131,9 @@ bool DirectMonitor::Open(const std::string &id)
 	if (FAILED(c->GetMixFormat(&wfex)))
 		return false;
 	/* the shared-mode mix format is 32-bit float on every current Windows */
-	const bool is_float =
-		wfex->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
-		(wfex->wFormatTag == WAVE_FORMAT_EXTENSIBLE &&
-		 ((WAVEFORMATEXTENSIBLE *)wfex.Get())->SubFormat == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
+	const bool is_float = wfex->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
+			      (wfex->wFormatTag == WAVE_FORMAT_EXTENSIBLE &&
+			       ((WAVEFORMATEXTENSIBLE *)wfex.Get())->SubFormat == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
 	if (!is_float || wfex->wBitsPerSample != 32) {
 		if (!warned_open)
 			do_log(LOG_WARNING, "output device mix format is not 32-bit float");
@@ -223,7 +221,35 @@ bool DirectMonitor::Open(const std::string &id)
 
 void DirectMonitor::AudioCallback(void *param, obs_source_t *, const struct audio_data *audio, bool muted)
 {
-	static_cast<DirectMonitor *>(param)->Process(audio, muted);
+	auto *d = static_cast<DirectMonitor *>(param);
+	/* already played from a "send only" Bus Send earlier in the chain (this copy is silence) */
+	if (audio && audio->timestamp == d->tapped_ts && audio->frames == d->tapped_frames)
+		return;
+	d->Process(audio, muted);
+}
+
+void DirectMonitor::DeclareSignals(obs_source_t *source)
+{
+	signal_handler_add(obs_source_get_signal_handler(source), "void bus_send_tap(ptr audio)");
+}
+
+void DirectMonitor::SendTapCallback(void *param, calldata_t *cd)
+{
+	auto *d = static_cast<DirectMonitor *>(param);
+	auto *in = static_cast<struct obs_audio_data *>(calldata_ptr(cd, "audio"));
+	if (!in || !in->frames)
+		return;
+	/* several "send only" sends: only the first one still has the voice */
+	if (in->timestamp == d->tapped_ts && in->frames == d->tapped_frames)
+		return;
+	d->tapped_ts = in->timestamp;
+	d->tapped_frames = in->frames;
+	struct audio_data a = {};
+	for (size_t i = 0; i < MAX_AV_PLANES; i++)
+		a.data[i] = in->data[i];
+	a.frames = in->frames;
+	a.timestamp = in->timestamp;
+	d->Process(&a, obs_source_muted(d->source));
 }
 
 void DirectMonitor::Process(const struct audio_data *audio, bool muted)
@@ -262,8 +288,8 @@ void DirectMonitor::Process(const struct audio_data *audio, bool muted)
 	uint8_t *out_data[MAX_AV_PLANES];
 	uint32_t out_frames = 0;
 	uint64_t ts_offset = 0;
-	if (!audio_resampler_resample(resampler, out_data, &out_frames, &ts_offset,
-				      (const uint8_t *const *)audio->data, audio->frames) ||
+	if (!audio_resampler_resample(resampler, out_data, &out_frames, &ts_offset, (const uint8_t *const *)audio->data,
+				      audio->frames) ||
 	    !out_frames)
 		return;
 

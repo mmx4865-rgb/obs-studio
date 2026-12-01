@@ -438,8 +438,12 @@ WASAPISource::WASAPISource(obs_data_t *settings, obs_source_t *source_, SourceTy
 	}
 
 	/* registered last: the constructor can no longer fail and leave it dangling */
-	if (direct)
+	if (direct) {
+		DirectMonitor::DeclareSignals(source);
+		signal_handler_connect(obs_source_get_signal_handler(source), "bus_send_tap",
+				       DirectMonitor::SendTapCallback, direct.get());
 		obs_source_add_audio_capture_callback(source, DirectMonitor::AudioCallback, direct.get());
+	}
 
 	Start();
 }
@@ -486,8 +490,11 @@ void WASAPISource::Stop()
 
 WASAPISource::~WASAPISource()
 {
-	if (direct) /* waits for a callback in progress */
+	if (direct) { /* both wait for a callback in progress */
 		obs_source_remove_audio_capture_callback(source, DirectMonitor::AudioCallback, direct.get());
+		signal_handler_disconnect(obs_source_get_signal_handler(source), "bus_send_tap",
+					  DirectMonitor::SendTapCallback, direct.get());
+	}
 	auto notify = GetNotify();
 	if (notify) {
 		notify->RemoveDefaultDeviceChangedCallback(this);

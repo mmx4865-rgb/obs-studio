@@ -661,6 +661,14 @@ static struct obs_audio_data *send_filter_audio(void *data, struct obs_audio_dat
 		bus->write(s, ts, audio, channels, info->samples_per_sec, start, target);
 
 	if (s->send_only) {
+		/* let direct monitoring (win-wasapi) hear the voice before it is silenced here */
+		if (parent) {
+			uint8_t stack[128];
+			calldata_t cd;
+			calldata_init_fixed(&cd, stack, sizeof(stack));
+			calldata_set_ptr(&cd, "audio", audio);
+			signal_handler_signal(obs_source_get_signal_handler(parent), "bus_send_tap", &cd);
+		}
 		for (size_t c = 0; c < channels; c++)
 			if (audio->data[c])
 				memset(audio->data[c], 0, audio->frames * sizeof(float));
