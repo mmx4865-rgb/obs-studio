@@ -115,14 +115,15 @@ bool Vst3EditorWindow::open()
 	scale = windowHandle() ? windowHandle()->devicePixelRatio() : devicePixelRatioF();
 	FUnknownPtr<IPlugViewContentScaleSupport> scaleSupport(view);
 	legacyScaling = false;
-	if (scale != 1.0) {
-		if (scaleSupport) {
+	if (scaleSupport) {
+		if (scale != 1.0)
 			scaleSupport->setContentScaleFactor((IPlugViewContentScaleSupport::ScaleFactor)scale);
-		} else {
+	} else {
 #ifdef _WIN32
-			legacyScaling = dpi_ctx_fn() && dpi_hosting_fn(); /* Windows scales it for us */
+		/* Windows scales it for us - also when it opens at 100 %, so it keeps the right size
+		 * when the window is later moved to a monitor with another scale */
+		legacyScaling = dpi_ctx_fn() && dpi_hosting_fn();
 #endif
-		}
 	}
 
 	ViewRect r;

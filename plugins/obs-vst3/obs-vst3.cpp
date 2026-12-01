@@ -256,7 +256,7 @@ static void vst3_update_ui(vst3_filter *f, obs_data_t *settings)
 		f->error.clear();
 		if (!f->host.load(path, uid, (double)audio_output_get_sample_rate(a), (int)audio_output_get_channels(a),
 				  f->error, out_bus, extra)) {
-			blog(LOG_WARNING, "[VST3] '%s': %s", path.c_str(), f->error.c_str());
+			blog(LOG_WARNING, "[VST3] '%s': %s (%s)", path.c_str(), obs_module_text(f->error.c_str()), f->error.c_str());
 			return;
 		}
 		if (had_state)
@@ -271,7 +271,7 @@ static void vst3_update_ui(vst3_filter *f, obs_data_t *settings)
 
 	f->error.clear();
 	if (!f->host.load(path, uid, rate, channels, f->error, out_bus, extra)) {
-		blog(LOG_WARNING, "[VST3] '%s': %s", path.c_str(), f->error.c_str());
+		blog(LOG_WARNING, "[VST3] '%s': %s (%s)", path.c_str(), obs_module_text(f->error.c_str()), f->error.c_str());
 		return;
 	}
 

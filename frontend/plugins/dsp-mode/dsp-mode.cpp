@@ -17,6 +17,7 @@
 #include <obs-module.h>
 #include <obs.hpp>
 #include <obs-frontend-api.h>
+#include <util/config-file.h>
 #include <util/platform.h>
 
 #include <QCheckBox>
@@ -28,6 +29,7 @@
 #include <QLineEdit>
 #include <QMainWindow>
 #include <QPushButton>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include <string>
@@ -65,6 +67,9 @@ struct Config {
 
 static Config cfg;
 static std::string last_status;
+/* private source: never saved into a scene collection, never visible in the UI */
+static OBSSource pc_src;
+static QTimer *guard_timer = nullptr;
 
 static std::string config_file()
 {
@@ -122,7 +127,13 @@ static bool restore_defaults(bool quiet = false)
 {
 	if (!cfg.switched)
 		return true;
-	const bool ok = restore_default_playback(cfg.saved);
+	bool ok = restore_default_playback(cfg.saved);
+	if (!ok && !cfg.phones_id.empty() && cfg.phones_id != cfg.cable_id) {
+		/* a saved device is gone (unplugged): never leave Windows on the cable */
+		ok = set_default_playback(cfg.phones_id);
+		if (ok)
+			blog(LOG_INFO, "[dsp-mode] saved device unavailable, default set to the headphones");
+	}
 	blog(ok ? LOG_INFO : LOG_WARNING, "[dsp-mode] %s the default playback device", ok ? "restored" : "could not restore");
 	if (ok) {
 		cfg.switched = false;
@@ -168,22 +179,32 @@ static bool switch_defaults()
 
 /* ---- the "PC sound" source ------------------------------------------------------------- */
 
+/* Earlier versions created a normal (saved) source with this name: remove it from the
+ * scene collection, it would otherwise come back on every load and capture the cable twice. */
+static void remove_legacy_pc_source()
+{
+	OBSSourceAutoRelease old = obs_get_source_by_name(PC_SOURCE_NAME);
+	if (old && old.Get() != pc_src.Get()) {
+		blog(LOG_INFO, "[dsp-mode] removing the old saved '%s' source", PC_SOURCE_NAME);
+		obs_source_remove(old);
+	}
+}
+
 static void ensure_pc_source()
 {
-	OBSSourceAutoRelease src = obs_get_source_by_name(PC_SOURCE_NAME);
-	if (!src) {
-		OBSDataAutoRelease s = obs_data_create();
-		obs_data_set_string(s, "device_id", cfg.cable_id.c_str());
-		src = obs_source_create(OUTPUT_CAPTURE_ID, PC_SOURCE_NAME, s, nullptr);
-		if (!src) {
+	OBSDataAutoRelease s = obs_data_create();
+	obs_data_set_string(s, "device_id", cfg.cable_id.c_str());
+	if (!pc_src) {
+		OBSSourceAutoRelease created = obs_source_create_private(OUTPUT_CAPTURE_ID, PC_SOURCE_NAME, s);
+		if (!created) {
 			blog(LOG_WARNING, "[dsp-mode] could not create the PC sound source");
 			return;
 		}
+		pc_src = created.Get();
 	} else {
-		OBSDataAutoRelease s = obs_data_create();
-		obs_data_set_string(s, "device_id", cfg.cable_id.c_str());
-		obs_source_update(src, s);
+		obs_source_update(pc_src, s);
 	}
+	obs_source_t *src = pc_src;
 
 	/* send it to the bus (Master) and keep it out of the plain mix: it is heard through the bus */
 	OBSSourceAutoRelease send = obs_source_get_filter_by_name(src, PC_SEND_NAME);
@@ -206,6 +227,33 @@ static void ensure_pc_source()
 static void remove_pc_source()
 {
 	obs_set_output_source(PC_CHANNEL, nullptr);
+	pc_src = nullptr; /* last reference: the capture of the cable stops */
+}
+
+/* Monitoring must never play into the cable (it would be captured again: feedback). A profile
+ * switch or Settings -> Audio can set it back to "default", which is the cable now. */
+static void guard_monitoring_device()
+{
+	if (!cfg.enabled || cfg.phones_id.empty())
+		return;
+	const char *name = nullptr, *id = nullptr;
+	obs_get_audio_monitoring_device(&name, &id);
+	if (id && (strcmp(id, "default") == 0 || cfg.cable_id == id)) {
+		blog(LOG_INFO, "[dsp-mode] monitoring device was '%s': back to the headphones", id);
+		obs_set_audio_monitoring_device(cfg.phones_name.c_str(), cfg.phones_id.c_str());
+	}
+}
+
+/* DSP mode off: monitoring goes back to the device chosen in the profile's settings */
+static void restore_profile_monitoring()
+{
+	config_t *c = obs_frontend_get_profile_config();
+	if (!c)
+		return;
+	const char *name = config_get_string(c, "Audio", "MonitoringDeviceName");
+	const char *id = config_get_string(c, "Audio", "MonitoringDeviceId");
+	if (name && id && *name && *id)
+		obs_set_audio_monitoring_device(name, id);
 }
 
 /* Global "Desktop Audio" set to the default device would capture the cable too (doubled). */
@@ -227,11 +275,15 @@ static bool desktop_audio_follows_default()
 
 static void apply()
 {
+	remove_legacy_pc_source();
 	if (!cfg.enabled) {
-		restore_defaults(true);
+		const bool was_on = pc_src || obs_get_audio_monitoring_exclusive();
+		const bool restored = restore_defaults(true);
 		remove_pc_source();
 		obs_set_audio_monitoring_exclusive(false);
-		last_status = obs_module_text("Status.Off");
+		if (was_on)
+			restore_profile_monitoring();
+		last_status = obs_module_text(restored ? "Status.Off" : "Status.RestoreFailed");
 		return;
 	}
 	if (cfg.cable_id.empty() || cfg.phones_id.empty()) {
@@ -327,12 +379,12 @@ static void open_dialog(void *)
 		/* emergency button: also restores if the saved state says nothing was switched */
 		if (!cfg.switched && !cfg.saved.console.empty())
 			cfg.switched = true;
-		restore_defaults();
+		const bool ok = restore_defaults();
 		cfg.enabled = false;
 		enable->setChecked(false);
 		save_config();
 		apply();
-		status->setText(QString::fromStdString(obs_module_text("Status.Restored")));
+		status->setText(QString::fromStdString(obs_module_text(ok ? "Status.Restored" : "Status.RestoreFailed")));
 	});
 	QObject::connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
 	dlg.exec();
@@ -344,12 +396,29 @@ static void on_event(enum obs_frontend_event event, void *)
 {
 	switch (event) {
 	case OBS_FRONTEND_EVENT_FINISHED_LOADING:
+		if (!guard_timer) {
+			guard_timer = new QTimer(static_cast<QObject *>(obs_frontend_get_main_window()));
+			QObject::connect(guard_timer, &QTimer::timeout, &guard_monitoring_device);
+			guard_timer->start(2000);
+		}
+		apply();
+		break;
 	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED:
 		apply();
 		break;
+	case OBS_FRONTEND_EVENT_PROFILE_CHANGED:
+		/* the new profile sets its own monitoring device (often "default" = the cable) */
+		guard_monitoring_device();
+		break;
 	case OBS_FRONTEND_EVENT_EXIT:
 		/* give Windows back its normal default device */
+		if (guard_timer) {
+			guard_timer->stop();
+			guard_timer = nullptr; /* deleted with the main window */
+		}
 		restore_defaults(true);
+		obs_set_output_source(PC_CHANNEL, nullptr);
+		pc_src = nullptr;
 		break;
 	default:
 		break;

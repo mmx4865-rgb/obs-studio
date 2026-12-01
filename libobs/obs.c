@@ -938,7 +938,10 @@ static void obs_free_audio(void)
 	pthread_mutex_destroy(&audio->task_mutex);
 	pthread_mutex_destroy(&audio->monitoring_mutex);
 
+	/* a user choice, not audio state: keep it across audio resets (sample rate changes) */
+	const bool monitoring_exclusive = audio->monitoring_exclusive;
 	memset(audio, 0, sizeof(struct obs_core_audio));
+	audio->monitoring_exclusive = monitoring_exclusive;
 }
 
 static bool obs_init_data(void)
