@@ -80,6 +80,9 @@ void Vst3EditorWindow::detach()
 		view->setFrame(nullptr);
 		view = nullptr;
 	}
+	/* the window itself is deleted later (WA_DeleteOnClose), possibly after the plug-in module
+	 * was unloaded: drop our reference to the plug-in now */
+	controller = nullptr;
 #ifdef __linux__
 	for (auto &[h, list] : fdHandlers)
 		for (auto *n : list)
@@ -157,8 +160,10 @@ tresult PLUGIN_API Vst3EditorWindow::unregisterEventHandler(Linux::IEventHandler
 	auto it = fdHandlers.find(handler);
 	if (it == fdHandlers.end())
 		return kInvalidArgument;
-	for (auto *n : it->second)
+	for (auto *n : it->second) {
+		n->setEnabled(false); /* the plug-in may free the handler right after this call */
 		n->deleteLater();
+	}
 	fdHandlers.erase(it);
 	return kResultTrue;
 }

@@ -9,6 +9,9 @@
 ******************************************************************************/
 #include "vst3-host.hpp"
 
+#include <chrono>
+#include <thread>
+
 #include <obs-module.h>
 #include <util/platform.h>
 
@@ -307,9 +310,16 @@ bool Vst3Host::process(float **planes, uint32_t frames, int channels)
 		const int32 n = (int32)std::min<uint32_t>(frames - done, kMaxBlock);
 
 		if (in) {
-			for (int c = 0; c < inChannels; c++) {
-				const int src = std::min(c, channels - 1); // mono OBS -> stereo plugin: duplicate
-				std::memcpy(in[0].channelBuffers32[c], planes[src] + done, n * sizeof(float));
+			if (inChannels == 1 && channels >= 2) {
+				/* mono plug-in on stereo OBS: feed it both sides */
+				float *dst = in[0].channelBuffers32[0];
+				for (int32 i = 0; i < n; i++)
+					dst[i] = 0.5f * (planes[0][done + i] + planes[1][done + i]);
+			} else {
+				for (int c = 0; c < inChannels; c++) {
+					const int src = std::min(c, channels - 1); // mono OBS -> stereo plugin: duplicate
+					std::memcpy(in[0].channelBuffers32[c], planes[src] + done, n * sizeof(float));
+				}
 			}
 			in[0].silenceFlags = 0;
 		}
@@ -319,7 +329,9 @@ bool Vst3Host::process(float **planes, uint32_t frames, int channels)
 		data.numSamples = n;
 		context.projectTimeSamples += n;
 
-		if (processor->process(data) == kResultOk) {
+		if (processor->process(data) != kResultOk)
+			return false; /* caller decides (dry mix must not add the dry signal twice) */
+		{
 			const int copy = std::min(outChannels, channels);
 			for (int c = 0; c < copy; c++)
 				std::memcpy(planes[c] + done, out[outBus].channelBuffers32[c], n * sizeof(float));
@@ -359,8 +371,12 @@ static void stream_to_vector(MemoryStream &s, std::vector<char> &out)
 
 bool Vst3Host::getState(std::vector<char> &comp, std::vector<char> &ctrl)
 {
-	std::lock_guard<std::mutex> g(lock);
-	if (!isLoaded)
+	/* Never wait long: a plug-in blocked in process() (e.g. waiting on another program) must not
+	 * freeze the UI on every save. Keep the previously saved state instead. */
+	std::unique_lock<std::mutex> g(lock, std::defer_lock);
+	for (int i = 0; i < 100 && !g.try_lock(); i++)
+		std::this_thread::sleep_for(std::chrono::milliseconds(2));
+	if (!g.owns_lock() || !isLoaded)
 		return false;
 	MemoryStream cs;
 	if (component->getState(&cs) != kResultOk)

@@ -17,6 +17,7 @@
 #include <QThread>
 
 #include <atomic>
+#include <cstring>
 #include <condition_variable>
 #include <deque>
 #include <map>
@@ -86,9 +87,15 @@ static void worker_main(vst3_filter *f)
 			planes[c] = buf[c].data();
 		}
 		g.unlock();
-		if (!f->host.process(planes, (uint32_t)n, ch))
+		if (!f->host.process(planes, (uint32_t)n, ch)) {
 			for (int c = 0; c < ch; c++)
 				std::fill(buf[c].begin(), buf[c].end(), 0.0f);
+		} else {
+			/* channels the plug-in does not write still hold the input: it is mixed in as
+			 * the dry signal already, so they must not carry it a second time */
+			for (int c = f->host.writtenChannels(ch); c < ch; c++)
+				std::fill(buf[c].begin(), buf[c].end(), 0.0f);
+		}
 		g.lock();
 		for (int c = 0; c < ch; c++)
 			f->out_q[c].insert(f->out_q[c].end(), buf[c].begin(), buf[c].end());
@@ -186,9 +193,28 @@ static const char *vst3_name(void *)
 	return obs_module_text("Vst3Plugin");
 }
 
+static void vst3_update_ui(vst3_filter *f, obs_data_t *settings);
+
+/* Plug-in load/unload and the editor must stay on the UI thread, also when settings are changed
+ * from another thread (e.g. obs-websocket). */
 static void vst3_update(void *data, obs_data_t *settings)
 {
 	auto *f = static_cast<vst3_filter *>(data);
+	if (!qApp || QThread::currentThread() == qApp->thread()) {
+		vst3_update_ui(f, settings);
+		return;
+	}
+	obs_data_addref(settings);
+	run_on_ui(
+		[f, settings]() {
+			vst3_update_ui(f, settings);
+			obs_data_release(settings);
+		},
+		true);
+}
+
+static void vst3_update_ui(vst3_filter *f, obs_data_t *settings)
+{
 	f->dry_mix = obs_data_get_bool(settings, S_DRY_MIX);
 	const bool want_async = f->dry_mix && obs_data_get_bool(settings, S_ASYNC);
 	if (want_async)
@@ -206,9 +232,18 @@ static void vst3_update(void *data, obs_data_t *settings)
 		f->error.clear();
 		return;
 	}
-	const int out_bus = (int)obs_data_get_int(settings, S_OUTPUT_BUS);
+	int out_bus = (int)obs_data_get_int(settings, S_OUTPUT_BUS);
 	uint64_t extra = extra_outputs(settings) & ~(1ULL << (out_bus & 63));
 	const bool same_plugin = f->host.loaded() && f->host.path() == path && (uid.empty() || f->host.classUid() == uid);
+	if (same_plugin) {
+		/* compare like the host applies it: buses the plug-in does not have are ignored */
+		const size_t nbus = f->host.outputBusNames().size();
+		if (out_bus < 0 || (size_t)out_bus >= nbus)
+			out_bus = 0;
+		if (nbus < 64)
+			extra &= (1ULL << nbus) - 1;
+		extra &= ~(1ULL << (out_bus & 63));
+	}
 	if (same_plugin && f->host.outputBus() == out_bus && f->host.extraOutputs() == extra)
 		return;
 
@@ -254,7 +289,7 @@ static void *vst3_create(obs_data_t *settings, obs_source_t *source)
 {
 	auto *f = new vst3_filter();
 	f->source = source;
-	run_on_ui([&]() { vst3_update(f, settings); }, true);
+	run_on_ui([&]() { vst3_update_ui(f, settings); }, true);
 	return f;
 }
 
@@ -336,6 +371,9 @@ static struct obs_audio_data *vst3_filter_audio(void *data, struct obs_audio_dat
 	if (dry && !processed) /* plug-in skipped this block: output just the dry signal */
 		return audio;
 	if (dry) {
+		for (int c = f->host.writtenChannels(channels); c < channels; c++)
+			if (planes[c])
+				std::memset(planes[c], 0, audio->frames * sizeof(float)); /* not written: still the input */
 		for (int c = 0; c < channels; c++)
 			if (planes[c] && f->dry[c].size() == audio->frames)
 				for (uint32_t i = 0; i < audio->frames; i++)

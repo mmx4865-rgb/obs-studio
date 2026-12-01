@@ -9,6 +9,7 @@
 ******************************************************************************/
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -67,6 +68,8 @@ public:
 	int outputBus() const { return outBus; }
 	/* Further output buses mixed into the selected one (bit i = bus i). */
 	uint64_t extraOutputs() const { return extraMask; }
+	/* channels the plug-in writes into OBS's planes (mono plug-ins fill every channel) */
+	int writtenChannels(int obsChannels) const { return outChannels == 1 ? obsChannels : std::min(outChannels, obsChannels); }
 	std::string pluginName() const;
 	int latencySamples() const;
 
