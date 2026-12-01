@@ -205,7 +205,9 @@ static void howl_check(void *, obs_source_t *source, const struct audio_data *au
 static void ensure_pc_source()
 {
 	OBSDataAutoRelease s = obs_data_create();
-	obs_data_set_string(s, "device_id", cfg.cable_id.c_str());
+	/* speakers: Windows keeps playing to the speakers; OBS takes the sound from there (loopback),
+	 * so the virtual cable stays free (e.g. to send OBS's microphone to Discord) */
+	obs_data_set_string(s, "device_id", cfg.speakers ? cfg.phones_id.c_str() : cfg.cable_id.c_str());
 	if (!pc_src) {
 		OBSSourceAutoRelease created = obs_source_create_private(OUTPUT_CAPTURE_ID, PC_SOURCE_NAME, s);
 		if (!created) {
@@ -221,11 +223,11 @@ static void ensure_pc_source()
 
 	OBSSourceAutoRelease send = obs_source_get_filter_by_name(src, PC_SEND_NAME);
 	if (cfg.speakers) {
-		/* speakers: PC sound goes straight into the mix and is monitored on its own - the
-		 * bus (Master) carries the microphone, which must not reach the speakers */
+		/* speakers: the PC sound is already heard from the speakers (it is captured from them):
+		 * it only goes into the stream mix, never through the bus or the monitoring */
 		if (send)
 			obs_source_filter_remove(src, send);
-		obs_source_set_monitoring_type(src, OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT);
+		obs_source_set_monitoring_type(src, OBS_MONITORING_TYPE_NONE);
 		obs_set_output_source(PC_CHANNEL, src);
 		return;
 	}
@@ -370,7 +372,7 @@ static void guard_monitoring_device()
 	}
 	if (!cfg.enabled || cfg.phones_id.empty())
 		return;
-	const std::string looped = disable_outputs_into_cable();
+	const std::string looped = cfg.speakers ? std::string() : disable_outputs_into_cable();
 	if (!looped.empty()) {
 		std::string t = obs_module_text("Status.OutputIntoCable");
 		t += "\n" + looped;
@@ -406,7 +408,9 @@ static bool desktop_audio_follows_default()
 			continue;
 		OBSDataAutoRelease d = obs_source_get_settings(s);
 		const char *id = obs_data_get_string(d, "device_id");
-		if (id && (strcmp(id, "default") == 0 || cfg.cable_id == id) && !obs_source_muted(s))
+		/* the device the PC sound is taken from: the cable, or the speakers in speaker mode */
+		const std::string &pc_dev = cfg.speakers ? cfg.phones_id : cfg.cable_id;
+		if (id && (strcmp(id, "default") == 0 || pc_dev == id) && !obs_source_muted(s))
 			return true;
 	}
 	return false;
@@ -447,12 +451,23 @@ static std::string mute_mic_monitoring()
 		[](void *param, obs_source_t *s) {
 			auto *ctx = static_cast<std::pair<obs_data_t *, std::string *> *>(param);
 			const obs_monitoring_type t = obs_source_get_monitoring_type(s);
-			if (t == OBS_MONITORING_TYPE_NONE || !may_carry_mic(s))
+			if (t == OBS_MONITORING_TYPE_NONE)
 				return true;
+			/* microphones (and buses that carry them) must not reach the speakers; anything else
+			 * heard on the speakers reaches the stream through the speaker capture, so it is
+			 * "monitor only" (otherwise the stream would get it twice) */
+			const bool mic = may_carry_mic(s);
+			if (!mic && t == OBS_MONITORING_TYPE_MONITOR_ONLY)
+				return true;
+			const obs_monitoring_type set = mic ? OBS_MONITORING_TYPE_NONE : OBS_MONITORING_TYPE_MONITOR_ONLY;
 			const char *name = obs_source_get_name(s);
-			obs_data_set_int(ctx->first, name, (long long)t);
-			obs_source_set_monitoring_type(s, OBS_MONITORING_TYPE_NONE);
-			blog(LOG_INFO, "[dsp-mode] speakers: monitoring of '%s' turned off", name);
+			OBSDataAutoRelease entry = obs_data_create();
+			obs_data_set_int(entry, "was", (long long)t);
+			obs_data_set_int(entry, "set", (long long)set);
+			obs_data_set_obj(ctx->first, name, entry);
+			obs_source_set_monitoring_type(s, set);
+			blog(LOG_INFO, "[dsp-mode] speakers: monitoring of '%s' set to %s", name,
+			     mic ? "off" : "monitor only");
 			if (!ctx->second->empty())
 				*ctx->second += ", ";
 			*ctx->second += name;
@@ -476,9 +491,14 @@ static void restore_mic_monitoring()
 	for (obs_data_item_t *item = obs_data_first(saved); item; obs_data_item_next(&item)) {
 		const char *name = obs_data_item_get_name(item);
 		OBSSourceAutoRelease s = obs_get_source_by_name(name);
+		OBSDataAutoRelease entry = obs_data_item_get_obj(item);
+		const obs_monitoring_type was = entry ? (obs_monitoring_type)obs_data_get_int(entry, "was")
+						      : (obs_monitoring_type)obs_data_item_get_int(item);
+		const obs_monitoring_type set = entry ? (obs_monitoring_type)obs_data_get_int(entry, "set")
+						      : OBS_MONITORING_TYPE_NONE;
 		/* only if nobody changed it meanwhile */
-		if (s && obs_source_get_monitoring_type(s) == OBS_MONITORING_TYPE_NONE) {
-			obs_source_set_monitoring_type(s, (obs_monitoring_type)obs_data_item_get_int(item));
+		if (s && obs_source_get_monitoring_type(s) == set) {
+			obs_source_set_monitoring_type(s, was);
 			blog(LOG_INFO, "[dsp-mode] monitoring of '%s' restored", name);
 		}
 	}
@@ -501,18 +521,24 @@ static void apply()
 		last_status = obs_module_text(restored ? "Status.Off" : "Status.RestoreFailed");
 		return;
 	}
-	if (cfg.cable_id.empty() || cfg.phones_id.empty()) {
+	if (cfg.phones_id.empty() || (!cfg.speakers && cfg.cable_id.empty())) {
 		last_status = obs_module_text("Status.ChooseDevices");
 		return;
 	}
-	if (cfg.cable_id == cfg.phones_id) {
+	if (!cfg.speakers && cfg.cable_id == cfg.phones_id) {
 		last_status = obs_module_text("Status.SameDevice");
 		return;
 	}
 	/* the headphones first, explicitly (never "default": that is the cable now) */
 	obs_set_audio_monitoring_device(cfg.phones_name.c_str(), cfg.phones_id.c_str());
-	obs_set_audio_monitoring_exclusive(cfg.exclusive);
-	const bool switched = switch_defaults();
+	/* speakers: Windows plays to them as usual, and the loopback capture of a device needs
+	 * shared mode - no exclusive output, no default device switch */
+	obs_set_audio_monitoring_exclusive(cfg.speakers ? false : cfg.exclusive);
+	bool switched = true;
+	if (cfg.speakers)
+		restore_defaults(true);
+	else
+		switched = switch_defaults();
 	std::string muted;
 	if (cfg.speakers)
 		muted = mute_mic_monitoring();
@@ -525,7 +551,7 @@ static void apply()
 		howl_detected = false;
 		howl_reported = false;
 	}
-	const std::string looped = disable_outputs_into_cable();
+	const std::string looped = cfg.speakers ? std::string() : disable_outputs_into_cable();
 
 	last_status = switched ? obs_module_text("Status.On") : obs_module_text("Status.SwitchFailed");
 	if (exclusive_notice) {
@@ -548,7 +574,8 @@ static void apply()
 	}
 	if (desktop_audio_follows_default()) {
 		last_status += "\n";
-		last_status += obs_module_text("Status.DesktopAudioWarning");
+		last_status += obs_module_text(cfg.speakers ? "Status.DesktopAudioWarningSpeakers"
+						    : "Status.DesktopAudioWarning");
 	}
 }
 
