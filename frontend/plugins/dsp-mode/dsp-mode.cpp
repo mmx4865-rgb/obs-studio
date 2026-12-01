@@ -1,10 +1,9 @@
 /******************************************************************************
-    Tools menu: "Set up singing stream" (karaoke-setup.cpp).
-
-    This module used to be "DSP mode" (routing every program's sound through OBS by
-    switching the Windows default playback device). That feature was removed. What
-    remains of it is a one-time clean-up for computers it ran on: if it left Windows
-    on the virtual cable, or had changed monitoring settings, they are put back.
+    One-time clean-up for the removed "DSP mode" (it routed every program's sound
+    through OBS by switching the Windows default playback device) and "Set up
+    singing stream". On computers where DSP mode ran: if it left Windows on the
+    virtual cable, or had changed monitoring settings, they are put back. Nothing
+    else; once the old settings are gone this module does nothing.
 
     Copyright (C) 2026
 
@@ -21,14 +20,13 @@
 #include <string>
 
 #include "default-device.hpp"
-#include "karaoke-setup.hpp"
 
 OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE("dsp-mode", "en-US")
 
 MODULE_EXPORT const char *obs_module_description(void)
 {
-	return "Set up singing stream";
+	return "Clean-up for the removed DSP mode";
 }
 
 #define OLD_PC_SOURCE_NAME "DSP: PC 소리"
@@ -58,7 +56,7 @@ static void restore_old_default_device()
 		const std::string phones = obs_data_get_string(d, "phones_id");
 		if (!ok && !phones.empty())
 			ok = set_default_playback(phones);
-		blog(ok ? LOG_INFO : LOG_WARNING, "[singing setup] old DSP mode: default playback device %s",
+		blog(ok ? LOG_INFO : LOG_WARNING, "[dsp-mode clean-up]: default playback device %s",
 		     ok ? "restored" : "could not be restored (set it in the Windows sound settings)");
 	}
 	os_unlink(f.c_str());
@@ -99,7 +97,6 @@ static void on_event(enum obs_frontend_event event, void *)
 bool obs_module_load(void)
 {
 	restore_old_default_device();
-	obs_frontend_add_tools_menu_item(obs_module_text("Karaoke"), karaoke_setup_open, nullptr);
 	obs_frontend_add_event_callback(on_event, nullptr);
 	return true;
 }
