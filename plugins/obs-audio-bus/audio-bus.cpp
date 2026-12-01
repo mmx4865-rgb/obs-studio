@@ -54,6 +54,12 @@ static constexpr uint64_t SEND_IDLE_NS = 40000000ULL;        // send counts as s
  * raise its audio buffering for good (dynamic mode) or drop the source (fixed mode). A send whose
  * audio is this late is not waited for either. */
 static constexpr uint64_t MAX_LATENESS_NS = 40000000ULL;
+/* When late audio has to be skipped, skip at least this much: libobs glues timestamp gaps
+ * shorter than TS_SMOOTHING_THRESHOLD (70 ms) back onto the previous block, which would keep
+ * the Return exactly as late as before. */
+static constexpr uint64_t RESYNC_JUMP_NS = 80000000ULL;
+/* A send that keeps arriving late is moved later by up to this much instead of being lost. */
+static constexpr uint64_t MAX_SEND_OFFSET_NS = 500000000ULL;
 static constexpr uint64_t MAX_TIMELINE_NS = 1000000000ULL;   // never buffer more than 1 s
 static constexpr uint64_t TS_SMOOTHING_NS = 70000000ULL;     // same as libobs TS_SMOOTHING_THRESHOLD
 
@@ -64,6 +70,10 @@ struct SendState {
 	/* end of what this send has written, in timeline samples */
 	int64_t written_end = -1;
 	uint64_t last_write_wall = 0;
+	/* extra delay (samples) for a send whose audio arrives after the bus already emitted that
+	 * time - e.g. a capture card, Bluetooth, a source delivering in large chunks, or a feedback
+	 * route. Its audio is placed this much later instead of being dropped. Only grows. */
+	int64_t offset = 0;
 };
 
 class Bus {
@@ -131,8 +141,10 @@ private:
 			c.clear();
 		base_ts = 0;
 		emitted = 0;
-		for (auto &[k, s] : sends)
+		for (auto &[k, s] : sends) {
 			s.written_end = -1;
+			s.offset = 0;
+		}
 	}
 	void emit(size_t channels, uint32_t rate);
 
@@ -187,8 +199,18 @@ void Bus::write(const void *key, uint64_t ts, const obs_audio_data *audio, size_
 		}
 
 		SendState &s = sends[key];
-		const int64_t start = ns_to_samples((int64_t)(ts - base_ts), rate); // ts >= base_ts - 1 s
-		const int64_t skip = std::max<int64_t>(0, emitted - start);          // already emitted: drop
+		int64_t start = ns_to_samples((int64_t)(ts - base_ts), rate) + s.offset; // ts >= base_ts - 1 s
+		if (start < emitted && s.written_end >= 0) {
+			/* arrived after the bus emitted this time: move this send later (once) rather than
+			 * lose its audio, with a little reserve so jitter does not trigger it again */
+			const int64_t need = emitted - start + std::min<int64_t>((int64_t)audio->frames, 256);
+			const int64_t cap = (int64_t)util_mul_div64(MAX_SEND_OFFSET_NS, rate, 1000000000ULL);
+			if (s.offset + need <= cap) {
+				s.offset += need;
+				start += need;
+			}
+		}
+		const int64_t skip = std::max<int64_t>(0, emitted - start); // still too late: drop
 		const int64_t n = (int64_t)audio->frames - skip;
 		if (n > 0) {
 			const size_t at = (size_t)(start + skip - emitted);
@@ -223,81 +245,95 @@ void Bus::write(const void *key, uint64_t ts, const obs_audio_data *audio, size_
  * deadlock. Output happens outside the timeline mutex. */
 void Bus::emit(size_t channels, uint32_t rate)
 {
+	/* A feedback route (A -> B -> A) re-enters emit() of a bus this thread is already emitting:
+	 * skip it (try_lock on a mutex the thread owns is not allowed). */
+	static thread_local std::vector<const Bus *> emitting;
+	if (std::find(emitting.begin(), emitting.end(), this) != emitting.end())
+		return;
 	std::unique_lock<std::mutex> order(emit_mutex, std::try_to_lock);
 	if (!order.owns_lock())
 		return;
+	emitting.push_back(this);
 
-	std::vector<float> block[MAX_AUDIO_CHANNELS];
-	uint64_t block_ts = 0;
-	size_t frames = 0;
-	obs_source_t *out = nullptr;
-	{
-		std::lock_guard<std::mutex> g(mutex);
-		if (!ret || base_ts == 0)
-			return;
-		const uint64_t now = os_gettime_ns();
-		/* timeline position before which audio counts as late */
-		const int64_t late_pos = ns_to_samples((int64_t)now - (int64_t)MAX_LATENESS_NS - (int64_t)base_ts, rate);
+	/* loop: a write that landed while we were outputting (and found emit busy) is sent too */
+	for (int round = 0; round < 4; round++) {
+		std::vector<float> block[MAX_AUDIO_CHANNELS];
+		uint64_t block_ts = 0;
+		size_t frames = 0;
+		obs_source_t *out = nullptr;
+		{
+			std::lock_guard<std::mutex> g(mutex);
+			if (!ret || base_ts == 0)
+				break;
+			const uint64_t now = os_gettime_ns();
+			/* timeline position before which audio counts as late */
+			const int64_t late_pos =
+				ns_to_samples((int64_t)now - (int64_t)MAX_LATENESS_NS - (int64_t)base_ts, rate);
 
-		/* Wait only for sends that are running and on time. A stalled send (its thread blocked,
-		 * e.g. by a plug-in connecting to another program) or a chronically late one must not hold
-		 * back the whole bus - that would push everything downstream late. */
-		int64_t safe_end = INT64_MAX;
-		int64_t any_end = -1;
-		for (auto &[k, s] : sends) {
-			if (s.written_end < 0 || now - s.last_write_wall >= SEND_IDLE_NS)
-				continue;
-			any_end = std::max(any_end, s.written_end);
-			if (s.written_end > late_pos)
-				safe_end = std::min(safe_end, s.written_end);
-		}
-		if (safe_end == INT64_MAX)
-			safe_end = any_end;
-		if (safe_end <= emitted)
-			return;
-		frames = std::min((size_t)(safe_end - emitted), acc[0].size());
+			/* Wait only for sends that are running and on time. A stalled send (its thread
+			 * blocked, e.g. by a plug-in connecting to another program) must not hold back the
+			 * whole bus - that would push everything downstream late. */
+			int64_t safe_end = INT64_MAX;
+			int64_t any_end = -1;
+			for (auto &[k, s] : sends) {
+				if (s.written_end < 0 || now - s.last_write_wall >= SEND_IDLE_NS)
+					continue;
+				any_end = std::max(any_end, s.written_end);
+				if (s.written_end > late_pos)
+					safe_end = std::min(safe_end, s.written_end);
+			}
+			if (safe_end == INT64_MAX)
+				safe_end = any_end;
 
-		/* Skip what is already late instead of emitting it late. */
-		if (late_pos > emitted) {
-			const size_t drop = std::min(frames, (size_t)(late_pos - emitted));
+			/* Late: jump ahead far enough that libobs re-anchors instead of gluing the gap. */
+			if (late_pos > emitted) {
+				const int64_t now_pos =
+					ns_to_samples((int64_t)now - 5000000 - (int64_t)base_ts, rate); /* now - 5 ms */
+				const int64_t min_jump = (int64_t)util_mul_div64(RESYNC_JUMP_NS, rate, 1000000000ULL);
+				const int64_t target = std::max(now_pos, emitted + min_jump);
+				const size_t drop = (size_t)(target - emitted);
+				for (size_t c = 0; c < channels; c++) {
+					auto &a = acc[c];
+					a.erase(a.begin(), a.begin() + std::min(drop, a.size()));
+				}
+				emitted = target;
+				dropped_frames += drop;
+			}
+			if (dropped_frames && now - last_drop_log >= 2000000000ULL) {
+				blog(LOG_INFO, "[audio-bus] '%s': skipped %.1f ms of late audio", name.c_str(),
+				     (double)dropped_frames * 1000.0 / rate);
+				dropped_frames = 0;
+				last_drop_log = now;
+			}
+			if (safe_end <= emitted)
+				break;
+			frames = std::min((size_t)(safe_end - emitted), acc[0].size());
+			if (!frames)
+				break;
 			for (size_t c = 0; c < channels; c++) {
 				auto &a = acc[c];
-				a.erase(a.begin(), a.begin() + std::min(drop, a.size()));
+				block[c].assign(a.begin(), a.begin() + frames);
+				a.erase(a.begin(), a.begin() + frames);
 			}
-			emitted += (int64_t)drop;
-			frames -= drop;
-			dropped_frames += drop;
+			block_ts = base_ts + frames_to_ns((uint64_t)emitted, rate);
+			emitted += (int64_t)frames;
+			out = obs_weak_source_get_source(ret);
 		}
-		if (dropped_frames && now - last_drop_log >= 2000000000ULL) {
-			blog(LOG_INFO, "[audio-bus] '%s': skipped %.1f ms of late audio", name.c_str(),
-			     (double)dropped_frames * 1000.0 / rate);
-			dropped_frames = 0;
-			last_drop_log = now;
-		}
-		if (!frames)
-			return;
-		for (size_t c = 0; c < channels; c++) {
-			auto &a = acc[c];
-			block[c].assign(a.begin(), a.begin() + frames);
-			a.erase(a.begin(), a.begin() + frames);
-		}
-		block_ts = base_ts + frames_to_ns((uint64_t)emitted, rate);
-		emitted += (int64_t)frames;
-		out = obs_weak_source_get_source(ret);
-	}
-	if (!out)
-		return;
+		if (!out)
+			break;
 
-	obs_source_audio oa = {};
-	for (size_t c = 0; c < channels; c++)
-		oa.data[c] = reinterpret_cast<const uint8_t *>(block[c].data());
-	oa.frames = (uint32_t)frames;
-	oa.speakers = audio_output_get_info(obs_get_audio())->speakers;
-	oa.format = AUDIO_FORMAT_FLOAT_PLANAR;
-	oa.samples_per_sec = rate;
-	oa.timestamp = block_ts;
-	obs_source_output_audio(out, &oa);
-	obs_source_release(out);
+		obs_source_audio oa = {};
+		for (size_t c = 0; c < channels; c++)
+			oa.data[c] = reinterpret_cast<const uint8_t *>(block[c].data());
+		oa.frames = (uint32_t)frames;
+		oa.speakers = audio_output_get_info(obs_get_audio())->speakers;
+		oa.format = AUDIO_FORMAT_FLOAT_PLANAR;
+		oa.samples_per_sec = rate;
+		oa.timestamp = block_ts;
+		obs_source_output_audio(out, &oa);
+		obs_source_release(out);
+	}
+	emitting.pop_back();
 }
 
 /* Maps a source's audio timestamps onto the system clock exactly the way libobs does for the
@@ -372,6 +408,9 @@ static std::map<std::string, std::shared_ptr<Bus>> g_buses;
 static std::shared_ptr<Bus> get_bus(const std::string &name)
 {
 	std::lock_guard<std::mutex> g(g_buses_mutex);
+	/* forget buses only the registry still holds (e.g. names typed letter by letter) */
+	for (auto it = g_buses.begin(); it != g_buses.end();)
+		it = (it->first != name && it->second.use_count() == 1) ? g_buses.erase(it) : std::next(it);
 	auto &b = g_buses[name];
 	if (!b)
 		b = std::make_shared<Bus>(name);
@@ -408,13 +447,15 @@ static void return_update(void *data, obs_data_t *settings)
 {
 	auto *r = static_cast<bus_return *>(data);
 	std::string name = clean_bus_name(obs_data_get_string(settings, S_BUS));
-	if (r->bus && r->bus->name == name)
+	std::shared_ptr<Bus> cur = std::atomic_load(&r->bus);
+	if (cur && cur->name == name)
 		return;
-	if (r->bus)
-		r->bus->clearReturn(r->source);
-	r->bus = name.empty() ? nullptr : get_bus(name);
-	if (r->bus)
-		r->bus->setReturn(r->source);
+	if (cur)
+		cur->clearReturn(r->source);
+	std::shared_ptr<Bus> next = name.empty() ? nullptr : get_bus(name);
+	std::atomic_store(&r->bus, next); /* read by send filters on audio threads */
+	if (next)
+		next->setReturn(r->source);
 }
 
 static void *return_create(obs_data_t *settings, obs_source_t *source)
@@ -524,7 +565,7 @@ static struct obs_audio_data *send_filter_audio(void *data, struct obs_audio_dat
 	/* a Bus Return sending into its own bus would feed back on itself: ignore it */
 	if (bus && parent && strcmp(obs_source_get_unversioned_id(parent), "audio_bus_return") == 0) {
 		auto *r = static_cast<bus_return *>(obs_obj_get_data(parent));
-		if (r && r->bus == bus)
+		if (r && std::atomic_load(&r->bus) == bus)
 			bus = nullptr;
 	}
 	/* Post-fader: follow the parent source's volume fader and mute, like a DAW post-fader send. */
