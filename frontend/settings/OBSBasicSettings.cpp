@@ -42,6 +42,9 @@
 #include <qt-wrappers.hpp>
 
 #include <QCompleter>
+#include <QHBoxLayout>
+#include <QMessageBox>
+#include <QPushButton>
 #include <QStandardItemModel>
 
 #include <sstream>
@@ -119,6 +122,21 @@ static inline void SetComboByName(QComboBox *combo, const char *name)
 	if (idx != -1)
 		combo->setCurrentIndex(idx);
 }
+
+/* Output tab: one-click streaming settings per platform (1080p60, 8000 kbps CBR). */
+struct PlatformPreset {
+	const char *label; /* locale key */
+	int keyint_sec;
+	int audio_kbps;
+};
+static const PlatformPreset kPlatformPresets[] = {
+	{"Basic.Settings.Output.PlatformPreset.Chzzk", 1, 160},
+	{"Basic.Settings.Output.PlatformPreset.Soop", 2, 160},
+	{"Basic.Settings.Output.PlatformPreset.YouTube", 2, 160},
+	{"Basic.Settings.Output.PlatformPreset.Twitch", 2, 160},
+	{"Basic.Settings.Output.PlatformPreset.Cime", 1, 160},
+};
+static constexpr int kPresetBitrate = 8000;
 
 static inline bool SetComboByValue(QComboBox *combo, const char *name)
 {
@@ -326,6 +344,22 @@ OBSBasicSettings::OBSBasicSettings(QWidget *parent)
 	ui->setupUi(this);
 
 	main->EnableOutputs(false);
+
+	{
+		/* Output tab: platform presets */
+		auto *row = new QWidget(this);
+		auto *h = new QHBoxLayout(row);
+		h->setContentsMargins(0, 0, 0, 0);
+		platformPreset = new QComboBox(row);
+		for (const auto &p : kPlatformPresets)
+			platformPreset->addItem(QTStr(p.label));
+		auto *applyPreset = new QPushButton(QTStr("Basic.Settings.Output.PlatformPreset.Apply"), row);
+		applyPreset->setToolTip(QTStr("Basic.Settings.Output.PlatformPreset.Tooltip"));
+		h->addWidget(platformPreset, 1);
+		h->addWidget(applyPreset);
+		ui->formLayout_5->insertRow(0, QTStr("Basic.Settings.Output.PlatformPreset"), row);
+		connect(applyPreset, &QPushButton::clicked, this, &OBSBasicSettings::ApplyPlatformPreset);
+	}
 
 	ui->listWidget->setAttribute(Qt::WA_MacShowFocusRect, false);
 
@@ -5828,4 +5862,59 @@ void OBSBasicSettings::AdvAudioEncodersChanged()
 	RestrictResetBitrates({ui->advOutTrack1Bitrate, ui->advOutTrack2Bitrate, ui->advOutTrack3Bitrate,
 			       ui->advOutTrack4Bitrate, ui->advOutTrack5Bitrate, ui->advOutTrack6Bitrate},
 			      320);
+}
+
+void OBSBasicSettings::ApplyPlatformPreset()
+{
+	const int idx = platformPreset ? platformPreset->currentIndex() : -1;
+	if (idx < 0 || idx >= (int)(sizeof(kPlatformPresets) / sizeof(kPlatformPresets[0])))
+		return;
+	const PlatformPreset &p = kPlatformPresets[idx];
+
+	/* video: 1080p60 (the base/canvas resolution is left as it is) */
+	ui->outputResolution->lineEdit()->setText("1920x1080");
+	ui->fpsType->setCurrentIndex(0);
+	ui->fpsCommon->setCurrentText("60");
+
+	/* output: advanced mode (the keyframe interval is only settable there) */
+	ui->outputMode->setCurrentIndex(1);
+
+	/* hardware encoder first: NVIDIA, Intel, AMD, then x264 */
+	static const char *encoders[] = {"obs_nvenc_h264_tex", "obs_qsv11_v2", "h264_texture_amf", "obs_x264"};
+	const char *enc = nullptr;
+	for (const char *e : encoders) {
+		if (ui->advOutEncoder->findData(QString(e)) >= 0) {
+			enc = e;
+			break;
+		}
+	}
+	if (!enc)
+		return;
+	SetComboByValue(ui->advOutEncoder, enc); /* recreates the encoder settings if it changed */
+	if (!streamEncoderProps)
+		on_advOutEncoder_currentIndexChanged();
+	if (streamEncoderProps) {
+		obs_data_t *s = streamEncoderProps->GetSettings();
+		obs_data_set_string(s, "rate_control", "CBR");
+		obs_data_set_int(s, "bitrate", kPresetBitrate);
+		obs_data_set_int(s, "keyint_sec", p.keyint_sec);
+		if (strcmp(enc, "obs_x264") == 0)
+			obs_data_set_string(s, "preset", "veryfast");
+		streamEncoderProps->ReloadProperties();
+		/* saved only when marked as changed */
+		streamEncoderProps->setProperty("changed", QVariant(true));
+	}
+	SetComboByName(ui->advOutTrack1Bitrate, std::to_string(p.audio_kbps).c_str());
+	OutputsChanged();
+	VideoChanged();
+
+	blog(LOG_INFO, "[settings] platform preset '%s': %s, 1080p60, %d kbps CBR, keyframe %d s, audio %d kbps",
+	     QT_TO_UTF8(QTStr(p.label)), enc, kPresetBitrate, p.keyint_sec, p.audio_kbps);
+	QMessageBox::information(this, QTStr("Basic.Settings.Output.PlatformPreset"),
+				 QTStr("Basic.Settings.Output.PlatformPreset.Done")
+					 .arg(QTStr(p.label))
+					 .arg(QString::fromUtf8(obs_encoder_get_display_name(enc)))
+					 .arg(kPresetBitrate)
+					 .arg(p.keyint_sec)
+					 .arg(p.audio_kbps));
 }
