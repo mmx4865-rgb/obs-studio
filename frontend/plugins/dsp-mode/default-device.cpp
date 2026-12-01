@@ -109,6 +109,16 @@ static std::string default_for(IMMDeviceEnumerator *en, ERole role)
 	return narrow(id);
 }
 
+bool playback_device_active(const std::string &id)
+{
+	ComPtr<IMMDeviceEnumerator> en = enumerator();
+	ComPtr<IMMDevice> dev;
+	DWORD state = 0;
+	if (!en || id.empty() || FAILED(en->GetDevice(widen(id).c_str(), dev.Assign())) || FAILED(dev->GetState(&state)))
+		return false;
+	return state == DEVICE_STATE_ACTIVE;
+}
+
 DefaultDevices get_default_playback()
 {
 	DefaultDevices d;
@@ -169,6 +179,10 @@ DefaultDevices get_default_playback()
 bool set_default_playback(const std::string &)
 {
 	return false;
+}
+bool playback_device_active(const std::string &id)
+{
+	return !id.empty();
 }
 bool restore_default_playback(const DefaultDevices &)
 {

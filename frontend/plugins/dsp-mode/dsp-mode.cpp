@@ -68,6 +68,9 @@ struct Config {
 	/* listening on speakers: only PC sound is played there, never the microphone (a microphone
 	 * hears the speakers: howling) */
 	bool speakers = false;
+	/* optional speakers device: used automatically while the headphones are unplugged */
+	std::string speakers_id, speakers_name;
+	bool auto_switch = true;
 	/* singing stream: the PC sound goes into the stream directly, moved later by sync_ms so the
 	 * voice (sung to it as heard) lines up; the bus (headphones) keeps its timing */
 	bool karaoke = false;
@@ -78,11 +81,30 @@ struct Config {
 };
 
 static Config cfg;
+static obs_hotkey_id toggle_hotkey = OBS_INVALID_HOTKEY_ID;
 static std::string last_status;
 static bool exclusive_notice = false; /* exclusive mode was turned off after a crash */
 /* private source: never saved into a scene collection, never visible in the UI */
 static OBSSource pc_src;
 static QTimer *guard_timer = nullptr;
+
+/* Speaker mode in effect: chosen in the dialog, or switched to automatically (headphones
+ * unplugged) or with the hotkey. */
+static bool auto_spk = false;
+static bool manual_override = false; /* the hotkey was used: auto-detection waits for a plug change */
+static bool spk_mode()
+{
+	return cfg.speakers || auto_spk;
+}
+/* the device that is listened to right now */
+static const std::string &out_id()
+{
+	return spk_mode() && !cfg.speakers_id.empty() ? cfg.speakers_id : cfg.phones_id;
+}
+static const std::string &out_name()
+{
+	return spk_mode() && !cfg.speakers_id.empty() ? cfg.speakers_name : cfg.phones_name;
+}
 
 static std::string config_file()
 {
@@ -106,6 +128,9 @@ static void load_config()
 	const char *bus = obs_data_get_string(d, "bus");
 	cfg.bus = *bus ? bus : "Master";
 	cfg.speakers = obs_data_get_bool(d, "speakers");
+	cfg.speakers_id = obs_data_get_string(d, "speakers_id");
+	cfg.speakers_name = obs_data_get_string(d, "speakers_name");
+	cfg.auto_switch = obs_data_has_user_value(d, "auto_switch") ? obs_data_get_bool(d, "auto_switch") : true;
 	cfg.karaoke = obs_data_get_bool(d, "karaoke");
 	cfg.sync_ms = obs_data_has_user_value(d, "sync_ms") ? (int)obs_data_get_int(d, "sync_ms") : 40;
 	cfg.switched = obs_data_get_bool(d, "switched");
@@ -125,6 +150,13 @@ static void save_config()
 	obs_data_set_bool(d, "exclusive", cfg.exclusive);
 	obs_data_set_string(d, "bus", cfg.bus.c_str());
 	obs_data_set_bool(d, "speakers", cfg.speakers);
+	obs_data_set_string(d, "speakers_id", cfg.speakers_id.c_str());
+	obs_data_set_string(d, "speakers_name", cfg.speakers_name.c_str());
+	obs_data_set_bool(d, "auto_switch", cfg.auto_switch);
+	if (toggle_hotkey != OBS_INVALID_HOTKEY_ID) {
+		OBSDataArrayAutoRelease keys = obs_hotkey_save(toggle_hotkey);
+		obs_data_set_array(d, "toggle_hotkey", keys);
+	}
 	obs_data_set_bool(d, "karaoke", cfg.karaoke);
 	obs_data_set_int(d, "sync_ms", cfg.sync_ms);
 	obs_data_set_bool(d, "switched", cfg.switched);
@@ -216,7 +248,7 @@ static void ensure_pc_source()
 	OBSDataAutoRelease s = obs_data_create();
 	/* speakers: Windows keeps playing to the speakers; OBS takes the sound from there (loopback),
 	 * so the virtual cable stays free (e.g. to send OBS's microphone to Discord) */
-	obs_data_set_string(s, "device_id", cfg.speakers ? cfg.phones_id.c_str() : cfg.cable_id.c_str());
+	obs_data_set_string(s, "device_id", spk_mode() ? out_id().c_str() : cfg.cable_id.c_str());
 	if (!pc_src) {
 		OBSSourceAutoRelease created = obs_source_create_private(OUTPUT_CAPTURE_ID, PC_SOURCE_NAME, s);
 		if (!created) {
@@ -231,7 +263,7 @@ static void ensure_pc_source()
 	obs_source_t *src = pc_src;
 
 	OBSSourceAutoRelease send = obs_source_get_filter_by_name(src, PC_SEND_NAME);
-	if (cfg.speakers) {
+	if (spk_mode()) {
 		/* speakers: the PC sound is already heard from the speakers (it is captured from them):
 		 * it only goes into the stream mix, never through the bus or the monitoring */
 		if (send)
@@ -376,8 +408,11 @@ static void show_warning(const char *text)
 
 /* Monitoring must never play into the cable (it would be captured again: feedback). A profile
  * switch or Settings -> Audio can set it back to "default", which is the cable now. */
+static void check_auto_speakers();
+
 static void guard_monitoring_device()
 {
+	check_auto_speakers();
 	if (howl_detected && !howl_reported) {
 		howl_reported = true;
 		last_status = obs_module_text("Status.Howl");
@@ -385,7 +420,7 @@ static void guard_monitoring_device()
 	}
 	if (!cfg.enabled || cfg.phones_id.empty())
 		return;
-	const std::string looped = cfg.speakers ? std::string() : disable_outputs_into_cable();
+	const std::string looped = spk_mode() ? std::string() : disable_outputs_into_cable();
 	if (!looped.empty()) {
 		std::string t = obs_module_text("Status.OutputIntoCable");
 		t += "\n" + looped;
@@ -396,7 +431,7 @@ static void guard_monitoring_device()
 	obs_get_audio_monitoring_device(&name, &id);
 	if (id && (strcmp(id, "default") == 0 || cfg.cable_id == id)) {
 		blog(LOG_INFO, "[dsp-mode] monitoring device was '%s': back to the headphones", id);
-		obs_set_audio_monitoring_device(cfg.phones_name.c_str(), cfg.phones_id.c_str());
+		obs_set_audio_monitoring_device(out_name().c_str(), out_id().c_str());
 	}
 }
 
@@ -422,7 +457,7 @@ static bool desktop_audio_follows_default()
 		OBSDataAutoRelease d = obs_source_get_settings(s);
 		const char *id = obs_data_get_string(d, "device_id");
 		/* the device the PC sound is taken from: the cable, or the speakers in speaker mode */
-		const std::string &pc_dev = cfg.speakers ? cfg.phones_id : cfg.cable_id;
+		const std::string &pc_dev = spk_mode() ? out_id() : cfg.cable_id;
 		if (id && (strcmp(id, "default") == 0 || pc_dev == id) && !obs_source_muted(s))
 			return true;
 	}
@@ -518,6 +553,81 @@ static void restore_mic_monitoring()
 	os_unlink(speaker_saved_file().c_str());
 }
 
+/* ---- echo cancellation on the microphones while on speakers ------------------------------- */
+
+#define ECHO_FILTER_NAME "DSP 에코 제거"
+
+static bool is_mic_input(obs_source_t *s)
+{
+	const char *id = obs_source_get_unversioned_id(s);
+	return id && strcmp(id, "audio_bus_return") != 0 && may_carry_mic(s);
+}
+
+/* Speakers: the microphone hears them, so an echo canceller is put on every microphone (once,
+ * then only enabled / disabled). Headphones: it is turned off (it would only cost delay). */
+static void set_mic_echo_cancel(bool on)
+{
+	obs_enum_sources(
+		[](void *param, obs_source_t *s) {
+			const bool on = *static_cast<bool *>(param);
+			if (!is_mic_input(s))
+				return true;
+			OBSSourceAutoRelease f = obs_source_get_filter_by_name(s, ECHO_FILTER_NAME);
+			if (!f && on) {
+				OBSDataAutoRelease fs = obs_data_create();
+				f = obs_source_create("echo_cancel_filter", ECHO_FILTER_NAME, fs, nullptr);
+				if (f)
+					obs_source_filter_add(s, f);
+			}
+			if (f && obs_source_enabled(f) != on) {
+				obs_source_set_enabled(f, on);
+				blog(LOG_INFO, "[dsp-mode] echo cancellation %s on '%s'", on ? "on" : "off",
+				     obs_source_get_name(s));
+			}
+			return true;
+		},
+		&on);
+}
+
+static void apply();
+
+/* Headphones unplugged -> speakers (and back), checked every 2 s. */
+static void check_auto_speakers()
+{
+	static int tick = 0;
+	static int last_plug = -1;
+	if (++tick < 4)
+		return;
+	tick = 0;
+	if (!cfg.enabled || cfg.speakers || !cfg.auto_switch || cfg.speakers_id.empty())
+		return;
+	const bool phones_in = playback_device_active(cfg.phones_id);
+	if (last_plug != (int)phones_in) {
+		manual_override = false; /* a plug change ends a hotkey choice */
+		last_plug = (int)phones_in;
+	}
+	if (manual_override)
+		return;
+	const bool want = !phones_in && playback_device_active(cfg.speakers_id);
+	if (want != auto_spk) {
+		auto_spk = want;
+		blog(LOG_INFO, "[dsp-mode] headphones %s: %s mode", phones_in ? "plugged in" : "unplugged",
+		     want ? "speaker" : "headphone");
+		apply();
+	}
+}
+
+/* hotkey: switch between headphones and speakers by hand */
+static void toggle_speakers()
+{
+	if (!cfg.enabled || cfg.speakers)
+		return;
+	auto_spk = !auto_spk;
+	manual_override = true;
+	blog(LOG_INFO, "[dsp-mode] hotkey: %s mode", auto_spk ? "speaker" : "headphone");
+	apply();
+}
+
 /* ---- apply ----------------------------------------------------------------------------- */
 
 static void apply()
@@ -534,26 +644,26 @@ static void apply()
 		last_status = obs_module_text(restored ? "Status.Off" : "Status.RestoreFailed");
 		return;
 	}
-	if (cfg.phones_id.empty() || (!cfg.speakers && cfg.cable_id.empty())) {
+	if (cfg.phones_id.empty() || (!spk_mode() && cfg.cable_id.empty())) {
 		last_status = obs_module_text("Status.ChooseDevices");
 		return;
 	}
-	if (!cfg.speakers && cfg.cable_id == cfg.phones_id) {
+	if (!spk_mode() && cfg.cable_id == cfg.phones_id) {
 		last_status = obs_module_text("Status.SameDevice");
 		return;
 	}
 	/* the headphones first, explicitly (never "default": that is the cable now) */
-	obs_set_audio_monitoring_device(cfg.phones_name.c_str(), cfg.phones_id.c_str());
+	obs_set_audio_monitoring_device(out_name().c_str(), out_id().c_str());
 	/* speakers: Windows plays to them as usual, and the loopback capture of a device needs
 	 * shared mode - no exclusive output, no default device switch */
-	obs_set_audio_monitoring_exclusive(cfg.speakers ? false : cfg.exclusive);
+	obs_set_audio_monitoring_exclusive(spk_mode() ? false : cfg.exclusive);
 	bool switched = true;
-	if (cfg.speakers)
+	if (spk_mode())
 		restore_defaults(true);
 	else
 		switched = switch_defaults();
 	std::string muted;
-	if (cfg.speakers)
+	if (spk_mode())
 		muted = mute_mic_monitoring();
 	else
 		restore_mic_monitoring();
@@ -564,16 +674,17 @@ static void apply()
 		howl_detected = false;
 		howl_reported = false;
 	}
-	const std::string looped = cfg.speakers ? std::string() : disable_outputs_into_cable();
+	const std::string looped = spk_mode() ? std::string() : disable_outputs_into_cable();
 
 	last_status = switched ? obs_module_text("Status.On") : obs_module_text("Status.SwitchFailed");
 	if (exclusive_notice) {
 		last_status += "\n";
 		last_status += obs_module_text("Status.ExclusiveOffAfterCrash");
 	}
-	if (cfg.speakers) {
+	set_mic_echo_cancel(spk_mode());
+	if (spk_mode()) {
 		last_status += "\n";
-		last_status += obs_module_text("Status.Speakers");
+		last_status += obs_module_text(auto_spk && !cfg.speakers ? "Status.AutoSpeakers" : "Status.Speakers");
 		if (!muted.empty()) {
 			last_status += "\n";
 			last_status += obs_module_text("Status.SpeakersMuted");
@@ -587,7 +698,7 @@ static void apply()
 	}
 	if (desktop_audio_follows_default()) {
 		last_status += "\n";
-		last_status += obs_module_text(cfg.speakers ? "Status.DesktopAudioWarningSpeakers"
+		last_status += obs_module_text(spk_mode() ? "Status.DesktopAudioWarningSpeakers"
 						    : "Status.DesktopAudioWarning");
 	}
 }
@@ -629,6 +740,13 @@ static void open_dialog(void *)
 	auto *phones = new QComboBox();
 	fill_devices(phones, devs, cfg.phones_id);
 	form->addRow(obs_module_text("Phones"), phones);
+	auto *spkdev = new QComboBox();
+	fill_devices(spkdev, devs, cfg.speakers_id);
+	form->addRow(obs_module_text("SpeakersDevice"), spkdev);
+	auto *autosw = new QCheckBox(obs_module_text("AutoSwitch"));
+	autosw->setChecked(cfg.auto_switch);
+	autosw->setToolTip(obs_module_text("AutoSwitch.Description"));
+	form->addRow(autosw);
 	auto *spk = new QCheckBox(obs_module_text("Speakers"));
 	spk->setChecked(cfg.speakers);
 	spk->setToolTip(obs_module_text("Speakers.Description"));
@@ -660,6 +778,10 @@ static void open_dialog(void *)
 		cfg.phones_name = phones->currentText().toStdString();
 		cfg.exclusive = excl->isChecked();
 		cfg.speakers = spk->isChecked();
+		cfg.speakers_id = spkdev->currentData().toString().toStdString();
+		cfg.speakers_name = cfg.speakers_id.empty() ? std::string() : spkdev->currentText().toStdString();
+		cfg.auto_switch = autosw->isChecked();
+		manual_override = false;
 		cfg.bus = bus->text().trimmed().isEmpty() ? "Master" : bus->text().trimmed().toStdString();
 		save_config();
 		apply();
@@ -714,6 +836,30 @@ static void on_event(enum obs_frontend_event event, void *)
 	}
 }
 
+static void toggle_speakers();
+
+static void on_toggle_hotkey(void *, obs_hotkey_id, obs_hotkey_t *, bool pressed)
+{
+	if (!pressed)
+		return;
+	/* hotkeys come on their own thread: switch on the UI thread */
+	auto *main = static_cast<QObject *>(obs_frontend_get_main_window());
+	if (main)
+		QMetaObject::invokeMethod(main, []() { toggle_speakers(); }, Qt::QueuedConnection);
+}
+
+static void register_hotkey()
+{
+	toggle_hotkey = obs_hotkey_register_frontend("dsp_mode.toggle_speakers", obs_module_text("Hotkey.Toggle"),
+						     on_toggle_hotkey, nullptr);
+	OBSDataAutoRelease d = obs_data_create_from_json_file_safe(config_file().c_str(), "bak");
+	if (d) {
+		OBSDataArrayAutoRelease keys = obs_data_get_array(d, "toggle_hotkey");
+		if (keys)
+			obs_hotkey_load(toggle_hotkey, keys);
+	}
+}
+
 bool obs_module_load(void)
 {
 	load_config();
@@ -731,6 +877,7 @@ bool obs_module_load(void)
 	obs_frontend_add_tools_menu_item(obs_module_text("DspMode"), open_dialog, nullptr);
 	obs_frontend_add_tools_menu_item(obs_module_text("Karaoke"), karaoke_setup_open, nullptr);
 	obs_frontend_add_event_callback(on_event, nullptr);
+	register_hotkey();
 	return true;
 }
 

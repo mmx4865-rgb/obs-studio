@@ -19,5 +19,7 @@ DefaultDevices get_default_playback();
 
 /* Make `id` the default playback device for every role. Returns false on failure. */
 bool set_default_playback(const std::string &id);
+/* True if the playback device is present and enabled (headphones plugged in, ...). */
+bool playback_device_active(const std::string &id);
 /* Restore saved defaults (empty entries are skipped). */
 bool restore_default_playback(const DefaultDevices &d);
