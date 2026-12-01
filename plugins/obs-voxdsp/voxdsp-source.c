@@ -10,7 +10,6 @@
 #include <obs-module.h>
 #include <util/platform.h>
 #include <util/threading.h>
-#include <stdatomic.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -31,20 +30,22 @@ OBS_MODULE_USE_DEFAULT_LOCALE("obs-voxdsp", "en-US")
 #define NUM_LOOPBACK 2
 #define MAGIC 0x53445856u
 
+/* Written by another process. Aligned 32/64-bit loads are atomic on x86-64 and loads are not
+ * reordered with other loads there, so volatile reads are enough on the reader side. */
 struct vx_ring {
-	_Atomic uint64_t write_pos;
-	_Atomic uint32_t rate;
+	volatile uint64_t write_pos;
+	volatile uint32_t rate;
 	uint32_t pad;
-	_Atomic uint64_t alive_ms;
-	float data[RING_FRAMES * 2];
+	volatile uint64_t alive_ms;
+	volatile float data[RING_FRAMES * 2];
 };
 
 struct vx_layout {
-	_Atomic uint32_t magic;
+	volatile uint32_t magic;
 	uint32_t version;
-	_Atomic uint32_t engine_rate;
+	volatile uint32_t engine_rate;
 	uint32_t pad;
-	_Atomic uint64_t alive_ms;
+	volatile uint64_t alive_ms;
 	struct vx_ring sends[NUM_SEND];
 	struct vx_ring loopbacks[NUM_LOOPBACK];
 };
@@ -98,7 +99,7 @@ static bool map_open(struct vx_source *s)
 		return false;
 	s->map = p;
 #endif
-	if (atomic_load(&s->map->magic) != MAGIC) {
+	if (s->map->magic != MAGIC) {
 		/* not initialised yet; keep it mapped and check again later */
 	}
 	return true;
@@ -147,9 +148,9 @@ static inline float cubic(float y0, float y1, float y2, float y3, float t)
 /* Produce n frames at the writer's nominal rate. Returns false if there is no live writer. */
 static bool reader_read(struct reader *rd, const struct vx_ring *r, float *outl, float *outr, size_t n)
 {
-	const uint32_t rate = atomic_load(&r->rate);
-	const uint64_t wp = atomic_load_explicit(&r->write_pos, memory_order_acquire);
-	const uint64_t alive = atomic_load(&r->alive_ms);
+	const uint32_t rate = r->rate;
+	const uint64_t wp = r->write_pos;
+	const uint64_t alive = r->alive_ms;
 	if (!rate || !wp || now_ms() - alive > 500) {
 		rd->synced = false;
 		rd->last_wp = 0;
@@ -230,14 +231,14 @@ static void *vx_thread(void *data)
 	os_set_thread_name("voxdsp-loopback");
 
 	while (!s->stop) {
-		if (!map_open(s) || atomic_load(&s->map->magic) != MAGIC) {
+		if (!map_open(s) || s->map->magic != MAGIC) {
 			os_sleep_ms(500);
 			start_ns = 0;
 			continue;
 		}
 		const long lb = s->loopback;
 		const struct vx_ring *r = &s->map->loopbacks[lb < 0 || lb >= NUM_LOOPBACK ? 0 : lb];
-		const uint32_t rate = atomic_load(&r->rate);
+		const uint32_t rate = r->rate;
 		if (lb != cur_lb || rate != cur_rate || !rate) {
 			cur_lb = lb;
 			cur_rate = rate;
