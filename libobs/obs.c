@@ -2976,6 +2976,16 @@ bool obs_get_audio_monitoring_exclusive(void)
 	return obs && obs->audio.monitoring_exclusive;
 }
 
+char *obs_get_audio_monitoring_device_id_copy(void)
+{
+	if (!obs)
+		return NULL;
+	pthread_mutex_lock(&obs->audio.monitoring_mutex);
+	char *id = bstrdup(obs->audio.monitoring_device_id);
+	pthread_mutex_unlock(&obs->audio.monitoring_mutex);
+	return id;
+}
+
 void obs_get_audio_monitoring_device(const char **name, const char **id)
 {
 	if (name)

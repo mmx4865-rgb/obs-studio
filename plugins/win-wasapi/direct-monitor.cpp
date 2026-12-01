@@ -15,6 +15,9 @@
 #include <util/windows/CoTaskMemPtr.hpp>
 
 #include <ksmedia.h>
+#ifndef KSAUDIO_SPEAKER_2POINT1
+#define KSAUDIO_SPEAKER_2POINT1 (KSAUDIO_SPEAKER_STEREO | SPEAKER_LOW_FREQUENCY)
+#endif
 #include <algorithm>
 #include <cstring>
 
@@ -50,9 +53,11 @@ void DirectMonitor::Configure(bool on, const std::string &device)
 std::string DirectMonitor::ResolveDevice() const
 {
 	if (device_setting == DIRECT_MONITOR_DEVICE_MONITORING) {
-		const char *name = nullptr, *id = nullptr;
-		obs_get_audio_monitoring_device(&name, &id);
-		return id && *id ? id : "default";
+		/* a copy taken under libobs' lock: the UI thread may be replacing it */
+		char *id = obs_get_audio_monitoring_device_id_copy();
+		std::string out = id && *id ? id : "default";
+		bfree(id);
+		return out;
 	}
 	return device_setting;
 }
@@ -69,26 +74,36 @@ void DirectMonitor::Close()
 	primed = false;
 }
 
-static enum speaker_layout layout_for(DWORD channels)
+/* the device's speaker layout from its channel mask (as OBS's own monitoring does);
+ * SPEAKERS_UNKNOWN if OBS has no matching layout */
+static enum speaker_layout layout_for(const WAVEFORMATEX *wfex)
 {
-	switch (channels) {
+	const DWORD mask = wfex->wFormatTag == WAVE_FORMAT_EXTENSIBLE
+				   ? ((const WAVEFORMATEXTENSIBLE *)wfex)->dwChannelMask
+				   : 0;
+	switch (mask) {
+	case KSAUDIO_SPEAKER_2POINT1:
+		return SPEAKERS_2POINT1;
+	case KSAUDIO_SPEAKER_SURROUND:
+		return SPEAKERS_4POINT0;
+	case (KSAUDIO_SPEAKER_SURROUND | SPEAKER_LOW_FREQUENCY):
+		return SPEAKERS_4POINT1;
+	case KSAUDIO_SPEAKER_5POINT1:
+		return SPEAKERS_5POINT1;
+	case KSAUDIO_SPEAKER_7POINT1:
+		return SPEAKERS_7POINT1;
+	}
+	switch (wfex->nChannels) {
 	case 1:
 		return SPEAKERS_MONO;
 	case 2:
 		return SPEAKERS_STEREO;
-	case 3:
-		return SPEAKERS_2POINT1;
-	case 4:
-		return SPEAKERS_4POINT0;
-	case 5:
-		return SPEAKERS_4POINT1;
 	case 6:
 		return SPEAKERS_5POINT1;
 	case 8:
 		return SPEAKERS_7POINT1;
-	default:
-		return SPEAKERS_STEREO;
 	}
+	return SPEAKERS_UNKNOWN;
 }
 
 /* Runs on the capture thread (COM is initialized there). */
@@ -122,7 +137,9 @@ bool DirectMonitor::Open(const std::string &id)
 		(wfex->wFormatTag == WAVE_FORMAT_EXTENSIBLE &&
 		 ((WAVEFORMATEXTENSIBLE *)wfex.Get())->SubFormat == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
 	if (!is_float || wfex->wBitsPerSample != 32) {
-		do_log(LOG_WARNING, "output device mix format is not 32-bit float");
+		if (!warned_open)
+			do_log(LOG_WARNING, "output device mix format is not 32-bit float");
+		warned_open = true;
 		return false;
 	}
 
@@ -153,7 +170,9 @@ bool DirectMonitor::Open(const std::string &id)
 	if (!ok) {
 		hr = c->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 400000 /* 40 ms buffer */, 0, wfex, nullptr);
 		if (FAILED(hr)) {
-			do_log(LOG_WARNING, "could not open the output device (%08lX)", hr);
+			if (!warned_open)
+				do_log(LOG_WARNING, "could not open the output device (%08lX)", hr);
+			warned_open = true;
 			return false;
 		}
 		REFERENCE_TIME def = 0;
@@ -169,7 +188,16 @@ bool DirectMonitor::Open(const std::string &id)
 
 	const struct audio_output_info *oi = audio_output_get_info(obs_get_audio());
 	struct resample_info from = {oi->samples_per_sec, AUDIO_FORMAT_FLOAT_PLANAR, oi->speakers};
-	struct resample_info to = {wfex->nSamplesPerSec, AUDIO_FORMAT_FLOAT, layout_for(wfex->nChannels)};
+	const enum speaker_layout layout = layout_for(wfex);
+	if (layout == SPEAKERS_UNKNOWN || get_audio_channels(layout) != wfex->nChannels) {
+		if (!warned_open) {
+			do_log(LOG_WARNING, "output device has %u channels in a layout OBS cannot map",
+			       (unsigned)wfex->nChannels);
+			warned_open = true;
+		}
+		return false;
+	}
+	struct resample_info to = {wfex->nSamplesPerSec, AUDIO_FORMAT_FLOAT, layout};
 	audio_resampler_t *rs = audio_resampler_create(&to, &from);
 	if (!rs)
 		return false;
@@ -187,6 +215,7 @@ bool DirectMonitor::Open(const std::string &id)
 	channels = wfex->nChannels;
 	primed = false;
 	open_id = id;
+	warned_open = false;
 	do_log(LOG_INFO, "on: output engine period %u frames (%.2f ms), buffer %u frames", period,
 	       period * 1000.0 / rate, frames);
 	return true;
@@ -202,6 +231,16 @@ void DirectMonitor::Process(const struct audio_data *audio, bool muted)
 	std::unique_lock<std::mutex> g(mutex, std::try_to_lock);
 	if (!g.owns_lock() || !enabled || !audio || !audio->frames)
 		return;
+	/* OBS monitoring of this source turned back on (or loaded on): it already plays the voice */
+	if (obs_source_get_monitoring_type(source) != OBS_MONITORING_TYPE_NONE) {
+		if (!paused_for_monitoring)
+			do_log(LOG_INFO, "paused: OBS monitoring of this source is on (it would be heard twice)");
+		paused_for_monitoring = true;
+		if (client)
+			Close();
+		return;
+	}
+	paused_for_monitoring = false;
 
 	const uint64_t now = os_gettime_ns();
 	/* follow a change of OBS's monitoring device (checked twice a second) */

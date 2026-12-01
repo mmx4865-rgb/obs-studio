@@ -87,6 +87,8 @@ struct echo_data {
 	size_t out_cap;
 	struct obs_audio_data out_audio;
 	float last_check;
+	volatile bool attach_queued;
+	bool warned_missing;
 };
 
 static const char *ec_name(void *unused)
@@ -150,7 +152,9 @@ static void ref_read(struct echo_data *ec, uint64_t ts, float *dst, size_t n)
 	pthread_mutex_lock(&ec->ref_mutex);
 	if (ec->anchored) {
 		const int64_t rel = (int64_t)ts - (int64_t)ec->anchor_ts + (int64_t)LOOKAHEAD_MS * 1000000;
-		const int64_t start = (int64_t)ec->anchor_n + rel * (int64_t)ec->rate / 1000000000;
+		/* split into whole seconds and the rest: rel * rate would overflow after ~2 days */
+		const int64_t sec = rel / 1000000000, rest = rel % 1000000000;
+		const int64_t start = (int64_t)ec->anchor_n + sec * (int64_t)ec->rate + rest * (int64_t)ec->rate / 1000000000;
 		for (size_t i = 0; i < n; i++) {
 			const int64_t k = start + (int64_t)i;
 			if (k >= 0 && (uint64_t)k < ec->written && ec->written - (uint64_t)k < RING_SIZE)
@@ -163,9 +167,11 @@ static void ref_read(struct echo_data *ec, uint64_t ts, float *dst, size_t n)
 static char *resolve_device(const char *setting)
 {
 	if (!setting || !*setting || strcmp(setting, REF_MONITORING) == 0) {
-		const char *name = NULL, *id = NULL;
-		obs_get_audio_monitoring_device(&name, &id);
-		return bstrdup(id && *id ? id : "default");
+		char *id = obs_get_audio_monitoring_device_id_copy();
+		if (id && *id)
+			return id;
+		bfree(id);
+		return bstrdup("default");
 	}
 	return bstrdup(setting);
 }
@@ -182,7 +188,7 @@ static void ref_attach(struct echo_data *ec)
 static void ref_attach_locked(struct echo_data *ec)
 {
 	char *dev = resolve_device(ec->ref_setting);
-	if (ec->ref_source && ec->ref_device && strcmp(dev, ec->ref_device) == 0) {
+	if (ec->ref_source && ec->ref_device && strcmp(dev, ec->ref_device) == 0 && !obs_source_removed(ec->ref_source)) {
 		bfree(dev);
 		return;
 	}
@@ -203,8 +209,11 @@ static void ref_attach_locked(struct echo_data *ec)
 			pthread_mutex_unlock(&ec->ref_mutex);
 			obs_source_add_audio_capture_callback(ec->ref_source, ref_audio, ec);
 			do_log(LOG_INFO, "reference: source '%s'", dev + 7);
-		} else {
-			do_log(LOG_WARNING, "reference source '%s' not found", dev + 7);
+			ec->warned_missing = false;
+		} else if (!ec->warned_missing) {
+			/* retried every second; said once */
+			do_log(LOG_WARNING, "reference source '%s' not found (yet)", dev + 7);
+			ec->warned_missing = true;
 		}
 		return;
 	}
@@ -225,7 +234,25 @@ static void ref_attach_locked(struct echo_data *ec)
 	}
 }
 
-/* follow the monitoring device when it changes (graphics thread, once a second) */
+/* UI thread: (re)attach the reference. Holds a reference of the filter, so it is alive. */
+static void ec_attach_task(void *param)
+{
+	obs_weak_source_t *weak = param;
+	obs_source_t *filter = obs_weak_source_get_source(weak);
+	obs_weak_source_release(weak);
+	if (!filter)
+		return;
+	struct echo_data *ec = obs_obj_get_data(filter);
+	if (ec) {
+		ref_attach(ec);
+		os_atomic_set_bool(&ec->attach_queued, false);
+	}
+	obs_source_release(filter);
+}
+
+/* Once a second (graphics thread): follow the monitoring device, and find a reference source
+ * that did not exist yet when the filter was loaded (or was removed). The work itself is done
+ * on the UI thread - creating or stopping a capture here would stall rendering. */
 static void ec_tick(void *data, float seconds)
 {
 	struct echo_data *ec = data;
@@ -233,10 +260,21 @@ static void ec_tick(void *data, float seconds)
 	if (ec->last_check < 1.0f)
 		return;
 	ec->last_check = 0.0f;
+
+	bool needed = false;
 	pthread_mutex_lock(&ec->attach_mutex);
-	if (!ec->ref_setting || strcmp(ec->ref_setting, REF_MONITORING) == 0)
-		ref_attach_locked(ec);
+	const char *set = ec->ref_setting;
+	if (!set || strcmp(set, REF_MONITORING) == 0) {
+		char *dev = resolve_device(set);
+		needed = !ec->ref_source || !ec->ref_device || strcmp(dev, ec->ref_device) != 0;
+		bfree(dev);
+	} else if (strncmp(set, "source:", 7) == 0) {
+		needed = !ec->ref_source || obs_source_removed(ec->ref_source);
+	}
 	pthread_mutex_unlock(&ec->attach_mutex);
+
+	if (needed && !os_atomic_set_bool(&ec->attach_queued, true))
+		obs_queue_task(OBS_TASK_UI, ec_attach_task, obs_source_get_weak_source(ec->context), false);
 }
 
 /* ---- canceller ------------------------------------------------------------------------ */
@@ -283,6 +321,7 @@ static void ec_update(void *data, obs_data_t *settings)
 	const char *ref = obs_data_get_string(settings, S_REF);
 	pthread_mutex_lock(&ec->attach_mutex);
 	if (!ec->ref_setting || strcmp(ec->ref_setting, ref) != 0) {
+		ec->warned_missing = false;
 		bfree(ec->ref_setting);
 		ec->ref_setting = bstrdup(ref);
 		ref_attach_locked(ec);
@@ -359,6 +398,19 @@ static struct obs_audio_data *ec_filter_audio(void *data, struct obs_audio_data 
 	if (!l)
 		return audio;
 	const float *r = channels > 1 && audio->data[1] ? (const float *)audio->data[1] : l;
+	const uint64_t queued_ns = (uint64_t)(ec->in_fifo.size / sizeof(float)) * 1000000000ULL / ec->rate;
+	const uint64_t expect = ec->in_ts + queued_ns;
+	const uint64_t drift = audio->timestamp > expect ? audio->timestamp - expect : expect - audio->timestamp;
+	if (ec->in_ts_set && drift > 20000000ULL) {
+		/* a gap (filter re-enabled, timestamps jumped): start over, aligned again */
+		deque_free(&ec->in_fifo);
+		deque_free(&ec->out_fifo);
+		const size_t prefill = (size_t)ec->rate * PREFILL_MS / 1000;
+		float *zero = bzalloc(prefill * sizeof(float));
+		deque_push_back(&ec->out_fifo, zero, prefill * sizeof(float));
+		bfree(zero);
+		ec->in_ts_set = false;
+	}
 	if (!ec->in_ts_set || ec->in_fifo.size == 0) {
 		ec->in_ts = audio->timestamp - (uint64_t)(ec->in_fifo.size / sizeof(float)) * 1000000000ULL / ec->rate;
 		ec->in_ts_set = true;
@@ -409,9 +461,9 @@ static struct obs_audio_data *ec_filter_audio(void *data, struct obs_audio_data 
 	for (size_t c = 0; c < MAX_AV_PLANES; c++)
 		ec->out_audio.data[c] = c < channels && audio->data[c] ? (uint8_t *)ec->out_planes[c] : NULL;
 	ec->out_audio.frames = (uint32_t)n;
-	/* the output is late by the prefill plus one frame inside the canceller: give it its true
-	 * time so audio and video stay in sync */
-	const uint64_t late = (uint64_t)PREFILL_MS * 1000000ULL + frame_ns;
+	/* the output is late by the prefill: give it its true time so audio and video stay in sync
+	 * (measured in OBS with clock-stamped sources: within ~6 ms, well under what can be seen) */
+	const uint64_t late = (uint64_t)PREFILL_MS * 1000000ULL;
 	if (ec->out_audio.timestamp > late)
 		ec->out_audio.timestamp -= late;
 	return &ec->out_audio;

@@ -63,4 +63,6 @@ private:
 	uint64_t retry_ns = 0;
 	uint64_t check_ns = 0;
 	std::vector<float> silence;
+	bool warned_open = false;          /* an open failure is logged once until it works again */
+	bool paused_for_monitoring = false;
 };

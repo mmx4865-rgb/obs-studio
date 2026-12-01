@@ -18,6 +18,7 @@
 #include <util/platform.h>
 
 #include <string>
+#include <vector>
 
 #include "default-device.hpp"
 
@@ -52,12 +53,15 @@ static void restore_old_default_device()
 		saved.console = obs_data_get_string(d, "saved_console");
 		saved.multimedia = obs_data_get_string(d, "saved_multimedia");
 		saved.communications = obs_data_get_string(d, "saved_communications");
-		bool ok = restore_default_playback(saved);
+		const bool any = !saved.console.empty() || !saved.multimedia.empty() || !saved.communications.empty();
+		bool ok = any && restore_default_playback(saved);
 		const std::string phones = obs_data_get_string(d, "phones_id");
 		if (!ok && !phones.empty())
 			ok = set_default_playback(phones);
 		blog(ok ? LOG_INFO : LOG_WARNING, "[dsp-mode clean-up]: default playback device %s",
 		     ok ? "restored" : "could not be restored (set it in the Windows sound settings)");
+		if (!ok)
+			return; /* keep the file: tried again at the next start */
 	}
 	os_unlink(f.c_str());
 	os_unlink((f + ".bak").c_str());
@@ -70,6 +74,7 @@ static void restore_old_scene_changes()
 	const std::string f = config_path("speaker-monitoring.json");
 	OBSDataAutoRelease saved = obs_data_create_from_json_file_safe(f.c_str(), "bak");
 	if (saved) {
+		std::vector<std::string> done;
 		for (obs_data_item_t *item = obs_data_first(saved); item; obs_data_item_next(&item)) {
 			OBSSourceAutoRelease s = obs_get_source_by_name(obs_data_item_get_name(item));
 			OBSDataAutoRelease entry = obs_data_item_get_obj(item);
@@ -79,9 +84,20 @@ static void restore_old_scene_changes()
 								      : (long long)OBS_MONITORING_TYPE_NONE);
 			if (s && obs_source_get_monitoring_type(s) == set)
 				obs_source_set_monitoring_type(s, was);
+			if (s) /* handled; sources of other scene collections stay for later */
+				done.emplace_back(obs_data_item_get_name(item));
 		}
-		os_unlink(f.c_str());
-		os_unlink((f + ".bak").c_str());
+		for (const auto &name : done)
+			obs_data_unset_user_value(saved, name.c_str());
+		obs_data_item_t *left = obs_data_first(saved);
+		const bool empty = !left;
+		obs_data_item_release(&left);
+		if (empty) {
+			os_unlink(f.c_str());
+			os_unlink((f + ".bak").c_str());
+		} else {
+			obs_data_save_json_safe(saved, f.c_str(), "tmp", "bak");
+		}
 	}
 	OBSSourceAutoRelease old = obs_get_source_by_name(OLD_PC_SOURCE_NAME);
 	if (old)

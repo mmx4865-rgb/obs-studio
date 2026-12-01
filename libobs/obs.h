@@ -832,6 +832,8 @@ EXPORT bool obs_set_audio_monitoring_device(const char *name, const char *id);
 EXPORT void obs_set_audio_monitoring_exclusive(bool exclusive);
 EXPORT bool obs_get_audio_monitoring_exclusive(void);
 EXPORT void obs_get_audio_monitoring_device(const char **name, const char **id);
+/** Copy of the monitoring device id, safe to call from any thread (bfree() it). */
+EXPORT char *obs_get_audio_monitoring_device_id_copy(void);
 
 EXPORT void obs_add_tick_callback(void (*tick)(void *param, float seconds), void *param);
 EXPORT void obs_remove_tick_callback(void (*tick)(void *param, float seconds), void *param);

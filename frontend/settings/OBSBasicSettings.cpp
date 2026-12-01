@@ -123,6 +123,25 @@ static inline void SetComboByName(QComboBox *combo, const char *name)
 		combo->setCurrentIndex(idx);
 }
 
+/* Resolution combos are made non-editable when the stream service enforces resolutions:
+ * lineEdit() is then null. */
+static QString ResText(QComboBox *box)
+{
+	return box->isEditable() && box->lineEdit() ? box->lineEdit()->text() : box->currentText();
+}
+static bool SetResText(QComboBox *box, const QString &text)
+{
+	if (box->isEditable() && box->lineEdit()) {
+		box->lineEdit()->setText(text);
+		return true;
+	}
+	const int i = box->findText(text);
+	if (i < 0)
+		return false; /* not allowed by the service */
+	box->setCurrentIndex(i);
+	return true;
+}
+
 /* Output tab: one-click streaming settings per platform (1080p60, 8000 kbps CBR). */
 struct PlatformPreset {
 	const char *label; /* locale key */
@@ -387,6 +406,11 @@ OBSBasicSettings::OBSBasicSettings(QWidget *parent)
 		h->addWidget(applyRec);
 		ui->formLayout_5->insertRow(1, QTStr("Basic.Settings.Output.RecordPreset"), row);
 		connect(applyRec, &QPushButton::clicked, this, &OBSBasicSettings::ApplyRecordPreset);
+	}
+	if (obs_video_active()) {
+		/* like the rest of the output settings: not while streaming or recording */
+		platformPreset->parentWidget()->setEnabled(false);
+		recordPreset->parentWidget()->setEnabled(false);
 	}
 
 	ui->listWidget->setAttribute(Qt::WA_MacShowFocusRect, false);
@@ -5899,22 +5923,7 @@ void OBSBasicSettings::ApplyPlatformPreset()
 		return;
 	const PlatformPreset &p = kPlatformPresets[idx];
 
-	/* video: 60 fps; the stream is 1080p. A bigger output (set for 1440p/4K recording) is kept
-	 * and only the stream is scaled down (Lanczos); otherwise the output itself is 1080p. */
-	ui->fpsType->setCurrentIndex(0);
-	ui->fpsCommon->setCurrentText("60");
-	bool keep_big_output = false;
-	{
-		const QStringList parts = ui->outputResolution->lineEdit()->text().split('x');
-		keep_big_output = parts.size() == 2 && parts[1].trimmed().toInt() > 1080;
-	}
-	if (!keep_big_output)
-		ui->outputResolution->lineEdit()->setText("1920x1080");
-
-	/* output: advanced mode (the keyframe interval is only settable there) */
-	ui->outputMode->setCurrentIndex(1);
-
-	/* hardware encoder first: NVIDIA, Intel, AMD, then x264 */
+	/* hardware encoder first: NVIDIA, Intel, AMD, then x264 (checked before anything changes) */
 	static const char *encoders[] = {"obs_nvenc_h264_tex", "obs_qsv11_v2", "h264_texture_amf", "obs_x264"};
 	const char *enc = nullptr;
 	for (const char *e : encoders) {
@@ -5923,8 +5932,26 @@ void OBSBasicSettings::ApplyPlatformPreset()
 			break;
 		}
 	}
-	if (!enc)
+	if (!enc) {
+		QMessageBox::warning(this, QTStr("Basic.Settings.Output.PlatformPreset"),
+				     QTStr("Basic.Settings.Output.PlatformPreset.NoEncoder"));
 		return;
+	}
+
+	/* video: 60 fps; the stream is 1080p. A bigger output (set for 1440p/4K recording) is kept
+	 * and only the stream is scaled down (Lanczos); otherwise the output itself is 1080p. */
+	ui->fpsType->setCurrentIndex(0);
+	ui->fpsCommon->setCurrentText("60");
+	bool keep_big_output = false;
+	{
+		const QStringList parts = ResText(ui->outputResolution).split('x');
+		keep_big_output = parts.size() == 2 && parts[1].trimmed().toInt() > 1080;
+	}
+	if (!keep_big_output)
+		SetResText(ui->outputResolution, "1920x1080");
+
+	/* output: advanced mode (the keyframe interval is only settable there) */
+	ui->outputMode->setCurrentIndex(1);
 	SetComboByValue(ui->advOutEncoder, enc); /* recreates the encoder settings if it changed */
 	{
 		const int f = ui->advOutRescaleFilter->findData(keep_big_output ? OBS_SCALE_LANCZOS : OBS_SCALE_DISABLE);
@@ -5945,19 +5972,6 @@ void OBSBasicSettings::ApplyPlatformPreset()
 		streamEncoderProps->ReloadProperties();
 		/* saved only when marked as changed */
 		streamEncoderProps->setProperty("changed", QVariant(true));
-	}
-	/* a recording preset applied at 24-30 fps gets its 60 fps bitrate now that the FPS is 60 */
-	if (recordEncoderProps) {
-		obs_data_t *rs = recordEncoderProps->GetSettings();
-		const int cur = (int)obs_data_get_int(rs, "bitrate");
-		for (const auto &rp : kRecordPresets) {
-			if (cur == rp.kbps_std_fps) {
-				obs_data_set_int(rs, "bitrate", rp.kbps_high_fps);
-				recordEncoderProps->ReloadProperties();
-				recordEncoderProps->setProperty("changed", QVariant(true));
-				break;
-			}
-		}
 	}
 	/* every audio track (stream, recording, VOD tracks) */
 	for (QComboBox *track : {ui->advOutTrack1Bitrate, ui->advOutTrack2Bitrate, ui->advOutTrack3Bitrate,
@@ -5984,6 +5998,22 @@ void OBSBasicSettings::ApplyRecordPreset()
 		return;
 	const RecordPreset &p = kRecordPresets[idx];
 
+	/* its own hardware encoder (not shared with the stream: the bitrates differ) - checked
+	 * before anything changes */
+	static const char *encoders[] = {"obs_nvenc_h264_tex", "obs_qsv11_v2", "h264_texture_amf", "obs_x264"};
+	const char *enc = nullptr;
+	for (const char *e : encoders) {
+		if (ui->advOutRecEncoder->findData(QString(e)) >= 0) {
+			enc = e;
+			break;
+		}
+	}
+	if (!enc) {
+		QMessageBox::warning(this, QTStr("Basic.Settings.Output.RecordPreset"),
+				     QTStr("Basic.Settings.Output.PlatformPreset.NoEncoder"));
+		return;
+	}
+
 	/* recordings are 60 fps: YouTube's high frame rate bitrate */
 	ui->fpsType->setCurrentIndex(0);
 	ui->fpsCommon->setCurrentText("60");
@@ -5993,18 +6023,6 @@ void OBSBasicSettings::ApplyRecordPreset()
 	ui->outputMode->setCurrentIndex(1); /* advanced: separate recording encoder, all tracks */
 	ui->advOutRecType->setCurrentIndex(0); /* standard */
 	SetComboByValue(ui->advOutRecFormat, "hybrid_mp4"); /* MP4 for YouTube, survives a crash */
-
-	/* its own hardware encoder (not shared with the stream: the bitrates differ) */
-	static const char *encoders[] = {"obs_nvenc_h264_tex", "obs_qsv11_v2", "h264_texture_amf", "obs_x264"};
-	const char *enc = nullptr;
-	for (const char *e : encoders) {
-		if (ui->advOutRecEncoder->findData(QString(e)) >= 0) {
-			enc = e;
-			break;
-		}
-	}
-	if (!enc)
-		return;
 	SetComboByValue(ui->advOutRecEncoder, enc);
 	if (!recordEncoderProps)
 		on_advOutRecEncoder_currentIndexChanged(ui->advOutRecEncoder->currentIndex());
@@ -6033,9 +6051,11 @@ void OBSBasicSettings::ApplyRecordPreset()
 	/* Video: canvas and output at the recording resolution (real detail, no upscaling); the
 	 * recording uses the output as is; the stream is scaled down to 1080p (Lanczos). */
 	const QString target = QString("%1x%2").arg(p.cx).arg(p.cy);
-	const QString old_base = ui->baseResolution->lineEdit()->text();
-	ui->baseResolution->lineEdit()->setText(target); /* resets the output list ... */
-	ui->outputResolution->lineEdit()->setText(target); /* ... so the output is set after it */
+	const QString old_base = ResText(ui->baseResolution);
+	SetResText(ui->baseResolution, target); /* resets the output list ... */
+	if (!SetResText(ui->outputResolution, target)) /* ... so the output is set after it */
+		blog(LOG_WARNING, "[settings] recording preset: the stream service does not allow %s output",
+		     QT_TO_UTF8(target));
 
 	const int recFilter = ui->advOutRecRescaleFilter->findData(OBS_SCALE_DISABLE);
 	if (recFilter >= 0)

@@ -282,12 +282,25 @@ static DWORD WINAPI excl_render_thread(LPVOID param)
 	const size_t count = (size_t)n * dev->channels;
 	const uint64_t window = dev->rate / 4;
 
+	int timeouts = 0;
 	while (!os_atomic_load_long(&dev->stop)) {
 		const DWORD w = WaitForSingleObject(dev->event, 200);
 		if (os_atomic_load_long(&dev->stop))
 			break;
-		if (w != WAIT_OBJECT_0)
+		if (w != WAIT_OBJECT_0) {
+			/* no event for a while: unplugged or invalidated? (this thread is the only one that
+			 * may ask the exclusive client) */
+			if (++timeouts >= 3) {
+				UINT32 pad = 0;
+				if (FAILED(dev->client->lpVtbl->GetCurrentPadding(dev->client, &pad))) {
+					excl_fail(dev);
+					break;
+				}
+				timeouts = 0;
+			}
 			continue;
+		}
+		timeouts = 0;
 
 		memset(dev->mix, 0, count * sizeof(float));
 		AcquireSRWLockShared(&dev->members_lock);
@@ -958,6 +971,10 @@ static void on_audio_playback(void *param, obs_source_t *source, const struct au
 			os_atomic_set_long(&monitor->ll_chunk, (long)resample_frames);
 		AcquireSRWLockExclusive(&monitor->ll_lock);
 		deque_push_back(&monitor->ll_fifo, data, count * sizeof(float));
+		/* never more than 1 s queued: if the output stalls, the oldest audio goes */
+		const size_t cap = (size_t)monitor->sample_rate * monitor->channels * sizeof(float);
+		if (monitor->ll_fifo.size > cap)
+			deque_pop_front(&monitor->ll_fifo, NULL, monitor->ll_fifo.size - cap);
 		ReleaseSRWLockExclusive(&monitor->ll_lock);
 		goto unlock;
 	}
