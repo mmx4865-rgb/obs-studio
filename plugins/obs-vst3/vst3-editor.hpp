@@ -62,10 +62,14 @@ protected:
 
 private:
 	void detach();
+	int toLogical(int pixels) const; /* plug-in pixels -> Qt units */
+	int toPixels(int logical) const; /* Qt units -> plug-in pixels */
 
 	Steinberg::IPtr<Steinberg::Vst::IEditController> controller;
 	Steinberg::IPtr<Steinberg::IPlugView> view;
 	bool resizingFromPlugin = false;
+	double scale = 1.0;         /* screen scale (devicePixelRatio) told to the plug-in */
+	bool legacyScaling = false; /* Windows scales a plug-in that cannot scale itself */
 
 #ifdef __linux__
 	std::map<Steinberg::Linux::IEventHandler *, std::vector<QSocketNotifier *>> fdHandlers;

@@ -14,9 +14,39 @@
 #include <QSocketNotifier>
 #include <QTimer>
 
+#include <QWindow>
+#include <QScreen>
+
 #include <obs-module.h>
 
+#include "pluginterfaces/gui/iplugviewcontentscalesupport.h"
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
 using namespace Steinberg;
+
+#ifdef _WIN32
+/* Windows 10 1803+ DPI functions, loaded at run time (OBS also runs on older systems). */
+typedef DPI_AWARENESS_CONTEXT(WINAPI *SetThreadDpiAwarenessContext_t)(DPI_AWARENESS_CONTEXT);
+typedef DPI_HOSTING_BEHAVIOR(WINAPI *SetThreadDpiHostingBehavior_t)(DPI_HOSTING_BEHAVIOR);
+
+static SetThreadDpiAwarenessContext_t dpi_ctx_fn()
+{
+	static auto fn = (SetThreadDpiAwarenessContext_t)GetProcAddress(GetModuleHandleW(L"user32.dll"),
+									  "SetThreadDpiAwarenessContext");
+	return fn;
+}
+
+static SetThreadDpiHostingBehavior_t dpi_hosting_fn()
+{
+	static auto fn = (SetThreadDpiHostingBehavior_t)GetProcAddress(GetModuleHandleW(L"user32.dll"),
+									 "SetThreadDpiHostingBehavior");
+	return fn;
+}
+#endif
 
 #if defined(_WIN32)
 static const FIDString kPlatform = kPlatformTypeHWND;
@@ -55,22 +85,91 @@ bool Vst3EditorWindow::open()
 		return false;
 	}
 
+#ifdef _WIN32
+	/* Our window must allow child windows with a different DPI mode, so a plug-in that cannot
+	 * scale itself can be scaled by Windows instead (DAWs call this "legacy scaling"). */
+	DPI_HOSTING_BEHAVIOR prevHosting = DPI_HOSTING_BEHAVIOR_INVALID;
+	if (auto fn = dpi_hosting_fn())
+		prevHosting = fn(DPI_HOSTING_BEHAVIOR_MIXED);
+#endif
+	void *handle = reinterpret_cast<void *>(winId()); /* creates the native window */
+#ifdef _WIN32
+	if (auto fn = dpi_hosting_fn(); fn && prevHosting != DPI_HOSTING_BEHAVIOR_INVALID)
+		fn(prevHosting);
+#endif
+
+	/* VST 3 sizes are physical pixels; Qt sizes are scaled by the screen's ratio (e.g. 1.5 at
+	 * 150 %). Tell the plug-in the scale so it draws at the right size. */
+	scale = windowHandle() ? windowHandle()->devicePixelRatio() : devicePixelRatioF();
+	FUnknownPtr<IPlugViewContentScaleSupport> scaleSupport(view);
+	legacyScaling = false;
+	if (scale != 1.0) {
+		if (scaleSupport) {
+			scaleSupport->setContentScaleFactor((IPlugViewContentScaleSupport::ScaleFactor)scale);
+		} else {
+#ifdef _WIN32
+			legacyScaling = dpi_ctx_fn() && dpi_hosting_fn(); /* Windows scales it for us */
+#endif
+		}
+	}
+
 	ViewRect r;
 	if (view->getSize(&r) == kResultTrue && r.getWidth() > 0 && r.getHeight() > 0)
-		resize(r.getWidth(), r.getHeight());
+		resize(toLogical(r.getWidth()), toLogical(r.getHeight()));
 	if (view->canResize() != kResultTrue)
 		setFixedSize(size());
 
 	view->setFrame(this);
-	void *handle = reinterpret_cast<void *>(winId());
-	if (view->attached(handle, kPlatform) != kResultOk) {
+	tresult res;
+#ifdef _WIN32
+	/* a plug-in without scale support creates its window "DPI unaware": Windows enlarges it */
+	DPI_AWARENESS_CONTEXT prevCtx = nullptr;
+	if (legacyScaling)
+		prevCtx = dpi_ctx_fn()(DPI_AWARENESS_CONTEXT_UNAWARE);
+	res = view->attached(handle, kPlatform);
+	if (prevCtx)
+		dpi_ctx_fn()(prevCtx);
+#else
+	res = view->attached(handle, kPlatform);
+#endif
+	if (res != kResultOk) {
 		blog(LOG_WARNING, "[VST3] editor failed to attach");
 		view->setFrame(nullptr);
 		view = nullptr;
 		return false;
 	}
+	blog(LOG_INFO, "[VST3] editor opened: %dx%d px, screen scale %.2f%s", r.getWidth(), r.getHeight(), scale,
+	     legacyScaling ? " (scaled by Windows: plug-in has no scale support)" : "");
+
+	/* moved to a monitor with another scale: tell the plug-in again */
+	if (windowHandle()) {
+		connect(windowHandle(), &QWindow::screenChanged, this, [this](QScreen *) {
+			if (!view || legacyScaling)
+				return;
+			const double s = windowHandle()->devicePixelRatio();
+			if (s == scale)
+				return;
+			scale = s;
+			FUnknownPtr<IPlugViewContentScaleSupport> sc(view);
+			if (sc)
+				sc->setContentScaleFactor((IPlugViewContentScaleSupport::ScaleFactor)scale);
+			ViewRect nr;
+			if (view->getSize(&nr) == kResultTrue && nr.getWidth() > 0 && nr.getHeight() > 0)
+				resizeView(view, &nr);
+		});
+	}
 	show();
 	return true;
+}
+
+int Vst3EditorWindow::toLogical(int px) const
+{
+	return legacyScaling || scale <= 0.0 ? px : (int)(px / scale + 0.5);
+}
+
+int Vst3EditorWindow::toPixels(int logical) const
+{
+	return legacyScaling || scale <= 0.0 ? logical : (int)(logical * scale + 0.5);
 }
 
 void Vst3EditorWindow::detach()
@@ -106,7 +205,7 @@ void Vst3EditorWindow::resizeEvent(QResizeEvent *event)
 	QWidget::resizeEvent(event);
 	if (!view || resizingFromPlugin || view->canResize() != kResultTrue)
 		return;
-	ViewRect r(0, 0, event->size().width(), event->size().height());
+	ViewRect r(0, 0, toPixels(event->size().width()), toPixels(event->size().height()));
 	view->checkSizeConstraint(&r);
 	view->onSize(&r);
 }
@@ -119,9 +218,9 @@ tresult PLUGIN_API Vst3EditorWindow::resizeView(IPlugView *v, ViewRect *newSize)
 	if (v->canResize() == kResultTrue) {
 		setMinimumSize(0, 0);
 		setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
-		resize(newSize->getWidth(), newSize->getHeight());
+		resize(toLogical(newSize->getWidth()), toLogical(newSize->getHeight()));
 	} else {
-		setFixedSize(newSize->getWidth(), newSize->getHeight());
+		setFixedSize(toLogical(newSize->getWidth()), toLogical(newSize->getHeight()));
 	}
 	resizingFromPlugin = false;
 	v->onSize(newSize);
