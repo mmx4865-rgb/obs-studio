@@ -68,6 +68,10 @@ struct Config {
 	/* listening on speakers: only PC sound is played there, never the microphone (a microphone
 	 * hears the speakers: howling) */
 	bool speakers = false;
+	/* singing stream: the PC sound goes into the stream directly, moved later by sync_ms so the
+	 * voice (sung to it as heard) lines up; the bus (headphones) keeps its timing */
+	bool karaoke = false;
+	int sync_ms = 40;
 	/* state, for restoring */
 	bool switched = false;
 	DefaultDevices saved;
@@ -102,6 +106,8 @@ static void load_config()
 	const char *bus = obs_data_get_string(d, "bus");
 	cfg.bus = *bus ? bus : "Master";
 	cfg.speakers = obs_data_get_bool(d, "speakers");
+	cfg.karaoke = obs_data_get_bool(d, "karaoke");
+	cfg.sync_ms = obs_data_has_user_value(d, "sync_ms") ? (int)obs_data_get_int(d, "sync_ms") : 40;
 	cfg.switched = obs_data_get_bool(d, "switched");
 	cfg.saved.console = obs_data_get_string(d, "saved_console");
 	cfg.saved.multimedia = obs_data_get_string(d, "saved_multimedia");
@@ -119,6 +125,8 @@ static void save_config()
 	obs_data_set_bool(d, "exclusive", cfg.exclusive);
 	obs_data_set_string(d, "bus", cfg.bus.c_str());
 	obs_data_set_bool(d, "speakers", cfg.speakers);
+	obs_data_set_bool(d, "karaoke", cfg.karaoke);
+	obs_data_set_int(d, "sync_ms", cfg.sync_ms);
 	obs_data_set_bool(d, "switched", cfg.switched);
 	obs_data_set_string(d, "saved_console", cfg.saved.console.c_str());
 	obs_data_set_string(d, "saved_multimedia", cfg.saved.multimedia.c_str());
@@ -229,15 +237,19 @@ static void ensure_pc_source()
 		if (send)
 			obs_source_filter_remove(src, send);
 		obs_source_set_monitoring_type(src, OBS_MONITORING_TYPE_NONE);
+		obs_source_set_sync_offset(src, 0);
 		obs_set_output_source(PC_CHANNEL, src);
 		return;
 	}
 	obs_source_set_monitoring_type(src, OBS_MONITORING_TYPE_NONE);
+	/* singing stream: also straight into the stream, later by sync_ms (the send to the bus is
+	 * taken before the offset, so the headphones are not delayed) */
+	obs_source_set_sync_offset(src, cfg.karaoke ? (int64_t)cfg.sync_ms * 1000000 : 0);
 
 	/* send it to the bus (Master) and keep it out of the plain mix: it is heard through the bus */
 	OBSDataAutoRelease fs = obs_data_create();
 	obs_data_set_string(fs, "bus", cfg.bus.c_str());
-	obs_data_set_bool(fs, "send_only", true);
+	obs_data_set_bool(fs, "send_only", !cfg.karaoke);
 	obs_data_set_bool(fs, "post_fader", true);
 	if (send) {
 		obs_source_update(send, fs);
@@ -720,6 +732,40 @@ bool obs_module_load(void)
 	obs_frontend_add_tools_menu_item(obs_module_text("Karaoke"), karaoke_setup_open, nullptr);
 	obs_frontend_add_event_callback(on_event, nullptr);
 	return true;
+}
+
+/* ---- used by "Set up singing stream" ----------------------------------------------------- */
+
+bool dsp_mode_has_devices()
+{
+	return !cfg.cable_id.empty() && !cfg.phones_id.empty() && cfg.cable_id != cfg.phones_id;
+}
+
+std::string dsp_mode_enable_singing(int sync_ms)
+{
+	cfg.enabled = true;
+	cfg.speakers = false; /* singing with headphones */
+	cfg.karaoke = true;
+	cfg.sync_ms = sync_ms;
+	cfg.bus = "Master";
+	save_config();
+	apply();
+	return last_status;
+}
+
+void dsp_mode_disable_singing()
+{
+	if (!cfg.karaoke)
+		return;
+	cfg.karaoke = false;
+	save_config();
+	if (cfg.enabled)
+		apply();
+}
+
+bool dsp_mode_enabled()
+{
+	return cfg.enabled;
 }
 
 void obs_module_unload(void)
