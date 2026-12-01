@@ -32,6 +32,71 @@
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
 #include <avrt.h>
+
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+#ifndef PROCESS_POWER_THROTTLING_CURRENT_VERSION
+#define PROCESS_POWER_THROTTLING_CURRENT_VERSION 1
+#endif
+#ifndef PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+#define PROCESS_POWER_THROTTLING_EXECUTION_SPEED 0x1
+#endif
+#ifndef PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION
+#define PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION 0x4
+#endif
+
+/* Windows 11 coarsens the timer of a process whose windows are hidden or minimized (and EcoQoS
+ * may slow it down) - exactly when OBS sits behind a game. With a small audio buffer the audio
+ * thread then oversleeps up to 15.6 ms. Opt this process out of both. */
+static void disable_power_throttling(void)
+{
+	typedef struct {
+		ULONG Version;
+		ULONG ControlMask;
+		ULONG StateMask;
+	} throttling_state;
+	typedef BOOL(WINAPI * set_process_information_t)(HANDLE, int, LPVOID, DWORD);
+	static bool done = false;
+	if (done)
+		return;
+	done = true;
+
+	HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+	set_process_information_t set_info =
+		k32 ? (set_process_information_t)GetProcAddress(k32, "SetProcessInformation") : NULL;
+	if (!set_info)
+		return;
+	throttling_state st = {PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+			       PROCESS_POWER_THROTTLING_EXECUTION_SPEED |
+				       PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+			       0};
+	const int process_power_throttling = 4; /* PROCESS_INFORMATION_CLASS ProcessPowerThrottling */
+	if (!set_info(GetCurrentProcess(), process_power_throttling, &st, sizeof(st))) {
+		/* older Windows 10: no timer-resolution control, keep at least execution speed */
+		st.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+		set_info(GetCurrentProcess(), process_power_throttling, &st, sizeof(st));
+	}
+}
+
+/* Sleeps until time_target (os_gettime_ns clock) on a high-resolution waitable timer, which
+ * keeps ~0.5 ms precision whatever the process timer resolution is. */
+static void sleepto_precise(HANDLE timer, uint64_t time_target)
+{
+	uint64_t now = os_gettime_ns();
+	if (time_target <= now)
+		return;
+	if (timer) {
+		LARGE_INTEGER due;
+		due.QuadPart = -(LONGLONG)((time_target - now) / 100); /* relative, 100 ns units */
+		if (due.QuadPart < 0 && SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) {
+			WaitForSingleObject(timer, INFINITE);
+			now = os_gettime_ns();
+		}
+	}
+	if (time_target > now)
+		os_sleepto_ns_fast(time_target);
+}
 #endif
 
 extern profiler_name_store_t *obs_get_profiler_name_store(void);
@@ -231,6 +296,10 @@ static void *audio_thread(void *param)
 #ifdef _WIN32
 	DWORD unused = 0;
 	const HANDLE handle = AvSetMmThreadCharacteristics(L"Audio", &unused);
+	disable_power_throttling();
+	HANDLE timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+	if (!timer) /* before Windows 10 1803: no high-resolution timers */
+		timer = CreateWaitableTimerExW(NULL, NULL, 0, TIMER_ALL_ACCESS);
 #endif
 
 	struct audio_output *audio = param;
@@ -253,7 +322,11 @@ static void *audio_thread(void *param)
 		samples += AUDIO_OUTPUT_FRAMES;
 		uint64_t audio_time = start_time + audio_frames_to_ns(rate, samples);
 
+#ifdef _WIN32
+		sleepto_precise(timer, audio_time);
+#else
 		os_sleepto_ns_fast(audio_time);
+#endif
 
 		const uint64_t now = os_gettime_ns();
 		if (now > audio_time + tick_ns) {
@@ -283,6 +356,8 @@ static void *audio_thread(void *param)
 	}
 
 #ifdef _WIN32
+	if (timer)
+		CloseHandle(timer);
 	if (handle)
 		AvRevertMmThreadCharacteristics(handle);
 #endif
