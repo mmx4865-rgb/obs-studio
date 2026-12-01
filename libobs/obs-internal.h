@@ -402,6 +402,7 @@ struct obs_core_audio {
 	DARRAY(struct audio_monitor *) monitors;
 	char *monitoring_device_name;
 	char *monitoring_device_id;
+	bool monitoring_exclusive; /* open the monitoring device in exclusive mode (lowest latency) */
 
 	pthread_mutex_t task_mutex;
 	struct deque tasks;

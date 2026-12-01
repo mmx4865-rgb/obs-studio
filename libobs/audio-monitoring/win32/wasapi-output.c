@@ -24,6 +24,8 @@ ACTUALLY_DEFINE_GUID(CLSID_MMDeviceEnumerator, 0xBCDE0395, 0xE52F, 0x467C, 0x8E,
 ACTUALLY_DEFINE_GUID(IID_IMMDeviceEnumerator, 0xA95664D2, 0x9614, 0x4F35, 0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17,
 		     0xE6);
 ACTUALLY_DEFINE_GUID(IID_IAudioClient, 0x1CB9AD4C, 0xDBFA, 0x4C32, 0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2);
+ACTUALLY_DEFINE_GUID(MON_SUBTYPE_FLOAT, 0x00000003, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71);
+ACTUALLY_DEFINE_GUID(MON_SUBTYPE_PCM, 0x00000001, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71);
 ACTUALLY_DEFINE_GUID(IID_IAudioClient3, 0x7ED4EE07, 0x8E67, 0x4CD4, 0x8C, 0x1A, 0x2B, 0x7A, 0x59, 0x87, 0xAD, 0x42);
 ACTUALLY_DEFINE_GUID(IID_IAudioRenderClient, 0xF294ACFC, 0x3146, 0x4483, 0xA7, 0xBF, 0xAD, 0xDC, 0xA7, 0xC2, 0x60,
 		     0xE2);
@@ -61,6 +63,9 @@ struct audio_monitor {
 	volatile long ll_failed;
 	SRWLOCK ll_lock; /* guards ll_fifo */
 	volatile long ll_chunk; /* largest chunk recently queued, frames (decays) */
+	/* exclusive mode: 0 = shared (float), 1 = float32, 2 = int16, 3 = int32 container */
+	int ll_excl;
+	WORD ll_block_align;
 	struct deque ll_fifo;
 };
 
@@ -165,6 +170,101 @@ static enum speaker_layout convert_speaker_layout(DWORD layout, WORD channels)
 /* ------------------------------------------------------------------------------------------ */
 /* Low-latency monitoring                                                                      */
 
+/* Exclusive mode (DSP mode): OBS owns the headphones, every program's sound reaches them through
+ * OBS anyway. Device rate and channel count are kept (the resampler targets them); the sample
+ * format is negotiated. On success monitor->client is replaced by the exclusive client. */
+static bool try_init_exclusive(struct audio_monitor *monitor, IMMDeviceEnumerator *immde, const char *id,
+			       const WAVEFORMATEX *mix)
+{
+	static const struct {
+		bool flt;
+		WORD bits, valid;
+		int kind;
+	} cands[] = {{true, 32, 32, 1}, {false, 32, 32, 3}, {false, 32, 24, 3}, {false, 16, 16, 2}};
+
+	IMMDevice *device = NULL;
+	HRESULT hr;
+	if (strcmp(id, "default") == 0) {
+		hr = immde->lpVtbl->GetDefaultAudioEndpoint(immde, eRender, eConsole, &device);
+	} else {
+		wchar_t w_id[512];
+		os_utf8_to_wcs(id, 0, w_id, 512);
+		hr = immde->lpVtbl->GetDevice(immde, w_id, &device);
+	}
+	if (FAILED(hr))
+		return false;
+
+	bool ok = false;
+	const DWORD rate = mix->nSamplesPerSec;
+	for (size_t k = 0; k < sizeof(cands) / sizeof(cands[0]) && !ok; k++) {
+		WAVEFORMATEXTENSIBLE wf = {0};
+		wf.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+		wf.Format.nChannels = mix->nChannels;
+		wf.Format.nSamplesPerSec = rate;
+		wf.Format.wBitsPerSample = cands[k].bits;
+		wf.Format.nBlockAlign = (WORD)(mix->nChannels * cands[k].bits / 8);
+		wf.Format.nAvgBytesPerSec = rate * wf.Format.nBlockAlign;
+		wf.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
+		wf.Samples.wValidBitsPerSample = cands[k].valid;
+		wf.dwChannelMask = mix->wFormatTag == WAVE_FORMAT_EXTENSIBLE ? ((const WAVEFORMATEXTENSIBLE *)mix)->dwChannelMask
+									   : 0;
+		wf.SubFormat = cands[k].flt ? MON_SUBTYPE_FLOAT : MON_SUBTYPE_PCM;
+
+		IAudioClient *c = NULL;
+		if (FAILED(device->lpVtbl->Activate(device, &IID_IAudioClient, CLSCTX_ALL, NULL, (void **)&c)))
+			break;
+		if (c->lpVtbl->IsFormatSupported(c, AUDCLNT_SHAREMODE_EXCLUSIVE, &wf.Format, NULL) != S_OK) {
+			c->lpVtbl->Release(c);
+			continue;
+		}
+		REFERENCE_TIME def = 0, minp = 0;
+		c->lpVtbl->GetDevicePeriod(c, &def, &minp);
+		REFERENCE_TIME per = (REFERENCE_TIME)util_mul_div64(audio_output_get_block_frames(), 10000000ULL, rate);
+		if (per < minp)
+			per = minp;
+		hr = c->lpVtbl->Initialize(c, AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, per, per,
+					   &wf.Format, NULL);
+		if (hr == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED) {
+			UINT32 fr = 0;
+			c->lpVtbl->GetBufferSize(c, &fr);
+			c->lpVtbl->Release(c);
+			c = NULL;
+			per = (REFERENCE_TIME)(10000000.0 * fr / rate + 0.5);
+			if (SUCCEEDED(device->lpVtbl->Activate(device, &IID_IAudioClient, CLSCTX_ALL, NULL, (void **)&c)))
+				hr = c->lpVtbl->Initialize(c, AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+							   per, per, &wf.Format, NULL);
+		}
+		HANDLE ev = NULL;
+		if (c && SUCCEEDED(hr)) {
+			ev = CreateEvent(NULL, FALSE, FALSE, NULL);
+			hr = ev ? c->lpVtbl->SetEventHandle(c, ev) : E_FAIL;
+		}
+		if (!c || FAILED(hr)) {
+			if (ev)
+				CloseHandle(ev);
+			if (c)
+				c->lpVtbl->Release(c);
+			continue;
+		}
+		UINT32 frames = 0;
+		c->lpVtbl->GetBufferSize(c, &frames);
+		monitor->client->lpVtbl->Release(monitor->client);
+		monitor->client = c;
+		monitor->ll_event = ev;
+		monitor->ll_period = frames;
+		monitor->ll_excl = cands[k].kind;
+		monitor->ll_block_align = wf.Format.nBlockAlign;
+		InitializeSRWLock(&monitor->ll_lock);
+		info("exclusive output: %lu Hz, %u-bit%s, buffer %u frames (%.2f ms)", rate, (unsigned)cands[k].valid,
+		     cands[k].flt ? " float" : "", frames, frames * 1000.0 / rate);
+		ok = true;
+	}
+	device->lpVtbl->Release(device);
+	if (!ok)
+		info("exclusive output not available (device in use or no supported format), using shared mode");
+	return ok;
+}
+
 /* Tries an IAudioClient3 shared stream whose engine period matches the audio buffer size the
  * user chose. Returns false (client untouched) when the setting is the default 1024, or the
  * device/OS does not offer a shorter period - the caller then uses the standard Initialize. */
@@ -231,6 +331,7 @@ static DWORD WINAPI ll_render_thread(LPVOID param)
 										: 2 * monitor->ll_period;
 	uint64_t seen = 0;
 	size_t min_fill = SIZE_MAX;
+	float *excl_buf = NULL;
 
 	while (!os_atomic_load_long(&monitor->ll_stop)) {
 		const DWORD w = WaitForSingleObject(monitor->ll_event, 200);
@@ -242,6 +343,59 @@ static DWORD WINAPI ll_render_thread(LPVOID param)
 		if (FAILED(hr)) {
 			os_atomic_set_long(&monitor->ll_failed, 1);
 			break;
+		}
+		if (monitor->ll_excl) {
+			/* exclusive event mode: one whole buffer per event, converted to the device format */
+			if (w != WAIT_OBJECT_0)
+				continue;
+			const UINT32 n = monitor->ll_buffer_frames;
+			if (!excl_buf)
+				excl_buf = bzalloc((size_t)n * frame_bytes);
+			AcquireSRWLockExclusive(&monitor->ll_lock);
+			size_t fill = monitor->ll_fifo.size / frame_bytes;
+			if (fill < min_fill)
+				min_fill = fill;
+			seen += n;
+			if (seen >= window) {
+				const size_t keep = (size_t)os_atomic_load_long(&monitor->ll_chunk) + n;
+				if (min_fill != SIZE_MAX && min_fill > keep) {
+					deque_pop_front(&monitor->ll_fifo, NULL, (min_fill - keep) * frame_bytes);
+					fill -= min_fill - keep;
+				}
+				long c = os_atomic_load_long(&monitor->ll_chunk);
+				os_atomic_set_long(&monitor->ll_chunk, c - c / 16);
+				seen = 0;
+				min_fill = SIZE_MAX;
+			}
+			const size_t take = fill < n ? fill : n;
+			deque_pop_front(&monitor->ll_fifo, excl_buf, take * frame_bytes);
+			ReleaseSRWLockExclusive(&monitor->ll_lock);
+			memset((uint8_t *)excl_buf + take * frame_bytes, 0, (n - take) * frame_bytes);
+
+			BYTE *out = NULL;
+			hr = monitor->render->lpVtbl->GetBuffer(monitor->render, n, &out);
+			if (FAILED(hr)) {
+				os_atomic_set_long(&monitor->ll_failed, 1);
+				break;
+			}
+			const size_t count = (size_t)n * monitor->channels;
+			for (size_t i = 0; i < count; i++) {
+				float v = excl_buf[i];
+				v = v > 1.0f ? 1.0f : (v < -1.0f ? -1.0f : v);
+				switch (monitor->ll_excl) {
+				case 1:
+					((float *)out)[i] = v;
+					break;
+				case 2:
+					((int16_t *)out)[i] = (int16_t)(v * 32767.0f);
+					break;
+				default:
+					((int32_t *)out)[i] = (int32_t)((double)v * 2147483647.0);
+					break;
+				}
+			}
+			monitor->render->lpVtbl->ReleaseBuffer(monitor->render, n, 0);
+			continue;
 		}
 		const UINT32 room = qmax > pad ? qmax - pad : 0;
 
@@ -281,6 +435,7 @@ static DWORD WINAPI ll_render_thread(LPVOID param)
 		}
 	}
 
+	bfree(excl_buf);
 	if (mm)
 		AvRevertMmThreadCharacteristics(mm);
 	return 0;
@@ -368,7 +523,11 @@ static bool audio_monitor_init_wasapi(struct audio_monitor *monitor)
 		goto fail;
 	}
 
-	monitor->ll = try_init_low_latency(monitor, wfex);
+	monitor->ll_excl = 0;
+	if (obs->audio.monitoring_exclusive && try_init_exclusive(monitor, immde, id, wfex))
+		monitor->ll = true;
+	else
+		monitor->ll = try_init_low_latency(monitor, wfex);
 	if (!monitor->ll) {
 		/* The device has no short engine period: still drive it from its own event with a
 		 * bounded queue (the stock path lets the queue - and the latency - grow). */
@@ -455,6 +614,12 @@ static bool audio_monitor_init_wasapi(struct audio_monitor *monitor)
 	if (FAILED(hr)) {
 		warn("%s: Failed to get IAudioRenderClient: %08lX", __FUNCTION__, hr);
 		goto fail;
+	}
+
+	if (monitor->ll_excl) {
+		BYTE *silence = NULL;
+		if (SUCCEEDED(monitor->render->lpVtbl->GetBuffer(monitor->render, frames, &silence)))
+			monitor->render->lpVtbl->ReleaseBuffer(monitor->render, frames, AUDCLNT_BUFFERFLAGS_SILENT);
 	}
 
 	hr = monitor->client->lpVtbl->Start(monitor->client);

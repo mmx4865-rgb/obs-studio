@@ -2956,6 +2956,23 @@ bool obs_set_audio_monitoring_device(const char *name, const char *id)
 	return true;
 }
 
+void obs_set_audio_monitoring_exclusive(bool exclusive)
+{
+	if (!obs || !obs_audio_monitoring_available())
+		return;
+	pthread_mutex_lock(&obs->audio.monitoring_mutex);
+	if (obs->audio.monitoring_exclusive != exclusive) {
+		obs->audio.monitoring_exclusive = exclusive;
+		obs_reset_audio_monitoring();
+	}
+	pthread_mutex_unlock(&obs->audio.monitoring_mutex);
+}
+
+bool obs_get_audio_monitoring_exclusive(void)
+{
+	return obs && obs->audio.monitoring_exclusive;
+}
+
 void obs_get_audio_monitoring_device(const char **name, const char **id)
 {
 	if (name)

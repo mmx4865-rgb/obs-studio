@@ -827,6 +827,10 @@ EXPORT void obs_reset_audio_monitoring(void);
 EXPORT void obs_enum_audio_monitoring_devices(obs_enum_audio_device_cb cb, void *data);
 
 EXPORT bool obs_set_audio_monitoring_device(const char *name, const char *id);
+/** Open the monitoring device exclusively (Windows; lowest latency, other programs cannot use
+ * that device meanwhile). Re-opens all monitors. */
+EXPORT void obs_set_audio_monitoring_exclusive(bool exclusive);
+EXPORT bool obs_get_audio_monitoring_exclusive(void);
 EXPORT void obs_get_audio_monitoring_device(const char **name, const char **id);
 
 EXPORT void obs_add_tick_callback(void (*tick)(void *param, float seconds), void *param);
