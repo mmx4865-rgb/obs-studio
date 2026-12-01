@@ -31,6 +31,9 @@ extern struct obs_source_info async_delay_filter;
 extern struct obs_source_info noise_suppress_filter;
 extern struct obs_source_info noise_suppress_filter_v2;
 #endif
+#ifdef LIBSPEEXDSP_ENABLED
+extern struct obs_source_info echo_cancel_filter;
+#endif
 extern struct obs_source_info invert_polarity_filter;
 extern struct obs_source_info noise_gate_filter;
 extern struct obs_source_info compressor_filter;
@@ -65,6 +68,9 @@ bool obs_module_load(void)
 #if defined(HAS_NOISEREDUCTION)
 	obs_register_source(&noise_suppress_filter);
 	obs_register_source(&noise_suppress_filter_v2);
+#endif
+#ifdef LIBSPEEXDSP_ENABLED
+	obs_register_source(&echo_cancel_filter);
 #endif
 	obs_register_source(&invert_polarity_filter);
 	obs_register_source(&noise_gate_filter);

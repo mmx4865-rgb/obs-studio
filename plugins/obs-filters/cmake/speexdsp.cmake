@@ -3,7 +3,7 @@ option(ENABLE_SPEEXDSP "Enable building with SpeexDSP-based noise suppression fi
 if(ENABLE_SPEEXDSP)
   find_package(Libspeexdsp REQUIRED)
 
-  target_sources(obs-filters PRIVATE noise-suppress-filter.c)
+  target_sources(obs-filters PRIVATE noise-suppress-filter.c echo-cancel-filter.c)
   target_link_libraries(obs-filters PRIVATE SpeexDSP::Libspeexdsp)
   target_compile_definitions(obs-filters PRIVATE LIBSPEEXDSP_ENABLED)
   target_link_options(obs-filters PRIVATE $<$<AND:$<PLATFORM_ID:Windows>,$<CONFIG:Debug>>:/NODEFAULTLIB:MSVCRT>)
