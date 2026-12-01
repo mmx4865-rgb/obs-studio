@@ -32,6 +32,10 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
+#include <QMessageBox>
+
+#include <atomic>
+#include <cmath>
 #include <string>
 
 #include "default-device.hpp"
@@ -196,6 +200,8 @@ static void remove_legacy_pc_source()
 	}
 }
 
+static void howl_check(void *, obs_source_t *source, const struct audio_data *audio, bool muted);
+
 static void ensure_pc_source()
 {
 	OBSDataAutoRelease s = obs_data_create();
@@ -207,6 +213,7 @@ static void ensure_pc_source()
 			return;
 		}
 		pc_src = created.Get();
+		obs_source_add_audio_capture_callback(pc_src, howl_check, nullptr);
 	} else {
 		obs_source_update(pc_src, s);
 	}
@@ -241,18 +248,135 @@ static void ensure_pc_source()
 	obs_set_output_source(PC_CHANNEL, src); /* active without being in a scene */
 }
 
+/* ---- feedback (howling) guard ----------------------------------------------------------
+ * Whatever closes the loop (an app playing a microphone into the cable, a laptop's built-in
+ * microphone hearing the speakers, an output sent back into the cable...), a howl is a loud,
+ * almost pure tone that does not stop. Measured on the PC sound in 50 ms windows: loud
+ * (RMS above -15 dBFS), the crest factor of a sine (peak/RMS below 1.8; music is usually
+ * above 3) and above 150 Hz, for 1.5 s in a row -> the PC sound is muted at once and the user is told. */
+static std::atomic<bool> howl_detected{false};
+static std::atomic<bool> howl_reported{false};
+
+struct HowlMeter {
+	double sum = 0.0;
+	float peak = 0.0f;
+	size_t n = 0;
+	size_t crossings = 0; /* sign changes: 2 per period, gives the pitch of a pure tone */
+	float last = 0.0f;
+	int run = 0; /* consecutive windows that look like a howl */
+};
+static HowlMeter howl_meter; /* audio thread only */
+
+static void howl_check(void *, obs_source_t *source, const struct audio_data *audio, bool muted)
+{
+	if (muted || !audio || !audio->data[0])
+		return;
+	const uint32_t rate = audio_output_get_sample_rate(obs_get_audio());
+	const size_t window = rate / 20; /* 50 ms */
+	const float *l = (const float *)audio->data[0];
+	const float *r = audio->data[1] ? (const float *)audio->data[1] : l;
+	HowlMeter &m = howl_meter;
+	for (uint32_t i = 0; i < audio->frames; i++) {
+		const float v = 0.5f * (l[i] + r[i]);
+		m.sum += (double)v * v;
+		const float a = std::fabs(v);
+		if (a > m.peak)
+			m.peak = a;
+		if ((v < 0.0f) != (m.last < 0.0f))
+			m.crossings++;
+		m.last = v;
+		if (++m.n < window)
+			continue;
+		const double rms = std::sqrt(m.sum / (double)m.n);
+		const double hz = (double)m.crossings * 10.0; /* crossings / 2 per 50 ms */
+		/* howling sits in the voice/speaker range; a long pure bass note (below 150 Hz) is music */
+		const bool tone = rms > 0.178 /* -15 dBFS */ && m.peak < 1.8 * rms && hz > 150.0;
+		m.run = tone ? m.run + 1 : 0;
+		m.sum = 0.0;
+		m.peak = 0.0f;
+		m.n = 0;
+		m.crossings = 0;
+		if (m.run >= 30 /* 1.5 s */ && !howl_detected.load()) {
+			howl_detected = true;
+			obs_source_set_muted(source, true); /* break the loop now */
+			blog(LOG_WARNING, "[dsp-mode] howling detected in the PC sound: PC sound muted");
+		}
+	}
+}
+
 static void remove_pc_source()
 {
+	if (pc_src)
+		obs_source_remove_audio_capture_callback(pc_src, howl_check, nullptr);
 	obs_set_output_source(PC_CHANNEL, nullptr);
 	pc_src = nullptr; /* last reference: the capture of the cable stops */
+}
+
+/* An "Output to Device" filter that plays into the DSP cable feeds OBS's own sound back into the
+ * PC sound: a loop. Such filters are turned off (the user is told which). */
+static std::string disable_outputs_into_cable()
+{
+	if (cfg.cable_id.empty())
+		return {};
+	struct Ctx {
+		std::string names;
+		obs_source_t *parent = nullptr;
+	} ctx;
+	auto check_filters = [](void *param, obs_source_t *src) -> bool {
+		auto *c = static_cast<Ctx *>(param);
+		c->parent = src;
+		obs_source_enum_filters(
+			src,
+			[](obs_source_t *, obs_source_t *f, void *p) {
+				auto *c = static_cast<Ctx *>(p);
+				const char *id = obs_source_get_unversioned_id(f);
+				if (!id || strcmp(id, "audio_device_output") != 0 || !obs_source_enabled(f))
+					return;
+				OBSDataAutoRelease fs = obs_source_get_settings(f);
+				if (cfg.cable_id != obs_data_get_string(fs, "device_id"))
+					return;
+				obs_source_set_enabled(f, false);
+				blog(LOG_WARNING, "[dsp-mode] '%s' -> '%s' played into the DSP cable: turned off",
+				     obs_source_get_name(c->parent), obs_source_get_name(f));
+				if (!c->names.empty())
+					c->names += ", ";
+				c->names += std::string(obs_source_get_name(c->parent)) + " / " + obs_source_get_name(f);
+			},
+			c);
+		return true;
+	};
+	obs_enum_sources(check_filters, &ctx);
+	obs_enum_scenes(check_filters, &ctx);
+	return ctx.names;
+}
+
+static void show_warning(const char *text)
+{
+	auto *main = static_cast<QWidget *>(obs_frontend_get_main_window());
+	auto *box = new QMessageBox(QMessageBox::Warning, obs_module_text("DspMode"), QString::fromUtf8(text),
+				    QMessageBox::Ok, main);
+	box->setAttribute(Qt::WA_DeleteOnClose);
+	box->show(); /* not modal: OBS keeps running */
 }
 
 /* Monitoring must never play into the cable (it would be captured again: feedback). A profile
  * switch or Settings -> Audio can set it back to "default", which is the cable now. */
 static void guard_monitoring_device()
 {
+	if (howl_detected && !howl_reported) {
+		howl_reported = true;
+		last_status = obs_module_text("Status.Howl");
+		show_warning(obs_module_text("Status.Howl"));
+	}
 	if (!cfg.enabled || cfg.phones_id.empty())
 		return;
+	const std::string looped = disable_outputs_into_cable();
+	if (!looped.empty()) {
+		std::string t = obs_module_text("Status.OutputIntoCable");
+		t += "\n" + looped;
+		last_status = t;
+		show_warning(t.c_str());
+	}
 	const char *name = nullptr, *id = nullptr;
 	obs_get_audio_monitoring_device(&name, &id);
 	if (id && (strcmp(id, "default") == 0 || cfg.cable_id == id)) {
@@ -395,6 +519,13 @@ static void apply()
 	else
 		restore_mic_monitoring();
 	ensure_pc_source();
+	/* "Apply" also clears a howl stop: PC sound on again */
+	if (pc_src && howl_detected) {
+		obs_source_set_muted(pc_src, false);
+		howl_detected = false;
+		howl_reported = false;
+	}
+	const std::string looped = disable_outputs_into_cable();
 
 	last_status = switched ? obs_module_text("Status.On") : obs_module_text("Status.SwitchFailed");
 	if (exclusive_notice) {
@@ -409,6 +540,11 @@ static void apply()
 			last_status += obs_module_text("Status.SpeakersMuted");
 			last_status += " " + muted;
 		}
+	}
+	if (!looped.empty()) {
+		last_status += "\n";
+		last_status += obs_module_text("Status.OutputIntoCable");
+		last_status += "\n" + looped;
 	}
 	if (desktop_audio_follows_default()) {
 		last_status += "\n";
@@ -513,7 +649,7 @@ static void on_event(enum obs_frontend_event event, void *)
 		if (!guard_timer) {
 			guard_timer = new QTimer(static_cast<QObject *>(obs_frontend_get_main_window()));
 			QObject::connect(guard_timer, &QTimer::timeout, &guard_monitoring_device);
-			guard_timer->start(2000);
+			guard_timer->start(500);
 		}
 		apply();
 		break;
@@ -531,8 +667,7 @@ static void on_event(enum obs_frontend_event event, void *)
 			guard_timer = nullptr; /* deleted with the main window */
 		}
 		restore_defaults(true);
-		obs_set_output_source(PC_CHANNEL, nullptr);
-		pc_src = nullptr;
+		remove_pc_source();
 		break;
 	default:
 		break;
