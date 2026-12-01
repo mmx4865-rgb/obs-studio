@@ -5876,6 +5876,10 @@ void obs_source_restore_filters(obs_source_t *source, obs_data_array_t *array)
 	}
 
 	da_free(cur_filters);
+
+	/* the list changed without filter_add / filter_remove: let listeners (e.g. the mixer's
+	 * bus send buttons) rebuild */
+	obs_source_dosignal(source, NULL, "reorder_filters");
 }
 
 uint64_t obs_source_get_last_async_ts(const obs_source_t *source)

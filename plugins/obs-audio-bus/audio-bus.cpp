@@ -27,6 +27,7 @@
 #include <util/util_uint64.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -504,10 +505,14 @@ struct bus_send {
 	/* While the filter is disabled libobs stops calling filter_audio. A capture callback on the
 	 * parent (runs after the filter chain, on the same thread) then keeps writing silence, so
 	 * the bus neither stalls waiting for this send nor stops: a reverb/delay on the Return
-	 * rings out, and nothing stale is left in it when the send is turned on again. */
-	obs_source_t *cb_parent = nullptr; // UI thread (filter_add/remove, destroy)
-	uint64_t filtered_ts = 0;          // audio thread: last block filter_audio handled
-	uint32_t filtered_frames = 0;
+	 * rings out, and nothing stale is left in it when the send is turned on again.
+	 * Decided by the enabled flag, never by matching timestamps: filters after this one (noise
+	 * suppression...) shift timestamps and re-chunk blocks. */
+	std::mutex cb_mutex;                            // attach / detach (UI or audio thread)
+	std::atomic<obs_source_t *> cb_parent{nullptr}; // parent the callback is attached to
+	obs_weak_source_t *cb_weak = nullptr;           // its weak ref (the parent may die first)
+	std::atomic<uint64_t> filter_run_ns{0};         // when filter_audio last ran
+	uint64_t next_ts = 0;                           // audio thread: end of the last block written
 };
 
 static const char *send_name(void *)
@@ -581,21 +586,28 @@ static uint64_t send_map_ts(bus_send *s, obs_source_t *parent, uint64_t raw_ts, 
 	return s->clock->map(raw_ts, frames, rate);
 }
 
-/* Parent's audio after its filters. Only acts while this send filter is disabled. */
+/* Parent's audio after its filters. Only acts while this send filter is disabled. Must not take
+ * cb_mutex: it runs with the parent's capture-callback lock held. */
 static void send_disabled_audio(void *param, obs_source_t *parent, const struct audio_data *data, bool)
 {
 	auto *s = static_cast<bus_send *>(param);
-	if (!data || !data->frames)
-		return;
-	/* the enabled filter already wrote this block (checked per block, not by the enabled
-	 * flag, so a switch between the filter and this callback neither doubles nor skips one) */
-	if (data->timestamp == s->filtered_ts && data->frames == s->filtered_frames)
+	if (!data || !data->frames || obs_source_enabled(s->filter))
 		return;
 	const audio_output_info *info = audio_output_get_info(obs_get_audio());
 	const size_t channels = audio_output_get_channels(obs_get_audio());
-	/* same raw timestamp the filter chain saw: maps exactly like the enabled send would */
-	const uint64_t ts = send_map_ts(s, parent, data->timestamp, data->frames, info->samples_per_sec);
+	const uint64_t now = os_gettime_ns();
+	const uint64_t dur = frames_to_ns(data->frames, info->samples_per_sec);
+	/* the filter wrote this very block just before it was switched off */
+	if (now - s->filter_run_ns.load() < dur / 2)
+		return;
 	std::shared_ptr<Bus> bus = send_target_bus(s, parent);
+
+	/* continue the send's own timeline (the post-chain timestamp can be shifted, and the
+	 * source's shared clock must only ever see the raw timestamps its sends see) */
+	uint64_t ts = now - dur;
+	if (s->next_ts && udiff(s->next_ts, ts) < 500000000ULL)
+		ts = s->next_ts;
+	s->next_ts = ts + dur;
 
 	/* fade out over the first block after switching off, then silence */
 	const float start = s->last_gain < 0.0f ? 0.0f : s->last_gain;
@@ -603,25 +615,38 @@ static void send_disabled_audio(void *param, obs_source_t *parent, const struct 
 	if (!bus)
 		return;
 	obs_audio_data a = {};
-	for (size_t c = 0; c < channels && c < MAX_AV_PLANES; c++)
+	bool have_data = true;
+	for (size_t c = 0; c < channels && c < MAX_AV_PLANES; c++) {
 		a.data[c] = const_cast<uint8_t *>(data->data[c]);
+		have_data = have_data && a.data[c];
+	}
 	a.frames = data->frames;
 	a.timestamp = data->timestamp;
-	bool have_data = true;
-	for (size_t c = 0; c < channels; c++)
-		have_data = have_data && a.data[c];
 	bus->write(s, ts, &a, channels, info->samples_per_sec, have_data ? start : 0.0f, 0.0f);
 }
 
+/* Attach the capture callback to `parent` (nullptr: detach). UI thread (filter_add/remove,
+ * destroy) or, for filters restored without filter_add (undo of "paste filters"), the audio
+ * thread. */
 static void send_attach(bus_send *s, obs_source_t *parent)
 {
-	if (s->cb_parent == parent)
+	std::lock_guard<std::mutex> g(s->cb_mutex);
+	if (s->cb_parent.load() == parent)
 		return;
-	if (s->cb_parent)
-		obs_source_remove_audio_capture_callback(s->cb_parent, send_disabled_audio, s);
+	if (s->cb_weak) {
+		obs_source_t *old = obs_weak_source_get_source(s->cb_weak);
+		if (old) { /* a parent being destroyed has already dropped its callbacks */
+			obs_source_remove_audio_capture_callback(old, send_disabled_audio, s);
+			obs_source_release(old);
+		}
+		obs_weak_source_release(s->cb_weak);
+		s->cb_weak = nullptr;
+	}
 	s->cb_parent = parent;
-	if (parent)
+	if (parent) {
+		s->cb_weak = obs_source_get_weak_source(parent);
 		obs_source_add_audio_capture_callback(parent, send_disabled_audio, s);
+	}
 }
 
 static void send_filter_add(void *data, obs_source_t *parent)
@@ -641,9 +666,11 @@ static struct obs_audio_data *send_filter_audio(void *data, struct obs_audio_dat
 	const size_t channels = audio_output_get_channels(obs_get_audio());
 
 	obs_source_t *parent = obs_filter_get_parent(s->filter);
-	s->filtered_ts = audio->timestamp;
-	s->filtered_frames = audio->frames;
+	if (parent != s->cb_parent.load()) /* restored without filter_add (undo of paste filters) */
+		send_attach(s, parent);
+	s->filter_run_ns = os_gettime_ns();
 	const uint64_t ts = send_map_ts(s, parent, audio->timestamp, audio->frames, info->samples_per_sec);
+	s->next_ts = ts + frames_to_ns(audio->frames, info->samples_per_sec);
 	std::shared_ptr<Bus> bus = send_target_bus(s, parent);
 	/* Post-fader: follow the parent source's volume fader and mute, like a DAW post-fader send. */
 	float target = s->gain;

@@ -16,6 +16,7 @@
     (at your option) any later version.
 ******************************************************************************/
 #include "asio-host.hpp"
+#include "tap-relay.hpp"
 
 #include <obs-module.h>
 
@@ -49,6 +50,7 @@ using namespace vox_asio;
 
 static void apply_output(Feed &f, long long sel)
 {
+	const int old_l = f.out_left, old_r = f.out_right;
 	if (sel < 0) {
 		f.out_left = -1;
 		f.out_right = -1;
@@ -59,6 +61,8 @@ static void apply_output(Feed &f, long long sel)
 		f.out_left = (int)sel;
 		f.out_right = (int)sel + 1;
 	}
+	if (f.out_left != old_l || f.out_right != old_r)
+		f.RequestReset(); /* don't play what queued up while it went nowhere */
 }
 
 static std::string replace_all(std::string s, const char *key, const std::string &val)
@@ -163,12 +167,35 @@ static void driver_defaults(obs_data_t *settings)
 	obs_data_set_default_int(settings, S_BUFFER, Host::Get().BufferPref());
 }
 
-static void apply_driver_settings(obs_data_t *settings)
+/* What a source/filter last saw in its own settings for the shared driver / buffer: only a change
+ * there (the user picking another one in this dialog) is applied, so values stored by other
+ * sources, or loaded from a scene collection, never override the shared choice. */
+struct DriverSeen {
+	bool init = false;
+	std::string driver;
+	long long buffer = 0;
+};
+
+static void apply_driver_settings(obs_data_t *settings, DriverSeen &seen)
 {
-	if (obs_data_has_user_value(settings, S_DRIVER))
-		Host::Get().SetDriver(obs_data_get_string(settings, S_DRIVER));
-	if (obs_data_has_user_value(settings, S_BUFFER))
-		Host::Get().SetBufferPref((long)obs_data_get_int(settings, S_BUFFER));
+	Host &h = Host::Get();
+	const std::string d = obs_data_get_string(settings, S_DRIVER);
+	const long long b = obs_data_get_int(settings, S_BUFFER);
+	if (!seen.init) {
+		seen.init = true;
+		if (h.Driver().empty() && !d.empty()) /* first use, or the plugin config was lost */
+			h.SetDriver(d);
+	} else {
+		if (d != seen.driver)
+			h.SetDriver(d);
+		if (b != seen.buffer)
+			h.SetBufferPref((long)b);
+	}
+	/* show the shared values next time this dialog opens */
+	obs_data_set_string(settings, S_DRIVER, h.Driver().c_str());
+	obs_data_set_int(settings, S_BUFFER, h.BufferPref());
+	seen.driver = h.Driver();
+	seen.buffer = h.BufferPref();
 }
 
 /* ---------------------------------------------------------------------------------------- */
@@ -180,13 +207,16 @@ struct asio_input {
 	std::shared_ptr<Feed> monitor;
 	std::atomic<bool> monitor_on{false};
 	bool feed_added = false;
-	/* capture thread: block already played from a "send only" Bus Send tap */
-	uint64_t tapped_ts = 0;
-	uint32_t tapped_frames = 0;
+	TapRelay relay; /* driver thread: voice handed over by a "send only" Bus Send */
+	DriverSeen seen;
+	bool monitor_was_on = false;
 };
 
 static void monitor_push(asio_input *s, const uint8_t *const *data, uint32_t frames, bool muted)
 {
+	/* OBS monitoring of this source would play the same voice a second time */
+	if (obs_source_get_monitoring_type(s->source) != OBS_MONITORING_TYPE_NONE)
+		return;
 	const float gain = muted ? 0.0f : obs_source_get_volume(s->source);
 	s->monitor->Push(data, audio_output_get_channels(obs_get_audio()), frames, gain);
 }
@@ -194,24 +224,24 @@ static void monitor_push(asio_input *s, const uint8_t *const *data, uint32_t fra
 static void input_audio_cb(void *param, obs_source_t *, const struct audio_data *audio, bool muted)
 {
 	auto *s = static_cast<asio_input *>(param);
-	if (!s->monitor_on || !audio || !audio->frames)
+	struct audio_data tapped;
+	const bool use_tap = s->relay.Take(tapped);
+	if (!s->monitor_on)
 		return;
-	if (audio->timestamp == s->tapped_ts && audio->frames == s->tapped_frames)
-		return; /* silenced copy of a block already played from the tap */
-	monitor_push(s, audio->data, audio->frames, muted);
+	if (use_tap) {
+		if (tapped.frames)
+			monitor_push(s, tapped.data, tapped.frames, muted);
+		return;
+	}
+	if (audio && audio->frames)
+		monitor_push(s, audio->data, audio->frames, muted);
 }
 
 static void input_send_tap(void *param, calldata_t *cd)
 {
 	auto *s = static_cast<asio_input *>(param);
-	auto *in = static_cast<struct obs_audio_data *>(calldata_ptr(cd, "audio"));
-	if (!s->monitor_on || !in || !in->frames)
-		return;
-	if (in->timestamp == s->tapped_ts && in->frames == s->tapped_frames)
-		return;
-	s->tapped_ts = in->timestamp;
-	s->tapped_frames = in->frames;
-	monitor_push(s, in->data, in->frames, obs_source_muted(s->source));
+	if (s->monitor_on)
+		s->relay.Tap(static_cast<struct obs_audio_data *>(calldata_ptr(cd, "audio")));
 }
 
 static const char *input_name(void *)
@@ -222,7 +252,7 @@ static const char *input_name(void *)
 static void input_update(void *data, obs_data_t *settings)
 {
 	auto *s = static_cast<asio_input *>(data);
-	apply_driver_settings(settings);
+	apply_driver_settings(settings, s->seen);
 	s->client.ch_left = (int)obs_data_get_int(settings, S_IN_LEFT);
 	s->client.ch_right = (int)obs_data_get_int(settings, S_IN_RIGHT);
 	const bool mon = obs_data_get_bool(settings, S_MONITOR);
@@ -232,9 +262,12 @@ static void input_update(void *data, obs_data_t *settings)
 		Host::Get().AddFeed(s->monitor);
 		s->feed_added = true;
 	}
-	/* the same voice through OBS monitoring as well would be heard twice */
-	if (mon && obs_source_get_monitoring_type(s->source) == OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT)
+	/* turned on by the user: OBS monitoring of the same voice would be heard twice (while it
+	 * stays on - e.g. restored from a saved collection - direct monitoring holds off instead) */
+	if (mon && !s->monitor_was_on && s->feed_added &&
+	    obs_source_get_monitoring_type(s->source) != OBS_MONITORING_TYPE_NONE)
 		obs_source_set_monitoring_type(s->source, OBS_MONITORING_TYPE_NONE);
+	s->monitor_was_on = mon;
 	Host::Get().ChannelsChanged();
 }
 
@@ -312,6 +345,7 @@ struct asio_output {
 	std::shared_ptr<Feed> feed;
 	std::atomic<float> gain{1.0f};
 	bool feed_added = false;
+	DriverSeen seen;
 };
 
 static const char *output_name(void *)
@@ -322,7 +356,7 @@ static const char *output_name(void *)
 static void output_update(void *data, obs_data_t *settings)
 {
 	auto *s = static_cast<asio_output *>(data);
-	apply_driver_settings(settings);
+	apply_driver_settings(settings, s->seen);
 	const double db = obs_data_get_double(settings, S_LEVEL);
 	s->gain = db <= -60.0 ? 0.0f : (float)std::pow(10.0, db / 20.0);
 	apply_output(*s->feed, obs_data_get_int(settings, S_OUT));

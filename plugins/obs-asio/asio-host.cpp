@@ -5,6 +5,8 @@
 #include <util/config-file.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <set>
 
@@ -291,6 +293,17 @@ Host &Host::Get()
 
 Host::Host() : backend(CreateBackend()), feeds(std::make_shared<std::vector<std::shared_ptr<Feed>>>()) {}
 
+Host::~Host()
+{
+	{
+		std::lock_guard<std::mutex> lk(sched_mutex);
+		sched_stop = true;
+		sched_cv.notify_all();
+	}
+	if (sched.joinable())
+		sched.join();
+}
+
 void Host::LoadConfig()
 {
 	char *path = obs_module_config_path("asio.ini");
@@ -395,7 +408,7 @@ void Host::AddFeed(const std::shared_ptr<Feed> &f)
 		std::lock_guard<std::mutex> g(feeds_mutex);
 		auto next = std::make_shared<std::vector<std::shared_ptr<Feed>>>(*std::atomic_load(&feeds));
 		next->push_back(f);
-		f->SetDeviceRate(running ? rate : 0);
+		f->SetDeviceRate(running ? rate.load() : 0);
 		std::atomic_store(&feeds, next);
 	}
 	ScheduleReconfigure(false);
@@ -436,7 +449,7 @@ std::vector<long> Host::BufferChoices()
 	if (buf_min <= 0 || buf_max < buf_min)
 		return v;
 	if (buf_gran == -1) {
-		for (long s = 1; s <= buf_max; s *= 2)
+		for (long s = 1; s <= buf_max && s <= (1L << 20); s *= 2)
 			if (s >= buf_min)
 				v.push_back(s);
 	} else if (buf_gran > 0) {
@@ -461,24 +474,67 @@ void Host::OpenControlPanel()
 		OBS_TASK_UI,
 		[](void *) {
 			Host &h = Get();
-			if (h.backend->IsOpen())
-				h.backend->ControlPanel();
+			if (h.busy || !h.backend->IsOpen())
+				return;
+			h.busy = true; /* the panel may send reset requests while it is open */
+			h.backend->ControlPanel();
+			h.busy = false;
+			if (h.again) {
+				h.again = false;
+				h.ScheduleReconfigure(false);
+			}
 		},
 		nullptr, false);
+}
+
+void Host::OnResetRequest()
+{
+	adopt_driver_size = true; /* e.g. the buffer size was changed in the driver's panel */
+	ScheduleReconfigure(true);
+}
+
+void Host::SchedulerLoop()
+{
+	std::unique_lock<std::mutex> lk(sched_mutex);
+	for (;;) {
+		sched_cv.wait(lk, [this] { return sched_req || sched_stop; });
+		if (sched_stop)
+			return;
+		/* gather a burst of requests (a scene collection loading many sources) into one */
+		sched_cv.wait_for(lk, std::chrono::milliseconds(30), [this] { return sched_stop; });
+		if (sched_stop)
+			return;
+		sched_req = false;
+		lk.unlock();
+		/* from this thread the UI task is always queued, never run in place */
+		obs_queue_task(OBS_TASK_UI, [](void *) { Get().Reconfigure(); }, nullptr, false);
+		lk.lock();
+	}
 }
 
 void Host::ScheduleReconfigure(bool restart)
 {
 	if (restart)
 		force_restart = true;
-	if (!pending.exchange(true))
-		obs_queue_task(OBS_TASK_UI, [](void *) { Get().Reconfigure(); }, nullptr, false);
+	std::lock_guard<std::mutex> lk(sched_mutex);
+	if (sched_stop)
+		return;
+	if (!sched.joinable())
+		sched = std::thread([this] { SchedulerLoop(); });
+	sched_req = true;
+	sched_cv.notify_one();
 }
 
 void Host::StopDriver()
 {
 	/* never with process_mutex held: stopping waits for the buffer switch, which takes it */
 	running = false;
+	backend->Stop();
+	{
+		/* a buffer switch that started before `running` went false finishes before the buffers
+		 * and the switch state go away (not every driver's stop() waits for it) */
+		std::lock_guard<std::mutex> g(process_mutex);
+	}
 	backend->DisposeBuffers();
 	auto list = std::atomic_load(&feeds);
 	for (auto &f : *list)
@@ -487,8 +543,29 @@ void Host::StopDriver()
 
 void Host::Reconfigure()
 {
-	pending = false;
+	if (busy) { /* inside a driver call or another Reconfigure: run again afterwards */
+		again = true;
+		return;
+	}
+	busy = true;
+	do {
+		again = false;
+		ReconfigureOnce();
+	} while (again);
+	busy = false;
+}
+
+void Host::ReconfigureOnce()
+{
 	const bool restart = force_restart.exchange(false);
+	if (adopt_driver_size.exchange(false)) {
+		/* follow a size chosen in the driver's own panel */
+		{
+			std::lock_guard<std::mutex> g(cfg_mutex);
+			cfg_buffer = 0;
+		}
+		SaveConfig();
+	}
 
 	std::string driver;
 	long pref;
@@ -585,9 +662,16 @@ void Host::Reconfigure()
 
 	long mn, mx, pr, gr;
 	backend->GetBufferSize(mn, mx, pr, gr);
-	long want_size = pref > 0 ? std::clamp(pref, mn, mx) : pr;
-	if (want_size <= 0)
-		want_size = pr > 0 ? pr : 256;
+	long want_size = pr > 0 ? pr : 256;
+	if (pref > 0) { /* nearest size this driver accepts (the setting may come from another driver) */
+		const std::vector<long> choices = BufferChoices();
+		long best = 0;
+		for (long c : choices)
+			if (!best || std::labs(c - pref) < std::labs(best - pref))
+				best = c;
+		if (best > 0)
+			want_size = best;
+	}
 
 	std::vector<int> want_in_v(want_in.begin(), want_in.end());
 	std::vector<int> want_out_v(want_out.begin(), want_out.end());
@@ -681,7 +765,7 @@ void Host::Reconfigure()
 	backend->GetLatencies(li, lo);
 	in_latency_ns = util_mul_div64((uint64_t)std::max(li, size), 1000000000ULL, rate);
 	for (auto &f : *std::atomic_load(&feeds))
-		f->SetDeviceRate(rate);
+		f->SetDeviceRate(rate.load());
 
 	running = true;
 	if (!backend->Start()) {
@@ -691,13 +775,13 @@ void Host::Reconfigure()
 		return;
 	}
 	do_log(LOG_INFO,
-	       "running: %u Hz, buffer %ld (%.2f ms), latency in %ld / out %ld frames, %zu in / %zu out channels", rate,
+	       "running: %u Hz, buffer %ld (%.2f ms), latency in %ld / out %ld frames, %zu in / %zu out channels", rate.load(),
 	       size, size * 1000.0 / rate, li, lo, used_in.size(), used_out.size());
 	std::lock_guard<std::mutex> g(cfg_mutex);
 	status.state = Status::Running;
 	status.driver = driver;
 	status.error.clear();
-	status.rate = rate;
+	status.rate = rate.load();
 	status.buffer = size;
 	status.in_latency = li;
 	status.out_latency = lo;
@@ -781,10 +865,16 @@ void Host::Shutdown()
 		std::lock_guard<std::mutex> g(cfg_mutex);
 		shut_down = true;
 	}
-	if (backend->IsOpen()) {
-		StopDriver();
-		backend->Close();
+	{
+		std::lock_guard<std::mutex> lk(sched_mutex);
+		sched_stop = true;
+		sched_cv.notify_all();
 	}
+	if (sched.joinable())
+		sched.join();
+	if (backend->IsOpen())
+		StopDriver();
+	backend->Close();
 }
 
 } // namespace vox_asio

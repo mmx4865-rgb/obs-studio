@@ -83,19 +83,27 @@ static void disable_power_throttling(void)
  * keeps ~0.5 ms precision whatever the process timer resolution is. */
 static void sleepto_precise(HANDLE timer, uint64_t time_target)
 {
-	uint64_t now = os_gettime_ns();
-	if (time_target <= now)
-		return;
-	if (timer) {
-		LARGE_INTEGER due;
-		due.QuadPart = -(LONGLONG)((time_target - now) / 100); /* relative, 100 ns units */
-		if (due.QuadPart < 0 && SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) {
-			WaitForSingleObject(timer, INFINITE);
-			now = os_gettime_ns();
-		}
-	}
-	if (time_target > now)
+	if (!timer) {
 		os_sleepto_ns_fast(time_target);
+		return;
+	}
+	for (;;) {
+		const uint64_t now = os_gettime_ns();
+		if (now >= time_target)
+			return;
+		const uint64_t remain = time_target - now;
+		if (remain > 50000) { /* more than 50 us: wait on the timer (re-armed if it wakes early) */
+			LARGE_INTEGER due;
+			due.QuadPart = -(LONGLONG)(remain / 100); /* relative, 100 ns units */
+			if (SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) {
+				WaitForSingleObject(timer, INFINITE);
+				continue;
+			}
+		}
+		/* the last few microseconds (or the timer failed): never Sleep(), which may take
+		 * a whole coarse timer tick */
+		YieldProcessor();
+	}
 }
 #endif
 

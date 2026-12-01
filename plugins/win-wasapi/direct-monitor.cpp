@@ -222,9 +222,13 @@ bool DirectMonitor::Open(const std::string &id)
 void DirectMonitor::AudioCallback(void *param, obs_source_t *, const struct audio_data *audio, bool muted)
 {
 	auto *d = static_cast<DirectMonitor *>(param);
-	/* already played from a "send only" Bus Send earlier in the chain (this copy is silence) */
-	if (audio && audio->timestamp == d->tapped_ts && audio->frames == d->tapped_frames)
+	struct audio_data tapped;
+	if (d->relay.Take(tapped)) {
+		/* a "send only" Bus Send silenced this copy: play the voice it handed over */
+		if (tapped.frames)
+			d->Process(&tapped, muted);
 		return;
+	}
 	d->Process(audio, muted);
 }
 
@@ -236,20 +240,7 @@ void DirectMonitor::DeclareSignals(obs_source_t *source)
 void DirectMonitor::SendTapCallback(void *param, calldata_t *cd)
 {
 	auto *d = static_cast<DirectMonitor *>(param);
-	auto *in = static_cast<struct obs_audio_data *>(calldata_ptr(cd, "audio"));
-	if (!in || !in->frames)
-		return;
-	/* several "send only" sends: only the first one still has the voice */
-	if (in->timestamp == d->tapped_ts && in->frames == d->tapped_frames)
-		return;
-	d->tapped_ts = in->timestamp;
-	d->tapped_frames = in->frames;
-	struct audio_data a = {};
-	for (size_t i = 0; i < MAX_AV_PLANES; i++)
-		a.data[i] = in->data[i];
-	a.frames = in->frames;
-	a.timestamp = in->timestamp;
-	d->Process(&a, obs_source_muted(d->source));
+	d->relay.Tap(static_cast<struct obs_audio_data *>(calldata_ptr(cd, "audio")));
 }
 
 void DirectMonitor::Process(const struct audio_data *audio, bool muted)

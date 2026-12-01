@@ -152,6 +152,10 @@ public:
 		}
 		if (FAILED(hr) || !drv) {
 			drv = nullptr;
+			if (com_init) {
+				CoUninitialize();
+				com_init = false;
+			}
 			char buf[64];
 			snprintf(buf, sizeof(buf), "could not load the driver (%08lX)", (unsigned long)hr);
 			error = buf;

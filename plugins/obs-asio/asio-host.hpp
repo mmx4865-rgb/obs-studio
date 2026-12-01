@@ -16,6 +16,8 @@
 #include <media-io/audio-resampler.h>
 
 #include <atomic>
+#include <condition_variable>
+#include <thread>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -108,13 +110,15 @@ public:
 
 	/* Listener */
 	void OnBufferSwitch(long index) override;
-	void OnResetRequest() override { ScheduleReconfigure(true); }
+	void OnResetRequest() override;
 	void OnLatenciesChanged() override { ScheduleReconfigure(false); }
 
 private:
 	Host();
+	~Host();
 	void ScheduleReconfigure(bool restart);
 	void Reconfigure();
+	void ReconfigureOnce();
 	void StopDriver();
 	void SaveConfig();
 
@@ -129,15 +133,25 @@ private:
 	std::string open_driver;
 	bool shut_down = false;
 
-	std::atomic<bool> pending{false};
+	/* Reconfigure always runs later, from the UI thread's event loop: a request from the UI
+	 * thread itself would otherwise run immediately (Qt direct call) - possibly while a driver
+	 * call (control panel, setSampleRate, createBuffers) that triggered it is still running. */
+	std::thread sched;
+	std::mutex sched_mutex;
+	std::condition_variable sched_cv;
+	bool sched_req = false, sched_stop = false;
+	void SchedulerLoop();
+	bool busy = false;  /* UI thread: inside Reconfigure or a driver call */
+	bool again = false; /* UI thread: a request came in while busy */
 	std::atomic<bool> force_restart{false};
+	std::atomic<bool> adopt_driver_size{false}; /* reset came from the driver (its panel) */
 
 	/* driver thread state; changed only while the driver is stopped */
 	std::mutex process_mutex; /* inputs list vs. buffer switch */
 	std::vector<InputClient *> inputs;
 	std::atomic<bool> running{false};
 	long size = 0;
-	uint32_t rate = 0;
+	std::atomic<uint32_t> rate{0};
 	uint64_t in_latency_ns = 0;
 	std::vector<BufferSlot> slots;
 	std::vector<int> in_slot;  /* driver input channel -> slot, -1 */

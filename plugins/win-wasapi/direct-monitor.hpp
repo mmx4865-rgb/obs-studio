@@ -22,6 +22,8 @@
 #include <audioclient.h>
 #include <mmdeviceapi.h>
 
+#include "tap-relay.hpp"
+
 #include <mutex>
 #include <string>
 #include <vector>
@@ -70,6 +72,5 @@ private:
 	std::vector<float> silence;
 	bool warned_open = false; /* an open failure is logged once until it works again */
 	bool paused_for_monitoring = false;
-	uint64_t tapped_ts = 0; /* capture thread: block already played from a send tap */
-	uint32_t tapped_frames = 0;
+	TapRelay relay; /* capture thread */
 };
