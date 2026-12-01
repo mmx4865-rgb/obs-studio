@@ -18,6 +18,7 @@
 #else
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -93,6 +94,11 @@ static bool map_open(struct vx_source *s)
 	int fd = shm_open("/voxdsp_v1", O_RDONLY, 0);
 	if (fd < 0)
 		return false;
+	struct stat st;
+	if (fstat(fd, &st) != 0 || (size_t)st.st_size < sizeof(struct vx_layout)) {
+		close(fd); /* VoxDSP has not sized it yet */
+		return false;
+	}
 	void *p = mmap(NULL, sizeof(struct vx_layout), PROT_READ, MAP_SHARED, fd, 0);
 	close(fd);
 	if (p == MAP_FAILED)
@@ -151,11 +157,14 @@ static bool reader_read(struct reader *rd, const struct vx_ring *r, float *outl,
 	const uint32_t rate = r->rate;
 	const uint64_t wp = r->write_pos;
 	const uint64_t alive = r->alive_ms;
-	if (!rate || !wp || now_ms() - alive > 500) {
+	const uint64_t now = now_ms();
+	if (!rate || !wp || (now > alive && now - alive > 500)) {
 		rd->synced = false;
 		rd->last_wp = 0;
 		return false;
 	}
+	if (rd->synced && wp < rd->last_wp) /* VoxDSP restarted: its ring starts over */
+		rd->synced = false;
 	double delta = rd->last_wp ? (double)(wp - rd->last_wp) : (double)(wp < 1024 ? wp : 1024);
 	if (delta > 4096.0)
 		delta = 4096.0;
@@ -185,7 +194,8 @@ static bool reader_read(struct reader *rd, const struct vx_ring *r, float *outl,
 	if (avail < (double)n + 2.0) {
 		memset(outl, 0, n * sizeof(float));
 		memset(outr, 0, n * sizeof(float));
-		rd->burst += (double)n; /* a stall: keep more in reserve from now on */
+		if (rd->burst < (double)n * 2.0) /* a stall: keep more in reserve from now on */
+			rd->burst = (double)n * 2.0;
 		return true;
 	}
 	const double err = (avail - target) / target;

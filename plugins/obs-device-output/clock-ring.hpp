@@ -68,7 +68,9 @@ public:
 	{
 		const uint32_t rate = ring.src_rate.load(std::memory_order_relaxed);
 		const uint64_t wp = ring.write_pos.load(std::memory_order_acquire);
-		if (!rate || !wp || ClockRing::now_ms() - ring.alive.load(std::memory_order_relaxed) > 300) {
+		const uint64_t alive = ring.alive.load(std::memory_order_relaxed); /* before now(): no wrap */
+		const uint64_t now = ClockRing::now_ms();
+		if (!rate || !wp || (now > alive && now - alive > 300)) {
 			std::memset(out, 0, n * 2 * sizeof(float));
 			synced = false;
 			last_wp = 0;
@@ -82,6 +84,9 @@ public:
 		const double need = (double)n * base;
 		const double target = std::clamp(burst + need + margin, 16.0, (double)ClockRing::FRAMES / 2);
 
+		if (synced && wp < last_seen_wp) /* writer restarted its ring */
+			synced = false;
+		last_seen_wp = wp;
 		if (!synced) {
 			if ((double)wp < target + 1.0) {
 				std::memset(out, 0, n * 2 * sizeof(float));
@@ -101,7 +106,7 @@ public:
 		if (avail < need + 2.0) {
 			std::memset(out, 0, n * 2 * sizeof(float));
 			underruns++;
-			burst += need; /* keep more in reserve after a stall */
+			burst = std::max(burst, need * 2.0); /* keep more in reserve after a stall */
 			return true;
 		}
 		const double err = (avail - target) / target;
@@ -130,7 +135,7 @@ private:
 	{
 		return r.data[(size_t)(p & (ClockRing::FRAMES - 1)) * 2 + c];
 	}
-	uint64_t pos = 0, last_wp = 0;
+	uint64_t pos = 0, last_wp = 0, last_seen_wp = 0;
 	double frac = 0.0, integ = 0.0, burst = 0.0;
 	bool synced = false;
 };
