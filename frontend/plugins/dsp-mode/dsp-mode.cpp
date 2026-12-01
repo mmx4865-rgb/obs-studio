@@ -60,6 +60,9 @@ struct Config {
 	std::string phones_id, phones_name;
 	bool exclusive = false; /* opt-in: some drivers do not handle exclusive streams well */
 	std::string bus = "Master";
+	/* listening on speakers: only PC sound is played there, never the microphone (a microphone
+	 * hears the speakers: howling) */
+	bool speakers = false;
 	/* state, for restoring */
 	bool switched = false;
 	DefaultDevices saved;
@@ -93,6 +96,7 @@ static void load_config()
 	cfg.exclusive = obs_data_has_user_value(d, "exclusive") ? obs_data_get_bool(d, "exclusive") : false;
 	const char *bus = obs_data_get_string(d, "bus");
 	cfg.bus = *bus ? bus : "Master";
+	cfg.speakers = obs_data_get_bool(d, "speakers");
 	cfg.switched = obs_data_get_bool(d, "switched");
 	cfg.saved.console = obs_data_get_string(d, "saved_console");
 	cfg.saved.multimedia = obs_data_get_string(d, "saved_multimedia");
@@ -109,6 +113,7 @@ static void save_config()
 	obs_data_set_string(d, "phones_name", cfg.phones_name.c_str());
 	obs_data_set_bool(d, "exclusive", cfg.exclusive);
 	obs_data_set_string(d, "bus", cfg.bus.c_str());
+	obs_data_set_bool(d, "speakers", cfg.speakers);
 	obs_data_set_bool(d, "switched", cfg.switched);
 	obs_data_set_string(d, "saved_console", cfg.saved.console.c_str());
 	obs_data_set_string(d, "saved_multimedia", cfg.saved.multimedia.c_str());
@@ -207,8 +212,19 @@ static void ensure_pc_source()
 	}
 	obs_source_t *src = pc_src;
 
-	/* send it to the bus (Master) and keep it out of the plain mix: it is heard through the bus */
 	OBSSourceAutoRelease send = obs_source_get_filter_by_name(src, PC_SEND_NAME);
+	if (cfg.speakers) {
+		/* speakers: PC sound goes straight into the mix and is monitored on its own - the
+		 * bus (Master) carries the microphone, which must not reach the speakers */
+		if (send)
+			obs_source_filter_remove(src, send);
+		obs_source_set_monitoring_type(src, OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT);
+		obs_set_output_source(PC_CHANNEL, src);
+		return;
+	}
+	obs_source_set_monitoring_type(src, OBS_MONITORING_TYPE_NONE);
+
+	/* send it to the bus (Master) and keep it out of the plain mix: it is heard through the bus */
 	OBSDataAutoRelease fs = obs_data_create();
 	obs_data_set_string(fs, "bus", cfg.bus.c_str());
 	obs_data_set_bool(fs, "send_only", true);
@@ -272,6 +288,79 @@ static bool desktop_audio_follows_default()
 	return false;
 }
 
+/* ---- speakers: keep microphones off the monitoring --------------------------------------- */
+
+/* Sources that carry (or may carry) a microphone: audio inputs and bus returns. In speaker mode
+ * their monitoring is turned off; the previous setting is saved and put back afterwards. */
+static bool may_carry_mic(obs_source_t *s)
+{
+	const char *id = obs_source_get_unversioned_id(s);
+	if (!id)
+		return false;
+	if (strcmp(id, "audio_bus_return") == 0 || strcmp(id, "wasapi_input_capture") == 0 ||
+	    strcmp(id, "pulse_input_capture") == 0 || strcmp(id, "coreaudio_input_capture") == 0 ||
+	    strcmp(id, "dshow_input") == 0 || strcmp(id, "asio_input_capture") == 0)
+		return true;
+	return false;
+}
+
+static std::string speaker_saved_file()
+{
+	char *p = obs_module_config_path("speaker-monitoring.json");
+	std::string f = p ? p : "";
+	bfree(p);
+	return f;
+}
+
+static std::string mute_mic_monitoring()
+{
+	OBSDataAutoRelease saved = obs_data_create_from_json_file_safe(speaker_saved_file().c_str(), "bak");
+	if (!saved)
+		saved = obs_data_create();
+	std::string names;
+	std::pair<obs_data_t *, std::string *> ctx(saved.Get(), &names);
+	obs_enum_sources(
+		[](void *param, obs_source_t *s) {
+			auto *ctx = static_cast<std::pair<obs_data_t *, std::string *> *>(param);
+			const obs_monitoring_type t = obs_source_get_monitoring_type(s);
+			if (t == OBS_MONITORING_TYPE_NONE || !may_carry_mic(s))
+				return true;
+			const char *name = obs_source_get_name(s);
+			obs_data_set_int(ctx->first, name, (long long)t);
+			obs_source_set_monitoring_type(s, OBS_MONITORING_TYPE_NONE);
+			blog(LOG_INFO, "[dsp-mode] speakers: monitoring of '%s' turned off", name);
+			if (!ctx->second->empty())
+				*ctx->second += ", ";
+			*ctx->second += name;
+			return true;
+		},
+		&ctx);
+	char *dir = obs_module_config_path("");
+	if (dir) {
+		os_mkdirs(dir);
+		bfree(dir);
+	}
+	obs_data_save_json_safe(saved, speaker_saved_file().c_str(), "tmp", "bak");
+	return names;
+}
+
+static void restore_mic_monitoring()
+{
+	OBSDataAutoRelease saved = obs_data_create_from_json_file_safe(speaker_saved_file().c_str(), "bak");
+	if (!saved)
+		return;
+	for (obs_data_item_t *item = obs_data_first(saved); item; obs_data_item_next(&item)) {
+		const char *name = obs_data_item_get_name(item);
+		OBSSourceAutoRelease s = obs_get_source_by_name(name);
+		/* only if nobody changed it meanwhile */
+		if (s && obs_source_get_monitoring_type(s) == OBS_MONITORING_TYPE_NONE) {
+			obs_source_set_monitoring_type(s, (obs_monitoring_type)obs_data_item_get_int(item));
+			blog(LOG_INFO, "[dsp-mode] monitoring of '%s' restored", name);
+		}
+	}
+	os_unlink(speaker_saved_file().c_str());
+}
+
 /* ---- apply ----------------------------------------------------------------------------- */
 
 static void apply()
@@ -282,6 +371,7 @@ static void apply()
 		const bool restored = restore_defaults(true);
 		remove_pc_source();
 		obs_set_audio_monitoring_exclusive(false);
+		restore_mic_monitoring();
 		if (was_on)
 			restore_profile_monitoring();
 		last_status = obs_module_text(restored ? "Status.Off" : "Status.RestoreFailed");
@@ -299,12 +389,26 @@ static void apply()
 	obs_set_audio_monitoring_device(cfg.phones_name.c_str(), cfg.phones_id.c_str());
 	obs_set_audio_monitoring_exclusive(cfg.exclusive);
 	const bool switched = switch_defaults();
+	std::string muted;
+	if (cfg.speakers)
+		muted = mute_mic_monitoring();
+	else
+		restore_mic_monitoring();
 	ensure_pc_source();
 
 	last_status = switched ? obs_module_text("Status.On") : obs_module_text("Status.SwitchFailed");
 	if (exclusive_notice) {
 		last_status += "\n";
 		last_status += obs_module_text("Status.ExclusiveOffAfterCrash");
+	}
+	if (cfg.speakers) {
+		last_status += "\n";
+		last_status += obs_module_text("Status.Speakers");
+		if (!muted.empty()) {
+			last_status += "\n";
+			last_status += obs_module_text("Status.SpeakersMuted");
+			last_status += " " + muted;
+		}
 	}
 	if (desktop_audio_follows_default()) {
 		last_status += "\n";
@@ -349,6 +453,10 @@ static void open_dialog(void *)
 	auto *phones = new QComboBox();
 	fill_devices(phones, devs, cfg.phones_id);
 	form->addRow(obs_module_text("Phones"), phones);
+	auto *spk = new QCheckBox(obs_module_text("Speakers"));
+	spk->setChecked(cfg.speakers);
+	spk->setToolTip(obs_module_text("Speakers.Description"));
+	form->addRow(spk);
 	auto *excl = new QCheckBox(obs_module_text("Exclusive"));
 	excl->setChecked(cfg.exclusive);
 	form->addRow(excl);
@@ -375,6 +483,7 @@ static void open_dialog(void *)
 		cfg.phones_id = phones->currentData().toString().toStdString();
 		cfg.phones_name = phones->currentText().toStdString();
 		cfg.exclusive = excl->isChecked();
+		cfg.speakers = spk->isChecked();
 		cfg.bus = bus->text().trimmed().isEmpty() ? "Master" : bus->text().trimmed().toStdString();
 		save_config();
 		apply();
