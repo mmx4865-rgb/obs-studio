@@ -138,6 +138,19 @@ static const PlatformPreset kPlatformPresets[] = {
 };
 static constexpr int kPresetBitrate = 8000;
 
+/* Output tab: recording presets - YouTube's recommended upload bitrates (SDR, kbps) */
+struct RecordPreset {
+	const char *label;
+	int cx, cy;
+	int kbps_high_fps; /* 48/50/60 fps */
+	int kbps_std_fps;  /* 24/25/30 fps */
+};
+static const RecordPreset kRecordPresets[] = {
+	{"Basic.Settings.Output.RecordPreset.1080", 1920, 1080, 12000, 8000},
+	{"Basic.Settings.Output.RecordPreset.1440", 2560, 1440, 24000, 16000},
+	{"Basic.Settings.Output.RecordPreset.2160", 3840, 2160, 68000, 45000},
+};
+
 static inline bool SetComboByValue(QComboBox *combo, const char *name)
 {
 	int idx = combo->findData(QT_UTF8(name));
@@ -359,6 +372,21 @@ OBSBasicSettings::OBSBasicSettings(QWidget *parent)
 		h->addWidget(applyPreset);
 		ui->formLayout_5->insertRow(0, QTStr("Basic.Settings.Output.PlatformPreset"), row);
 		connect(applyPreset, &QPushButton::clicked, this, &OBSBasicSettings::ApplyPlatformPreset);
+	}
+	{
+		/* Output tab: recording presets */
+		auto *row = new QWidget(this);
+		auto *h = new QHBoxLayout(row);
+		h->setContentsMargins(0, 0, 0, 0);
+		recordPreset = new QComboBox(row);
+		for (const auto &p : kRecordPresets)
+			recordPreset->addItem(QTStr(p.label));
+		auto *applyRec = new QPushButton(QTStr("Basic.Settings.Output.PlatformPreset.Apply"), row);
+		applyRec->setToolTip(QTStr("Basic.Settings.Output.RecordPreset.Tooltip"));
+		h->addWidget(recordPreset, 1);
+		h->addWidget(applyRec);
+		ui->formLayout_5->insertRow(1, QTStr("Basic.Settings.Output.RecordPreset"), row);
+		connect(applyRec, &QPushButton::clicked, this, &OBSBasicSettings::ApplyRecordPreset);
 	}
 
 	ui->listWidget->setAttribute(Qt::WA_MacShowFocusRect, false);
@@ -5920,4 +5948,94 @@ void OBSBasicSettings::ApplyPlatformPreset()
 					 .arg(kPresetBitrate)
 					 .arg(p.keyint_sec)
 					 .arg(p.audio_kbps));
+}
+
+void OBSBasicSettings::ApplyRecordPreset()
+{
+	const int idx = recordPreset ? recordPreset->currentIndex() : -1;
+	if (idx < 0 || idx >= (int)(sizeof(kRecordPresets) / sizeof(kRecordPresets[0])))
+		return;
+	const RecordPreset &p = kRecordPresets[idx];
+
+	/* YouTube: high frame rates (48/50/60) get the higher bitrate */
+	bool high_fps = true;
+	if (ui->fpsType->currentIndex() == 0) {
+		const double fps = ui->fpsCommon->currentText().toDouble();
+		high_fps = fps <= 0.0 || fps > 40.0;
+	}
+	const int kbps = high_fps ? p.kbps_high_fps : p.kbps_std_fps;
+
+	ui->outputMode->setCurrentIndex(1); /* advanced: separate recording encoder, all tracks */
+	ui->advOutRecType->setCurrentIndex(0); /* standard */
+	SetComboByValue(ui->advOutRecFormat, "hybrid_mp4"); /* MP4 for YouTube, survives a crash */
+
+	/* its own hardware encoder (not shared with the stream: the bitrates differ) */
+	static const char *encoders[] = {"obs_nvenc_h264_tex", "obs_qsv11_v2", "h264_texture_amf", "obs_x264"};
+	const char *enc = nullptr;
+	for (const char *e : encoders) {
+		if (ui->advOutRecEncoder->findData(QString(e)) >= 0) {
+			enc = e;
+			break;
+		}
+	}
+	if (!enc)
+		return;
+	SetComboByValue(ui->advOutRecEncoder, enc);
+	if (!recordEncoderProps)
+		on_advOutRecEncoder_currentIndexChanged(ui->advOutRecEncoder->currentIndex());
+	if (recordEncoderProps) {
+		obs_data_t *s = recordEncoderProps->GetSettings();
+		obs_data_set_string(s, "rate_control", "CBR");
+		obs_data_set_int(s, "bitrate", kbps);
+		obs_data_set_int(s, "keyint_sec", 2);
+		if (strcmp(enc, "obs_x264") == 0)
+			obs_data_set_string(s, "preset", "veryfast");
+		recordEncoderProps->ReloadProperties();
+		recordEncoderProps->setProperty("changed", QVariant(true));
+	}
+	if (ui->advOutRecAEncoder->findData(QString("ffmpeg_aac")) >= 0)
+		SetComboByValue(ui->advOutRecAEncoder, "ffmpeg_aac");
+
+	/* every audio track recorded, each at 320 kbps (the highest AAC bitrate here; YouTube
+	 * recommends 384 kbps stereo for uploads) */
+	for (QCheckBox *t : {ui->advOutRecTrack1, ui->advOutRecTrack2, ui->advOutRecTrack3, ui->advOutRecTrack4,
+			     ui->advOutRecTrack5, ui->advOutRecTrack6})
+		t->setChecked(true);
+	for (QComboBox *track : {ui->advOutTrack1Bitrate, ui->advOutTrack2Bitrate, ui->advOutTrack3Bitrate,
+				 ui->advOutTrack4Bitrate, ui->advOutTrack5Bitrate, ui->advOutTrack6Bitrate})
+		SetComboByName(track, "320");
+
+	/* recording resolution: rescaled from the output when it differs (Lanczos: the sharpest) */
+	const QString target = QString("%1x%2").arg(p.cx).arg(p.cy);
+	const bool same = ui->outputResolution->lineEdit()->text() == target;
+	const int filterIdx = ui->advOutRecRescaleFilter->findData(same ? OBS_SCALE_DISABLE : OBS_SCALE_LANCZOS);
+	if (filterIdx >= 0)
+		ui->advOutRecRescaleFilter->setCurrentIndex(filterIdx);
+	if (!same)
+		ui->advOutRecRescale->lineEdit()->setText(target);
+
+	OutputsChanged();
+
+	/* upscaling does not add detail: say so when the canvas is smaller than the target */
+	int base_cx = 0, base_cy = 0;
+	{
+		const QStringList parts = ui->baseResolution->lineEdit()->text().split('x');
+		if (parts.size() == 2) {
+			base_cx = parts[0].trimmed().toInt();
+			base_cy = parts[1].trimmed().toInt();
+		}
+	}
+	QString note;
+	if (base_cx && base_cy && (base_cx < p.cx || base_cy < p.cy))
+		note = QTStr("Basic.Settings.Output.RecordPreset.Upscale").arg(base_cx).arg(base_cy).arg(target);
+
+	blog(LOG_INFO, "[settings] recording preset %s: %s, %d kbps CBR, keyframe 2 s, hybrid MP4, tracks 1-6 at 320 kbps",
+	     QT_TO_UTF8(target), enc, kbps);
+	QMessageBox::information(this, QTStr("Basic.Settings.Output.RecordPreset"),
+				 QTStr("Basic.Settings.Output.RecordPreset.Done")
+						 .arg(target)
+						 .arg(QString::fromUtf8(obs_encoder_get_display_name(enc)))
+						 .arg(kbps)
+						 .arg(high_fps ? "48~60fps" : "24~30fps") +
+					 note);
 }

@@ -91,6 +91,7 @@ private:
 	OBSPropertiesView *streamProperties = nullptr;
 	OBSPropertiesView *streamEncoderProps = nullptr;
 	QComboBox *platformPreset = nullptr; /* Output: platform presets */
+	QComboBox *recordPreset = nullptr;   /* Output: recording presets */
 	OBSPropertiesView *recordEncoderProps = nullptr;
 
 	QPointer<QLabel> advOutRecWarning;
@@ -404,6 +405,7 @@ private slots:
 	void UpdateAudioWarnings();
 	void OutputsChanged();
 	void ApplyPlatformPreset();
+	void ApplyRecordPreset();
 	void Stream1Changed();
 	void VideoChanged();
 	void VideoChangedResolution();
