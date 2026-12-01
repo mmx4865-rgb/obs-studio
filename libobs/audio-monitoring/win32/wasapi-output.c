@@ -60,6 +60,7 @@ struct audio_monitor {
 	volatile long ll_stop;
 	volatile long ll_failed;
 	SRWLOCK ll_lock; /* guards ll_fifo */
+	volatile long ll_chunk; /* largest chunk recently queued, frames (decays) */
 	struct deque ll_fifo;
 };
 
@@ -215,16 +216,19 @@ static bool try_init_low_latency(struct audio_monitor *monitor, WAVEFORMATEX *wf
 	return ok;
 }
 
-/* Event-driven writer. Keeps the queue as short as the incoming audio allows: once per second
- * it looks at the smallest queue level seen and drops anything permanently queued beyond two
- * periods (e.g. from clock drift between the input and output devices). */
+/* Event-driven writer. Keeps latency minimal and bounded:
+ *  - the device queue holds at most two periods,
+ *  - every 250 ms, whatever stayed queued beyond (largest incoming chunk + one period) is
+ *    dropped, so clock drift between the input and output devices never builds up. */
 static DWORD WINAPI ll_render_thread(LPVOID param)
 {
 	struct audio_monitor *monitor = param;
 	DWORD task = 0;
 	HANDLE mm = AvSetMmThreadCharacteristicsW(L"Pro Audio", &task);
 	const size_t frame_bytes = monitor->channels * sizeof(float);
-	const uint64_t window = monitor->sample_rate; /* frames per second */
+	const uint64_t window = monitor->sample_rate / 4;
+	const UINT32 qmax = monitor->ll_buffer_frames < 2 * monitor->ll_period ? monitor->ll_buffer_frames
+										: 2 * monitor->ll_period;
 	uint64_t seen = 0;
 	size_t min_fill = SIZE_MAX;
 
@@ -239,7 +243,7 @@ static DWORD WINAPI ll_render_thread(LPVOID param)
 			os_atomic_set_long(&monitor->ll_failed, 1);
 			break;
 		}
-		const UINT32 room = monitor->ll_buffer_frames > pad ? monitor->ll_buffer_frames - pad : 0;
+		const UINT32 room = qmax > pad ? qmax - pad : 0;
 
 		AcquireSRWLockExclusive(&monitor->ll_lock);
 		size_t fill = monitor->ll_fifo.size / frame_bytes;
@@ -247,11 +251,14 @@ static DWORD WINAPI ll_render_thread(LPVOID param)
 			min_fill = fill;
 		seen += monitor->ll_period;
 		if (seen >= window) {
-			const size_t keep = 2 * (size_t)monitor->ll_period;
+			const size_t keep = (size_t)os_atomic_load_long(&monitor->ll_chunk) + monitor->ll_period;
 			if (min_fill != SIZE_MAX && min_fill > keep) {
 				deque_pop_front(&monitor->ll_fifo, NULL, (min_fill - keep) * frame_bytes);
 				fill -= min_fill - keep;
 			}
+			/* let the chunk estimate decay slowly */
+			long c = os_atomic_load_long(&monitor->ll_chunk);
+			os_atomic_set_long(&monitor->ll_chunk, c - c / 16);
 			seen = 0;
 			min_fill = SIZE_MAX;
 		}
@@ -278,7 +285,6 @@ static DWORD WINAPI ll_render_thread(LPVOID param)
 	return 0;
 }
 
-/* Only called once the monitor struct is at its final address. */
 static void ll_start(struct audio_monitor *monitor)
 {
 	if (!monitor->ll || monitor->ll_thread)
@@ -358,11 +364,51 @@ static bool audio_monitor_init_wasapi(struct audio_monitor *monitor)
 
 	monitor->ll = try_init_low_latency(monitor, wfex);
 	if (!monitor->ll) {
-		hr = monitor->client->lpVtbl->Initialize(monitor->client, AUDCLNT_SHAREMODE_SHARED, 0, 10000000, 0,
-							 wfex, NULL);
-		if (FAILED(hr)) {
-			warn("%s: Failed to initialize: %08lX", __FUNCTION__, hr);
-			goto fail;
+		/* The device has no short engine period: still drive it from its own event with a
+		 * bounded queue (the stock path lets the queue - and the latency - grow). */
+		HANDLE ev = CreateEvent(NULL, FALSE, FALSE, NULL);
+		hr = ev ? monitor->client->lpVtbl->Initialize(monitor->client, AUDCLNT_SHAREMODE_SHARED,
+							      AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 0, 0, wfex, NULL)
+			: E_FAIL;
+		if (SUCCEEDED(hr))
+			hr = monitor->client->lpVtbl->SetEventHandle(monitor->client, ev);
+		if (SUCCEEDED(hr)) {
+			REFERENCE_TIME def = 0;
+			monitor->client->lpVtbl->GetDevicePeriod(monitor->client, &def, NULL);
+			monitor->ll_event = ev;
+			monitor->ll_period = (UINT32)util_mul_div64((uint64_t)def, wfex->nSamplesPerSec, 10000000);
+			if (!monitor->ll_period)
+				monitor->ll_period = wfex->nSamplesPerSec / 100;
+			InitializeSRWLock(&monitor->ll_lock);
+			monitor->ll = true;
+			info("output: event-driven, period %u frames (%.2f ms)", monitor->ll_period,
+			     monitor->ll_period * 1000.0 / wfex->nSamplesPerSec);
+		} else {
+			if (ev)
+				CloseHandle(ev);
+			/* last resort: the stock push mode (needs a fresh client) */
+			monitor->client->lpVtbl->Release(monitor->client);
+			monitor->client = NULL;
+			IMMDevice *dev2 = NULL;
+			if (!id || strcmp(id, "default") == 0) {
+				hr = immde->lpVtbl->GetDefaultAudioEndpoint(immde, eRender, eConsole, &dev2);
+			} else {
+				wchar_t w_id2[512];
+				os_utf8_to_wcs(id, 0, w_id2, 512);
+				hr = immde->lpVtbl->GetDevice(immde, w_id2, &dev2);
+			}
+			if (SUCCEEDED(hr)) {
+				hr = dev2->lpVtbl->Activate(dev2, &IID_IAudioClient, CLSCTX_ALL, NULL,
+							    (void **)&monitor->client);
+				dev2->lpVtbl->Release(dev2);
+			}
+			if (SUCCEEDED(hr))
+				hr = monitor->client->lpVtbl->Initialize(monitor->client, AUDCLNT_SHAREMODE_SHARED, 0,
+									 10000000, 0, wfex, NULL);
+			if (FAILED(hr)) {
+				warn("%s: Failed to initialize: %08lX", __FUNCTION__, hr);
+				goto fail;
+			}
 		}
 	}
 
@@ -509,6 +555,8 @@ static void on_audio_playback(void *param, obs_source_t *source, const struct au
 			for (size_t i = 0; i < count; i++)
 				data[i] *= vol;
 		}
+		if ((long)resample_frames > os_atomic_load_long(&monitor->ll_chunk))
+			os_atomic_set_long(&monitor->ll_chunk, (long)resample_frames);
 		AcquireSRWLockExclusive(&monitor->ll_lock);
 		deque_push_back(&monitor->ll_fifo, data, count * sizeof(float));
 		ReleaseSRWLockExclusive(&monitor->ll_lock);

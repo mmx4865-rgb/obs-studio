@@ -27,6 +27,7 @@ using namespace std;
 
 #define OPT_DEVICE_ID "device_id"
 #define OPT_USE_DEVICE_TIMING "use_device_timing"
+#define OPT_EXCLUSIVE "exclusive_mode"
 #define OPT_WINDOW "window"
 #define OPT_PRIORITY "priority"
 
@@ -167,6 +168,7 @@ class WASAPISource {
 	DWORD process_id = 0;
 	const SourceType sourceType;
 	std::atomic<bool> useDeviceTiming = false;
+	std::atomic<bool> exclusive = false;
 	std::atomic<bool> isDefaultDevice = false;
 	std::atomic<bool> sawBadTimestamp = false;
 	bool hooked = false;
@@ -241,7 +243,9 @@ class WASAPISource {
 
 	static ComPtr<IMMDevice> InitDevice(IMMDeviceEnumerator *enumerator, bool isDefaultDevice, SourceType type,
 					    const string device_id);
-	static ComPtr<IAudioClient> InitClient(IMMDevice *device, SourceType type, DWORD process_id,
+	static ComPtr<IAudioClient> InitExclusive(IMMDevice *device, const WAVEFORMATEX *mix, audio_format &format,
+						  speaker_layout &speakers, uint32_t &samples_per_sec);
+	static ComPtr<IAudioClient> InitClient(IMMDevice *device, SourceType type, bool exclusive, DWORD process_id,
 					       PFN_ActivateAudioInterfaceAsync activate_audio_interface_async,
 					       speaker_layout &speakers, audio_format &format, uint32_t &sampleRate);
 	static void InitFormat(const WAVEFORMATEX *wfex, enum speaker_layout &speakers, enum audio_format &format,
@@ -256,6 +260,7 @@ class WASAPISource {
 	struct UpdateParams {
 		string device_id;
 		bool useDeviceTiming;
+		bool exclusive;
 		bool isDefaultDevice;
 		window_priority priority;
 		string window_class;
@@ -475,6 +480,7 @@ WASAPISource::UpdateParams WASAPISource::BuildUpdateParams(obs_data_t *settings)
 	WASAPISource::UpdateParams params;
 	params.device_id = obs_data_get_string(settings, OPT_DEVICE_ID);
 	params.useDeviceTiming = obs_data_get_bool(settings, OPT_USE_DEVICE_TIMING);
+	params.exclusive = sourceType == SourceType::Input && obs_data_get_bool(settings, OPT_EXCLUSIVE);
 	params.isDefaultDevice = _strcmpi(params.device_id.c_str(), "default") == 0;
 	params.priority = (window_priority)obs_data_get_int(settings, "priority");
 	params.window_class.clear();
@@ -507,6 +513,7 @@ void WASAPISource::UpdateSettings(UpdateParams &&params)
 {
 	device_id = std::move(params.device_id);
 	useDeviceTiming = params.useDeviceTiming;
+	exclusive = params.exclusive;
 	isDefaultDevice = params.isDefaultDevice;
 	priority = params.priority;
 	window_class = std::move(params.window_class);
@@ -529,8 +536,9 @@ void WASAPISource::LogSettings()
 		blog(LOG_INFO,
 		     "[win-wasapi: '%s'] update settings:\n"
 		     "\tdevice id: %s\n"
-		     "\tuse device timing: %d",
-		     obs_source_get_name(source), device_id.c_str(), (int)useDeviceTiming);
+		     "\tuse device timing: %d\n"
+		     "\texclusive: %d",
+		     obs_source_get_name(source), device_id.c_str(), (int)useDeviceTiming, (int)exclusive);
 	}
 }
 
@@ -541,7 +549,7 @@ void WASAPISource::Update(obs_data_t *settings)
 	const bool restart = (sourceType == SourceType::ProcessOutput)
 				     ? ((priority != params.priority) || (window_class != params.window_class) ||
 					(title != params.title) || (executable != params.executable))
-				     : (device_id.compare(params.device_id) != 0);
+				     : (device_id.compare(params.device_id) != 0 || exclusive != params.exclusive);
 
 	UpdateSettings(std::move(params));
 	LogSettings();
@@ -632,7 +640,82 @@ static DWORD GetSpeakerChannelMask(speaker_layout layout)
 	return (DWORD)layout;
 }
 
-ComPtr<IAudioClient> WASAPISource::InitClient(IMMDevice *device, SourceType type, DWORD process_id,
+/* Exclusive mode: the microphone is opened directly at a short period (lowest latency; other
+ * programs cannot use this microphone meanwhile - send it to them with "Output to Device").
+ * Tries OBS's sample rate first, then the device's, in float / 32-bit / 24-in-32 / 16-bit. */
+ComPtr<IAudioClient> WASAPISource::InitExclusive(IMMDevice *device, const WAVEFORMATEX *mix, audio_format &format,
+						 speaker_layout &speakers, uint32_t &samples_per_sec)
+{
+	struct Cand {
+		bool is_float;
+		WORD bits, valid;
+		audio_format fmt;
+	};
+	static const Cand cands[] = {{true, 32, 32, AUDIO_FORMAT_FLOAT},
+				     {false, 32, 32, AUDIO_FORMAT_32BIT},
+				     {false, 32, 24, AUDIO_FORMAT_32BIT},
+				     {false, 16, 16, AUDIO_FORMAT_16BIT}};
+	const uint32_t obsRate = audio_output_get_sample_rate(obs_get_audio());
+	const DWORD rates[2] = {obsRate ? obsRate : 48000, mix->nSamplesPerSec};
+	const WORD channels = mix->nChannels;
+	const DWORD mask = mix->wFormatTag == WAVE_FORMAT_EXTENSIBLE ? ((const WAVEFORMATEXTENSIBLE *)mix)->dwChannelMask
+								    : 0;
+
+	for (DWORD rate : rates) {
+		for (const Cand &c : cands) {
+			WAVEFORMATEXTENSIBLE wf = {};
+			wf.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+			wf.Format.nChannels = channels;
+			wf.Format.nSamplesPerSec = rate;
+			wf.Format.wBitsPerSample = c.bits;
+			wf.Format.nBlockAlign = channels * c.bits / 8;
+			wf.Format.nAvgBytesPerSec = rate * wf.Format.nBlockAlign;
+			wf.Format.cbSize = sizeof(wf) - sizeof(WAVEFORMATEX);
+			wf.Samples.wValidBitsPerSample = c.valid;
+			wf.dwChannelMask = mask;
+			wf.SubFormat = c.is_float ? KSDATAFORMAT_SUBTYPE_IEEE_FLOAT : KSDATAFORMAT_SUBTYPE_PCM;
+
+			ComPtr<IAudioClient> client;
+			if (FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void **)client.Assign())))
+				return nullptr;
+			if (client->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &wf.Format, nullptr) != S_OK)
+				continue;
+
+			REFERENCE_TIME def = 0, minp = 0;
+			client->GetDevicePeriod(&def, &minp);
+			/* the audio buffer size chosen in OBS, but never below the device minimum */
+			REFERENCE_TIME period = (REFERENCE_TIME)util_mul_div64(audio_output_get_block_frames(), 10000000ULL,
+									       rate);
+			period = std::max(period, minp);
+			HRESULT res = client->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+							 period, period, &wf.Format, nullptr);
+			if (res == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED) {
+				UINT32 frames = 0;
+				client->GetBufferSize(&frames);
+				period = (REFERENCE_TIME)(10000000.0 * frames / rate + 0.5);
+				client.Clear();
+				if (FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+							    (void **)client.Assign())))
+					return nullptr;
+				res = client->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+							 period, period, &wf.Format, nullptr);
+			}
+			if (FAILED(res))
+				continue;
+
+			InitFormat(&wf.Format, speakers, format, samples_per_sec);
+			format = c.fmt;
+			blog(LOG_INFO, "[win-wasapi] exclusive capture: %lu Hz, %u-bit%s, period %.2f ms", rate,
+			     (unsigned)c.valid, c.is_float ? " float" : "", period / 10000.0);
+			return client;
+		}
+	}
+	blog(LOG_WARNING, "[win-wasapi] exclusive mode not available for this device (in use by another "
+			  "program, or no supported format) - using shared mode");
+	return nullptr;
+}
+
+ComPtr<IAudioClient> WASAPISource::InitClient(IMMDevice *device, SourceType type, bool exclusive, DWORD process_id,
 					      PFN_ActivateAudioInterfaceAsync activate_audio_interface_async,
 					      speaker_layout &speakers, audio_format &format, uint32_t &samples_per_sec)
 {
@@ -702,6 +785,12 @@ ComPtr<IAudioClient> WASAPISource::InitClient(IMMDevice *device, SourceType type
 			throw HRError("Failed to get mix format", res);
 
 		pFormat = wfex.Get();
+	}
+
+	if (type == SourceType::Input && exclusive) {
+		ComPtr<IAudioClient> ex = InitExclusive(device, pFormat, format, speakers, samples_per_sec);
+		if (ex)
+			return ex;
 	}
 
 	InitFormat(pFormat, speakers, format, samples_per_sec);
@@ -881,7 +970,7 @@ void WASAPISource::Initialize()
 
 	ResetEvent(receiveSignal);
 
-	ComPtr<IAudioClient> temp_client = InitClient(device, sourceType, process_id, activate_audio_interface_async,
+	ComPtr<IAudioClient> temp_client = InitClient(device, sourceType, exclusive, process_id, activate_audio_interface_async,
 						      speakers, format, sampleRate);
 	if (sourceType == SourceType::DeviceOutput)
 		ClearBuffer(device);
@@ -1520,6 +1609,8 @@ static obs_properties_t *GetWASAPIPropertiesInput(void *)
 	}
 
 	obs_properties_add_bool(props, OPT_USE_DEVICE_TIMING, obs_module_text("UseDeviceTiming"));
+	obs_property_t *ex = obs_properties_add_bool(props, OPT_EXCLUSIVE, obs_module_text("ExclusiveMode"));
+	obs_property_set_long_description(ex, obs_module_text("ExclusiveMode.Description"));
 
 	return props;
 }
