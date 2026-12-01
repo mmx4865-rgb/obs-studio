@@ -187,7 +187,7 @@ bool Vst3Host::load(const std::string &path, const std::string &classUid, double
 	module = VST3::Hosting::Module::create(path, error);
 	if (!module) {
 		if (error.empty())
-			error = "could not load module";
+			error = "Err.LoadModule";
 		return false;
 	}
 
@@ -202,14 +202,14 @@ bool Vst3Host::load(const std::string &path, const std::string &classUid, double
 		}
 	}
 	if (!fx) {
-		error = classUid.empty() ? "no audio effect class in module" : "plug-in not found in module";
+		error = classUid.empty() ? "Err.NoEffect" : "Err.NotFound";
 		shutdownLocked();
 		return false;
 	}
 
 	provider = owned(new PlugProvider(module->getFactory(), *fx, true));
 	if (!provider->initialize()) {
-		error = "plugin failed to initialize";
+		error = "Err.Init";
 		shutdownLocked();
 		return false;
 	}
@@ -217,7 +217,7 @@ bool Vst3Host::load(const std::string &path, const std::string &classUid, double
 	editController = provider->getControllerPtr();
 	processor = FUnknownPtr<IAudioProcessor>(component);
 	if (!component || !processor) {
-		error = "plugin has no audio processor";
+		error = "Err.NoProcessor";
 		shutdownLocked();
 		return false;
 	}
@@ -226,24 +226,24 @@ bool Vst3Host::load(const std::string &path, const std::string &classUid, double
 
 	rate = sampleRate;
 	if (!setupBuses(obsChannels, outputBus, extraOutputs)) {
-		error = "unsupported bus layout";
+		error = "Err.BusLayout";
 		shutdownLocked();
 		return false;
 	}
 	if (processor->canProcessSampleSize(kSample32) != kResultTrue) {
-		error = "plugin does not support 32-bit float processing";
+		error = "Err.NoFloat";
 		shutdownLocked();
 		return false;
 	}
 
 	ProcessSetup setup{kRealtime, kSample32, kMaxBlock, sampleRate};
 	if (processor->setupProcessing(setup) != kResultOk) {
-		error = "setupProcessing failed";
+		error = "Err.Setup";
 		shutdownLocked();
 		return false;
 	}
 	if (component->setActive(true) != kResultOk) {
-		error = "setActive failed";
+		error = "Err.Activate";
 		shutdownLocked();
 		return false;
 	}

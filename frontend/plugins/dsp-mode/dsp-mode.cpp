@@ -42,8 +42,8 @@ MODULE_EXPORT const char *obs_module_description(void)
 	return "DSP mode: route every program's sound through OBS while it runs";
 }
 
-#define PC_SOURCE_NAME "DSP: PC Sound"
-#define PC_SEND_NAME "DSP Send"
+#define PC_SOURCE_NAME "DSP: PC 소리"
+#define PC_SEND_NAME "DSP 보내기"
 #define PC_CHANNEL 10 /* output channel not used by the frontend: always active, not saved by it */
 
 #ifdef _WIN32
@@ -278,6 +278,7 @@ static void open_dialog(void *)
 	auto *intro = new QLabel(obs_module_text("Intro"));
 	intro->setWordWrap(true);
 	layout->addWidget(intro);
+	layout->addSpacing(10);
 
 	auto *form = new QFormLayout();
 	auto *enable = new QCheckBox(obs_module_text("Enable"));
@@ -298,9 +299,11 @@ static void open_dialog(void *)
 	form->addRow(obs_module_text("Bus"), bus);
 	layout->addLayout(form);
 
+	layout->addSpacing(6);
 	auto *status = new QLabel(QString::fromStdString(last_status));
 	status->setWordWrap(true);
 	layout->addWidget(status);
+	layout->addSpacing(6);
 
 	auto *buttons = new QDialogButtonBox();
 	QPushButton *applyBtn = buttons->addButton(obs_module_text("Apply"), QDialogButtonBox::AcceptRole);

@@ -392,7 +392,8 @@ static void refresh_buttons(obs_properties_t *props, vst3_filter *f)
 	obs_property_t *status = obs_properties_get(props, P_STATUS);
 	std::string text;
 	if (f && !f->error.empty())
-		text = std::string(obs_module_text("LoadFailed")) + ": " + f->error;
+		text = std::string(obs_module_text("LoadFailed")) + ": " +
+		       (f->error.rfind("Err.", 0) == 0 ? obs_module_text(f->error.c_str()) : f->error);
 	else if (loaded)
 		text = f->host.pluginName() + "  |  " + obs_module_text("Latency") + ": " +
 		       std::to_string(f->host.latencySamples()) + " " + obs_module_text("Samples");
