@@ -5191,6 +5191,15 @@ static void apply_audio_actions(obs_source_t *source, size_t channels, size_t sa
 	}
 }
 
+/* Channel buffers are AUDIO_OUTPUT_FRAMES_MAX apart; only the active block (the audio buffer
+ * size) is ever read, so only that part is cleared - clearing whole 1024-frame buffers on every
+ * tick cost up to 16x more at small block sizes. */
+static inline void zero_audio_block(float *const *bufs, size_t channels)
+{
+	for (size_t ch = 0; ch < channels; ch++)
+		memset(bufs[ch], 0, sizeof(float) * AUDIO_OUTPUT_FRAMES);
+}
+
 static void apply_audio_volume(obs_source_t *source, uint32_t mixers, size_t channels, size_t sample_rate)
 {
 	struct audio_action action;
@@ -5219,8 +5228,8 @@ static void apply_audio_volume(obs_source_t *source, uint32_t mixers, size_t cha
 		return;
 
 	if (vol == 0.0f || mixers == 0) {
-		memset(source->audio_output_buf[0][0], 0,
-		       AUDIO_OUTPUT_FRAMES_MAX * sizeof(float) * MAX_AUDIO_CHANNELS * MAX_AUDIO_MIXES);
+		for (size_t mix = 0; mix < MAX_AUDIO_MIXES; mix++)
+			zero_audio_block(source->audio_output_buf[mix], MAX_AUDIO_CHANNELS);
 		return;
 	}
 
@@ -5243,7 +5252,7 @@ static void custom_audio_render(obs_source_t *source, uint32_t mixers, size_t ch
 		}
 
 		if ((source->audio_mixers & mixers & (1 << mix)) != 0) {
-			memset(source->audio_output_buf[mix][0], 0, sizeof(float) * AUDIO_OUTPUT_FRAMES_MAX * channels);
+			zero_audio_block(source->audio_output_buf[mix], channels);
 		}
 	}
 
@@ -5261,7 +5270,7 @@ static void custom_audio_render(obs_source_t *source, uint32_t mixers, size_t ch
 			continue;
 
 		if ((source->audio_mixers & mix_bit) == 0) {
-			memset(source->audio_output_buf[mix][0], 0, sizeof(float) * AUDIO_OUTPUT_FRAMES_MAX * channels);
+			zero_audio_block(source->audio_output_buf[mix], channels);
 		}
 	}
 
@@ -5279,7 +5288,7 @@ static void audio_submix(obs_source_t *source, size_t channels, size_t sample_ra
 		audio_data.data[ch] = source->audio_mix_buf[ch];
 	}
 
-	memset(source->audio_mix_buf[0], 0, sizeof(float) * AUDIO_OUTPUT_FRAMES_MAX * channels);
+	zero_audio_block(source->audio_mix_buf, channels);
 
 	success = source->info.audio_mix(source->context.data, &ts, &audio_data, channels, sample_rate);
 
@@ -5328,7 +5337,7 @@ static inline void process_audio_source_tick(obs_source_t *source, uint32_t mixe
 		}
 
 		if ((source->audio_mixers & mix_and_val) == 0 || (mixers & mix_and_val) == 0) {
-			memset(source->audio_output_buf[mix][0], 0, sizeof(float) * AUDIO_OUTPUT_FRAMES_MAX * channels);
+			zero_audio_block(source->audio_output_buf[mix], channels);
 			continue;
 		}
 
@@ -5342,7 +5351,7 @@ static inline void process_audio_source_tick(obs_source_t *source, uint32_t mixe
 	}
 
 	if ((source->audio_mixers & 1) == 0 || (mixers & 1) == 0)
-		memset(source->audio_output_buf[0][0], 0, sizeof(float) * AUDIO_OUTPUT_FRAMES_MAX * channels);
+		zero_audio_block(source->audio_output_buf[0], channels);
 
 	apply_audio_volume(source, mixers, channels, sample_rate);
 	source->audio_pending = false;

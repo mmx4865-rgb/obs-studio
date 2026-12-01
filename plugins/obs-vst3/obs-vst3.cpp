@@ -394,9 +394,15 @@ static void refresh_buttons(obs_properties_t *props, vst3_filter *f)
 	if (f && !f->error.empty())
 		text = std::string(obs_module_text("LoadFailed")) + ": " +
 		       (f->error.rfind("Err.", 0) == 0 ? obs_module_text(f->error.c_str()) : f->error);
-	else if (loaded)
+	else if (loaded) {
+		char load[128];
+		snprintf(load, sizeof(load), "%s: %.1f%% (%s %.1f%%)", obs_module_text("CpuLoad"),
+			 f->host.loadAverage() * 100.0, obs_module_text("CpuPeak"), f->host.loadPeak() * 100.0);
 		text = f->host.pluginName() + "  |  " + obs_module_text("Latency") + ": " +
-		       std::to_string(f->host.latencySamples()) + " " + obs_module_text("Samples");
+		       std::to_string(f->host.latencySamples()) + " " + obs_module_text("Samples") + "\n" + load;
+		if (f->host.loadAverage() > 0.25 || f->host.loadPeak() > 0.8)
+			text += std::string("\n") + obs_module_text("CpuHeavy");
+	}
 	obs_property_set_description(status, text.c_str());
 	obs_property_set_visible(status, !text.empty());
 }

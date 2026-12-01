@@ -69,6 +69,9 @@ public:
 	/* Further output buses mixed into the selected one (bit i = bus i). */
 	uint64_t extraOutputs() const { return extraMask; }
 	/* channels the plug-in writes into OBS's planes (mono plug-ins fill every channel) */
+	/* Share of real time the plug-in needs (1.0 = 100 %): smoothed average and recent peak. */
+	double loadAverage() const { return loadAvg.load(); }
+	double loadPeak() const { return loadMax.load(); }
 	int writtenChannels(int obsChannels) const { return outChannels == 1 ? obsChannels : std::min(outChannels, obsChannels); }
 	std::string pluginName() const;
 	int latencySamples() const;
@@ -112,6 +115,9 @@ private:
 	std::vector<int> extraChannels; /* channel count per output bus (0 = unused) */
 	std::vector<std::string> outNames;
 	bool hasInput = false;
+	std::atomic<double> loadAvg{0.0};
+	std::atomic<double> loadMax{0.0};
+	uint64_t loadPeakTime = 0;
 };
 
 /* Call once at module load / unload. */

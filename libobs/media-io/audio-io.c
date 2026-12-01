@@ -205,7 +205,9 @@ static void input_and_output(struct audio_output *audio, uint64_t audio_time, ui
 	for (size_t mix_idx = 0; mix_idx < MAX_AUDIO_MIXES; mix_idx++) {
 		struct audio_mix *mix = &audio->mixes[mix_idx];
 
-		memset(mix->buffer, 0, sizeof(mix->buffer));
+		/* only the active block of each plane is mixed and read */
+		for (size_t i = 0; i < audio->planes; i++)
+			memset(mix->buffer[i], 0, sizeof(float) * AUDIO_OUTPUT_FRAMES);
 
 		for (size_t i = 0; i < audio->planes; i++)
 			data[mix_idx].data[i] = mix->buffer[i];
@@ -242,11 +244,33 @@ static void *audio_thread(void *param)
 	const char *audio_thread_name =
 		profile_store_name(obs_get_profiler_name_store(), "audio_thread(%s)", audio->info.name);
 
+	/* how often this thread starts a tick late (slow PC / small audio buffer size): reported
+	 * once a minute so the log tells when the buffer size is too small for this machine */
+	uint64_t late_ticks = 0, late_report = start_time, worst_late = 0;
+	const uint64_t tick_ns = audio_frames_to_ns(rate, AUDIO_OUTPUT_FRAMES);
+
 	while (os_event_try(audio->stop_event) == EAGAIN) {
 		samples += AUDIO_OUTPUT_FRAMES;
 		uint64_t audio_time = start_time + audio_frames_to_ns(rate, samples);
 
 		os_sleepto_ns_fast(audio_time);
+
+		const uint64_t now = os_gettime_ns();
+		if (now > audio_time + tick_ns) {
+			late_ticks++;
+			if (now - audio_time > worst_late)
+				worst_late = now - audio_time;
+		}
+		if (now - late_report >= 60000000000ULL) {
+			if (late_ticks)
+				blog(LOG_WARNING,
+				     "audio thread fell behind %llu times in the last minute (worst %.1f ms, "
+				     "audio buffer %u frames). If the sound crackles, raise the audio buffer size.",
+				     (unsigned long long)late_ticks, worst_late / 1000000.0, (unsigned)AUDIO_OUTPUT_FRAMES);
+			late_ticks = 0;
+			worst_late = 0;
+			late_report = now;
+		}
 
 		profile_start(audio_thread_name);
 

@@ -257,6 +257,8 @@ bool Vst3Host::load(const std::string &path, const std::string &classUid, double
 	data.processContext = &context;
 	processor->setProcessing(true);
 
+	loadAvg = 0.0;
+	loadMax = 0.0;
 	modulePath = path;
 	loadedUid = fx->ID().toString();
 	isLoaded = true;
@@ -306,6 +308,7 @@ bool Vst3Host::process(float **planes, uint32_t frames, int channels)
 	AudioBusBuffers *in = hasInput ? data.inputs : nullptr;
 	AudioBusBuffers *out = data.outputs;
 	uint32_t done = 0;
+	const uint64_t t0 = os_gettime_ns();
 	while (done < frames) {
 		const int32 n = (int32)std::min<uint32_t>(frames - done, kMaxBlock);
 
@@ -355,6 +358,14 @@ bool Vst3Host::process(float **planes, uint32_t frames, int channels)
 			}
 		}
 		done += (uint32_t)n;
+	}
+	/* how much of the block's duration the plug-in took (shown in the filter properties) */
+	const uint64_t t1 = os_gettime_ns();
+	const double load = (double)(t1 - t0) / (frames * 1e9 / rate);
+	loadAvg = loadAvg.load() * 0.98 + load * 0.02;
+	if (load > loadMax.load() || t1 - loadPeakTime > 5000000000ULL) { /* peak of the last ~5 s */
+		loadMax = load;
+		loadPeakTime = t1;
 	}
 	return true;
 }

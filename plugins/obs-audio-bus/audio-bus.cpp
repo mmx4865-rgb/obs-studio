@@ -157,6 +157,7 @@ private:
 	std::vector<float> acc[MAX_AUDIO_CHANNELS];
 	uint64_t base_ts = 0;
 	int64_t emitted = 0;
+	std::vector<float> out_block[MAX_AUDIO_CHANNELS]; // emit() only, under emit_mutex
 	uint64_t dropped_frames = 0; // for the log only
 	uint64_t last_drop_log = 0;
 };
@@ -257,7 +258,7 @@ void Bus::emit(size_t channels, uint32_t rate)
 
 	/* loop: a write that landed while we were outputting (and found emit busy) is sent too */
 	for (int round = 0; round < 4; round++) {
-		std::vector<float> block[MAX_AUDIO_CHANNELS];
+		auto &block = out_block; /* reused (emit is serialized per bus): no allocation per block */
 		uint64_t block_ts = 0;
 		size_t frames = 0;
 		obs_source_t *out = nullptr;
