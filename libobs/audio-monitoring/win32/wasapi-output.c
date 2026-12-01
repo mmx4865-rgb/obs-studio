@@ -247,7 +247,9 @@ static size_t excl_take(struct audio_monitor *m, float *dst, UINT32 n, uint64_t 
 	m->ll_seen += n;
 	if (m->ll_seen >= window) {
 		const size_t keep = (size_t)os_atomic_load_long(&m->ll_chunk) + n;
-		if (m->ll_min_fill != SIZE_MAX && m->ll_min_fill > keep) {
+		/* only when a whole period too much has built up: every trim is a small jump in
+		 * the sound (a click), so it must be rare - not a few samples every 250 ms */
+		if (m->ll_min_fill != SIZE_MAX && m->ll_min_fill > keep + n) {
 			deque_pop_front(&m->ll_fifo, NULL, (m->ll_min_fill - keep) * frame_bytes);
 			fill -= m->ll_min_fill - keep;
 		}
@@ -579,7 +581,8 @@ static DWORD WINAPI ll_render_thread(LPVOID param)
 			seen += monitor->ll_period; /* count device periods, not timeouts */
 		if (seen >= window) {
 			const size_t keep = (size_t)os_atomic_load_long(&monitor->ll_chunk) + monitor->ll_period;
-			if (min_fill != SIZE_MAX && min_fill > keep) {
+			/* rare and only for a whole period of excess: each trim is a click */
+			if (min_fill != SIZE_MAX && min_fill > keep + monitor->ll_period) {
 				deque_pop_front(&monitor->ll_fifo, NULL, (min_fill - keep) * frame_bytes);
 				fill -= min_fill - keep;
 			}
