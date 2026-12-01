@@ -284,7 +284,7 @@ static DWORD WINAPI excl_render_thread(LPVOID param)
 		ReleaseSRWLockShared(&dev->members_lock);
 
 		BYTE *out = NULL;
-		if (FAILED(dev->render->lpVtbl->GetBuffer(dev->render, n, &out))) {
+		if (FAILED(dev->render->lpVtbl->GetBuffer(dev->render, n, &out)) || !out) {
 			excl_fail(dev);
 			break;
 		}
@@ -328,7 +328,7 @@ static struct excl_device *excl_open(struct audio_monitor *monitor, IMMDeviceEnu
 		bool flt;
 		WORD bits, valid;
 		int kind;
-	} cands[] = {{true, 32, 32, 1}, {false, 32, 32, 3}, {false, 32, 24, 3}, {false, 24, 24, 4}, {false, 16, 16, 2}};
+	} cands[] = {{true, 32, 32, 1}, {false, 32, 32, 3}, {false, 32, 24, 3}, {false, 16, 16, 2}, {false, 24, 24, 4}};
 
 	IMMDevice *device = NULL;
 	HRESULT hr;
@@ -409,16 +409,23 @@ static struct excl_device *excl_open(struct audio_monitor *monitor, IMMDeviceEnu
 				d->render->lpVtbl->ReleaseBuffer(d->render, d->frames, AUDCLNT_BUFFERFLAGS_SILENT);
 			d->mix = bzalloc((size_t)d->frames * d->channels * sizeof(float));
 			d->tmp = bzalloc((size_t)d->frames * d->channels * sizeof(float));
-			d->thread = CreateThread(NULL, 0, excl_render_thread, d, 0, NULL);
-			hr = d->thread ? c->lpVtbl->Start(c) : E_FAIL;
+			/* start the device, then the one thread that uses it from now on */
+			hr = c->lpVtbl->Start(c);
+			if (SUCCEEDED(hr)) {
+				d->thread = CreateThread(NULL, 0, excl_render_thread, d, 0, NULL);
+				if (!d->thread)
+					hr = E_FAIL;
+			}
 		}
 		if (FAILED(hr)) {
 			excl_free(d);
 			continue;
 		}
 		d->id = bstrdup(id);
-		info("exclusive output: %lu Hz, %u-bit%s, buffer %u frames (%.2f ms), shared by all monitored sources",
-		     rate, (unsigned)cands[k].valid, cands[k].flt ? " float" : "", d->frames, d->frames * 1000.0 / rate);
+		info("exclusive output: %lu Hz, %u-bit%s in %u-bit, buffer %u frames (%.2f ms), shared by all monitored "
+		     "sources",
+		     rate, (unsigned)cands[k].valid, cands[k].flt ? " float" : "", (unsigned)cands[k].bits, d->frames,
+		     d->frames * 1000.0 / rate);
 		dev = d;
 	}
 	device->lpVtbl->Release(device);
@@ -786,17 +793,20 @@ static bool audio_monitor_init_wasapi(struct audio_monitor *monitor)
 	/* ------------------------------------------ *
 	 * Init client                                */
 
+	if (monitor->excl) {
+		/* the exclusive client is only ever touched by its render thread: exclusive streams
+		 * go through the kernel-streaming path, which crashed when called from two threads */
+		monitor->ll_buffer_frames = monitor->excl->frames;
+		success = true; /* already running */
+		goto fail;
+	}
+
 	hr = monitor->client->lpVtbl->GetBufferSize(monitor->client, &frames);
 	if (FAILED(hr)) {
 		warn("%s: Failed to get buffer size: %08lX", __FUNCTION__, hr);
 		goto fail;
 	}
 	monitor->ll_buffer_frames = frames;
-
-	if (monitor->excl) {
-		success = true; /* already running */
-		goto fail;
-	}
 
 	hr = monitor->client->lpVtbl->GetService(monitor->client, &IID_IAudioRenderClient, (void **)&monitor->render);
 	if (FAILED(hr)) {
@@ -885,9 +895,12 @@ static void on_audio_playback(void *param, obs_source_t *source, const struct au
 	}
 
 	UINT32 pad = 0;
-	HRESULT hr = monitor->client->lpVtbl->GetCurrentPadding(monitor->client, &pad);
-	if (FAILED(hr)) {
-		goto free_for_reconnect;
+	HRESULT hr = S_OK;
+	if (!monitor->excl) { /* exclusive: the render thread alone talks to the device */
+		hr = monitor->client->lpVtbl->GetCurrentPadding(monitor->client, &pad);
+		if (FAILED(hr)) {
+			goto free_for_reconnect;
+		}
 	}
 	if (monitor->ll) {
 		AcquireSRWLockShared(&monitor->ll_lock);

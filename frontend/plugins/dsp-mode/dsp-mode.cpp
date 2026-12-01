@@ -58,7 +58,7 @@ struct Config {
 	bool enabled = false;
 	std::string cable_id, cable_name;
 	std::string phones_id, phones_name;
-	bool exclusive = true;
+	bool exclusive = false; /* opt-in: some drivers do not handle exclusive streams well */
 	std::string bus = "Master";
 	/* state, for restoring */
 	bool switched = false;
@@ -67,6 +67,7 @@ struct Config {
 
 static Config cfg;
 static std::string last_status;
+static bool exclusive_notice = false; /* exclusive mode was turned off after a crash */
 /* private source: never saved into a scene collection, never visible in the UI */
 static OBSSource pc_src;
 static QTimer *guard_timer = nullptr;
@@ -89,7 +90,7 @@ static void load_config()
 	cfg.cable_name = obs_data_get_string(d, "cable_name");
 	cfg.phones_id = obs_data_get_string(d, "phones_id");
 	cfg.phones_name = obs_data_get_string(d, "phones_name");
-	cfg.exclusive = obs_data_has_user_value(d, "exclusive") ? obs_data_get_bool(d, "exclusive") : true;
+	cfg.exclusive = obs_data_has_user_value(d, "exclusive") ? obs_data_get_bool(d, "exclusive") : false;
 	const char *bus = obs_data_get_string(d, "bus");
 	cfg.bus = *bus ? bus : "Master";
 	cfg.switched = obs_data_get_bool(d, "switched");
@@ -301,6 +302,10 @@ static void apply()
 	ensure_pc_source();
 
 	last_status = switched ? obs_module_text("Status.On") : obs_module_text("Status.SwitchFailed");
+	if (exclusive_notice) {
+		last_status += "\n";
+		last_status += obs_module_text("Status.ExclusiveOffAfterCrash");
+	}
 	if (desktop_audio_follows_default()) {
 		last_status += "\n";
 		last_status += obs_module_text("Status.DesktopAudioWarning");
@@ -428,7 +433,15 @@ static void on_event(enum obs_frontend_event event, void *)
 bool obs_module_load(void)
 {
 	load_config();
-	/* OBS did not exit cleanly last time: restore first (DSP mode switches again later) */
+	/* OBS did not exit cleanly last time (the default device is still switched): if exclusive
+	 * mode was on, turn it off - some audio drivers do not cope with it */
+	if (cfg.switched && cfg.enabled && cfg.exclusive) {
+		cfg.exclusive = false;
+		save_config();
+		blog(LOG_WARNING, "[dsp-mode] OBS did not exit cleanly: exclusive headphones turned off");
+		exclusive_notice = true;
+	}
+	/* restore first (DSP mode switches again later) */
 	if (cfg.switched && !cfg.enabled)
 		restore_defaults(true);
 	obs_frontend_add_tools_menu_item(obs_module_text("DspMode"), open_dialog, nullptr);
