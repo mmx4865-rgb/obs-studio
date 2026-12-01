@@ -275,27 +275,27 @@ static inline bool audio_buffering_maxed(struct obs_core_audio *audio)
 	return audio->total_buffering_ticks == audio->max_buffering_ticks;
 }
 
-static void set_fixed_audio_buffering(struct obs_core_audio *audio, size_t sample_rate, struct ts_info *ts)
+/* Raise the buffering to `target` ticks at once (fixed mode: the maximum; dynamic mode with a
+ * small audio buffer size: the minimum below). */
+static void set_audio_buffering_ticks(struct obs_core_audio *audio, size_t sample_rate, struct ts_info *ts,
+				      int target, const char *why)
 {
 	struct ts_info new_ts;
 	size_t total_ms;
 	int ticks;
 
-	if (audio_buffering_maxed(audio))
+	if (audio_buffering_maxed(audio) || (int)audio->total_buffering_ticks >= target)
 		return;
 
 	if (!audio->buffering_wait_ticks)
 		audio->buffered_ts = ts->start;
 
-	ticks = audio->max_buffering_ticks - audio->total_buffering_ticks;
+	ticks = target - (int)audio->total_buffering_ticks;
 	audio->total_buffering_ticks += ticks;
 
 	total_ms = audio->total_buffering_ticks * AUDIO_OUTPUT_FRAMES * 1000 / sample_rate;
 
-	blog(LOG_INFO,
-	     "Enabling fixed audio buffering, total "
-	     "audio buffering is now %d milliseconds",
-	     (int)total_ms);
+	blog(LOG_INFO, "%s, total audio buffering is now %d milliseconds", why, (int)total_ms);
 
 	new_ts.start =
 		audio->buffered_ts - audio_frames_to_ns(sample_rate, audio->buffering_wait_ticks * AUDIO_OUTPUT_FRAMES);
@@ -314,6 +314,20 @@ static void set_fixed_audio_buffering(struct obs_core_audio *audio, size_t sampl
 	}
 
 	*ts = new_ts;
+}
+
+static void set_fixed_audio_buffering(struct obs_core_audio *audio, size_t sample_rate, struct ts_info *ts)
+{
+	set_audio_buffering_ticks(audio, sample_rate, ts, (int)audio->max_buffering_ticks, "Enabling fixed audio buffering");
+}
+
+/* With a small audio buffer size, a tick only waits a few ms for sources: one that delivers in
+ * larger chunks (media files, network sources) then misses ticks, and a tick of silence gets
+ * into the stream/recording. Keep at least one stock tick (1024 frames) of slack, as stock OBS
+ * has. Monitoring is not affected: it is fed when audio arrives, not from this mix. */
+static inline int min_dynamic_buffering_ticks(void)
+{
+	return (int)(AUDIO_OUTPUT_FRAMES_MAX / AUDIO_OUTPUT_FRAMES) - 1;
 }
 
 static void add_audio_buffering(struct obs_core_audio *audio, size_t sample_rate, struct ts_info *ts, uint64_t min_ts,
@@ -574,6 +588,9 @@ bool audio_callback(void *param, uint64_t start_ts_in, uint64_t end_ts_in, uint6
 		if (!audio_buffering_maxed(audio)) {
 			set_fixed_audio_buffering(audio, sample_rate, &ts);
 		}
+	} else if ((int)audio->total_buffering_ticks < min_dynamic_buffering_ticks()) {
+		set_audio_buffering_ticks(audio, sample_rate, &ts, min_dynamic_buffering_ticks(),
+					  "Small audio buffer size: keeping 1024 frames of slack for sources");
 	} else if (min_ts < ts.start) {
 		add_audio_buffering(audio, sample_rate, &ts, min_ts, buffering_name);
 	}
