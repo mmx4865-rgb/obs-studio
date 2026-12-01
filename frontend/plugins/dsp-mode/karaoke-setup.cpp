@@ -44,7 +44,6 @@
 #define SEND_NAME "Master 보내기"
 #define DISCORD_FILTER "디스코드로 보내기"
 #define APP_CAPTURE_ID "wasapi_process_output_capture"
-#define MR_ALL_PC "__dsp__" /* all PC sound through DSP mode */
 
 namespace {
 
@@ -188,21 +187,8 @@ std::string build(const std::string &mic_name, const std::string &window, int sy
 		line("Karaoke.Done.Mic", " (" + mic_name + ")");
 	}
 
-	/* 3a. MR = all PC sound, through DSP mode: Windows plays into the virtual cable, so nothing
-	 * is heard directly (no doubling); DSP mode takes it from the cable into Master (headphones)
-	 * and into the stream, moved later by the sync value */
-	if (window == MR_ALL_PC) {
-		OBSSourceAutoRelease old_mr = obs_get_source_by_name(MR_NAME);
-		if (old_mr) /* an app capture would get the same sound a second time */
-			obs_source_set_muted(old_mr, true);
-		dsp_mode_enable_singing(sync_ms);
-		line("Karaoke.Done.DSP", " (" + std::to_string(sync_ms) + " ms)");
-	}
-	/* 3b. MR from one app: to the stream (moved later by the sync value) + to the Master bus */
-	else if (!window.empty()) {
-		dsp_mode_disable_singing();
-		if (dsp_mode_enabled())
-			line("Karaoke.Warn.DSPDouble");
+	/* 3. MR from the app: to the stream (moved later by the sync value) + to the Master bus */
+	if (!window.empty()) {
 		OBSSourceAutoRelease mr = obs_get_source_by_name(MR_NAME);
 		OBSDataAutoRelease s = obs_data_create();
 		obs_data_set_string(s, "window", window.c_str());
@@ -231,7 +217,7 @@ std::string build(const std::string &mic_name, const std::string &window, int sy
 	blog(LOG_INFO, "[singing setup] mic '%s', app '%s', MR sync %d ms, discord '%s'", mic_name.c_str(),
 	     window.c_str(), sync_ms, discord_dev.c_str());
 	report += "\n";
-	report += obs_module_text(window == MR_ALL_PC ? "Karaoke.AfterSetupDSP" : "Karaoke.AfterSetup");
+	report += obs_module_text("Karaoke.AfterSetup");
 	return report;
 }
 
@@ -256,7 +242,6 @@ void karaoke_setup_open(void *)
 	form->addRow(obs_module_text("Karaoke.Mic"), mic);
 
 	auto *app = new QComboBox();
-	app->addItem(obs_module_text("Karaoke.AllPC"), QString(MR_ALL_PC));
 	app->addItem(obs_module_text("Karaoke.NoApp"), QString());
 	fill(app, list_property(APP_CAPTURE_ID, "window"));
 	form->addRow(obs_module_text("Karaoke.App"), app);
@@ -294,10 +279,6 @@ void karaoke_setup_open(void *)
 	}
 
 	QObject::connect(make, &QPushButton::clicked, &dlg, [&]() {
-		if (app->currentData().toString() == MR_ALL_PC && !dsp_mode_has_devices()) {
-			status->setText(obs_module_text("Karaoke.NeedDSPDevices"));
-			return;
-		}
 		const std::string r = build(mic->currentData().toString().toStdString(),
 					    app->currentData().toString().toStdString(), sync->value(),
 					    discord->currentData().toString().toStdString());
