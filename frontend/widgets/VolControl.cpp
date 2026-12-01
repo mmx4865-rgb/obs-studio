@@ -6,11 +6,13 @@
 #include <components/OBSSourceLabel.hpp>
 #include <components/VolumeSlider.hpp>
 
+#include <cstring>
 #include <functional>
 #include <string>
 
 #include <QApplication>
 #include <QDrag>
+#include <QFontMetrics>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QMouseEvent>
@@ -331,6 +333,11 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 		mainLayout->addItem(volLayout);
 		mainLayout->addWidget(meterFrame);
 		mainLayout->addItem(controlLayout);
+		busBox = new QWidget(this);
+		auto *busLayout = new QVBoxLayout(busBox);
+		busLayout->setContentsMargins(2, 2, 2, 0);
+		busLayout->setSpacing(2);
+		mainLayout->addWidget(busBox);
 
 		volMeter->setFocusProxy(slider);
 
@@ -384,6 +391,12 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 
 		mainLayout->addItem(textLayout);
 		mainLayout->addItem(controlLayout);
+		busBox = new QWidget(this);
+		auto *busLayout = new QHBoxLayout(busBox);
+		busLayout->setContentsMargins(0, 2, 0, 0);
+		busLayout->setSpacing(4);
+		busLayout->addStretch(1);
+		mainLayout->addWidget(busBox);
 
 		volMeter->setFocusProxy(slider);
 	}
@@ -407,6 +420,9 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 	sigs.emplace_back(obs_source_get_signal_handler(source), "audio_mixers", OBSMixersOrMonitoringChanged, this);
 	sigs.emplace_back(obs_source_get_signal_handler(source), "audio_monitoring", OBSMixersOrMonitoringChanged,
 			  this);
+	sigs.emplace_back(obs_source_get_signal_handler(source), "filter_add", OBSFiltersChanged, this);
+	sigs.emplace_back(obs_source_get_signal_handler(source), "filter_remove", OBSFiltersChanged, this);
+	sigs.emplace_back(obs_source_get_signal_handler(source), "reorder_filters", OBSFiltersChanged, this);
 
 	QWidget::connect(slider, &VolumeSlider::valueChanged, this, &VolControl::SliderChanged);
 	QWidget::connect(mute, &MuteCheckBox::clicked, this, &VolControl::SetMuted);
@@ -417,6 +433,7 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 	/* Call volume changed once to init the slider position and label */
 	VolumeChanged();
 	UpdateMonitorButton();
+	RebuildBusSends();
 }
 
 void VolControl::UpdateMonitorButton()
@@ -428,10 +445,9 @@ void VolControl::UpdateMonitorButton()
 	QColor off = pal.color(QPalette::WindowText);
 	off.setAlpha(110);
 	monitor->setIcon(headphone_icon(on ? pal.color(QPalette::Highlight) : off, !on));
-	QString tip = type == OBS_MONITORING_TYPE_MONITOR_ONLY ? QTStr("Basic.AdvAudio.Monitoring.MonitorOnly")
-			: type == OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT
-				? QTStr("Basic.AdvAudio.Monitoring.Both")
-				: QTStr("Basic.AdvAudio.Monitoring.None");
+	QString tip = type == OBS_MONITORING_TYPE_MONITOR_ONLY         ? QTStr("Basic.AdvAudio.Monitoring.MonitorOnly")
+		      : type == OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT ? QTStr("Basic.AdvAudio.Monitoring.Both")
+								       : QTStr("Basic.AdvAudio.Monitoring.None");
 	monitor->setToolTip(QTStr("Basic.AdvAudio.Monitoring") + ": " + tip);
 }
 
@@ -465,8 +481,133 @@ void VolControl::MonitorClicked(bool checked)
 void VolControl::changeEvent(QEvent *event)
 {
 	QFrame::changeEvent(event);
-	if (event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange)
+	if (event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange) {
 		UpdateMonitorButton();
+		RefreshBusSends();
+	}
+}
+
+/* ---- bus send toggles: one button per "Bus Send" filter, shown only when there is one ---- */
+
+static const char *BUS_SEND_ID = "audio_bus_send";
+
+void VolControl::OBSFiltersChanged(void *data, calldata_t *)
+{
+	QMetaObject::invokeMethod(static_cast<VolControl *>(data), "RebuildBusSends", Qt::QueuedConnection);
+}
+
+void VolControl::OBSBusSendChanged(void *data, calldata_t *)
+{
+	QMetaObject::invokeMethod(static_cast<VolControl *>(data), "RefreshBusSends", Qt::QueuedConnection);
+}
+
+void VolControl::RebuildBusSends()
+{
+	if (!busBox)
+		return;
+
+	std::vector<OBSSource> filters;
+	obs_source_enum_filters(
+		source,
+		[](obs_source_t *, obs_source_t *filter, void *param) {
+			const char *id = obs_source_get_unversioned_id(filter);
+			if (id && strcmp(id, BUS_SEND_ID) == 0)
+				static_cast<std::vector<OBSSource> *>(param)->emplace_back(filter);
+		},
+		&filters);
+
+	/* nothing changed (same filters, same order): just refresh the buttons */
+	bool same = filters.size() == busSends.size();
+	for (size_t i = 0; same && i < filters.size(); i++)
+		same = filters[i].Get() == busSends[i]->filter.Get();
+	if (same) {
+		busBox->setVisible(!busSends.empty());
+		RefreshBusSends();
+		return;
+	}
+
+	busSends.clear(); /* disconnects the filter signals before the refs go */
+	QBoxLayout *layout = static_cast<QBoxLayout *>(busBox->layout());
+	while (QLayoutItem *item = layout->takeAt(0)) {
+		delete item->widget();
+		delete item;
+	}
+
+	for (OBSSource &filter : filters) {
+		auto t = std::make_unique<BusSendToggle>();
+		t->filter = filter;
+		t->button = new QPushButton(busBox);
+		t->button->setCheckable(true);
+		t->button->setAutoDefault(false);
+		t->button->setFocusPolicy(Qt::TabFocus);
+		t->button->setSizePolicy(vertical ? QSizePolicy::Preferred : QSizePolicy::Maximum, QSizePolicy::Fixed);
+
+		obs_source_t *f = filter;
+		connect(t->button, &QPushButton::clicked, this, [this, f](bool checked) {
+			obs_source_set_enabled(f, checked);
+			const char *fname = obs_source_get_name(f);
+			const char *sname = obs_source_get_name(source);
+			blog(LOG_INFO, "User %s bus send filter '%s' on source '%s' from the audio mixer",
+			     checked ? "enabled" : "disabled", fname ? fname : "(null)", sname ? sname : "(null)");
+			RefreshBusSends();
+			if (OBSBasic *main = OBSBasic::Get())
+				main->SaveProject();
+		});
+
+		signal_handler_t *sh = obs_source_get_signal_handler(filter);
+		t->sigs.emplace_back(sh, "enable", OBSBusSendChanged, this);
+		t->sigs.emplace_back(sh, "rename", OBSBusSendChanged, this);
+		t->sigs.emplace_back(sh, "update", OBSBusSendChanged, this);
+
+		layout->addWidget(t->button);
+		busSends.push_back(std::move(t));
+	}
+	if (!vertical)
+		layout->addStretch(1);
+
+	busBox->setVisible(!busSends.empty());
+	RefreshBusSends();
+}
+
+void VolControl::RefreshBusSends()
+{
+	if (!busBox || busSends.empty())
+		return;
+
+	const QPalette pal = palette();
+	const QString on = pal.color(QPalette::Highlight).name();
+	const QString onText = pal.color(QPalette::HighlightedText).name();
+	QColor offText = pal.color(QPalette::WindowText);
+	offText.setAlpha(140);
+
+	for (auto &t : busSends) {
+		obs_source_t *f = t->filter;
+		const bool enabled = obs_source_enabled(f);
+		const QString fname = QT_UTF8(obs_source_get_name(f));
+
+		OBSDataAutoRelease st = obs_source_get_settings(f);
+		QString bus = QT_UTF8(obs_data_get_string(st, "bus")).trimmed();
+		if (bus.isEmpty())
+			bus = QTStr("VolControl.BusSend.NoBus");
+
+		QFontMetrics fm(t->button->font());
+		const int maxw = vertical ? 90 : 140;
+		const QString label = fm.elidedText(QString::fromUtf8("\u2192 ") + bus, Qt::ElideRight, maxw);
+		t->button->setText(label);
+		if (!vertical)
+			t->button->setMinimumWidth(fm.horizontalAdvance(label) + 20);
+		t->button->setChecked(enabled);
+		t->button->setToolTip(
+			QTStr("VolControl.BusSend.Tooltip")
+				.arg(fname, bus,
+				     enabled ? QTStr("VolControl.BusSend.On") : QTStr("VolControl.BusSend.Off")));
+		t->button->setAccessibleName(QTStr("VolControl.BusSend.Accessible").arg(fname, bus));
+		t->button->setStyleSheet(
+			enabled ? QString("QPushButton { background: %1; color: %2; padding: 1px 6px; min-height: 18px; }")
+					  .arg(on, onText)
+				: QString("QPushButton { color: %1; padding: 1px 6px; min-height: 18px; text-decoration: line-through; }")
+					  .arg(offText.name(QColor::HexArgb)));
+	}
 }
 
 /* ---- drag & drop reordering of mixer strips ---- */
@@ -588,6 +729,7 @@ VolControl::~VolControl()
 	obs_volmeter_remove_callback(obs_volmeter, OBSVolumeLevel, this);
 
 	sigs.clear();
+	busSends.clear();
 
 	if (contextMenu)
 		contextMenu->close();

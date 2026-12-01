@@ -4,6 +4,9 @@
 
 #include <QFrame>
 
+#include <memory>
+#include <vector>
+
 class OBSSourceLabel;
 class VolumeMeter;
 class VolumeSlider;
@@ -24,6 +27,15 @@ private:
 	MuteCheckBox *mute;
 	QPushButton *config = nullptr;
 	QPushButton *monitor = nullptr; /* headphone: monitoring on/off */
+
+	/* One toggle per "Bus Send" filter on this source: turns that send filter on/off. */
+	struct BusSendToggle {
+		OBSSource filter; /* strong ref: keeps the signal handler alive while connected */
+		QPushButton *button = nullptr;
+		std::vector<OBSSignal> sigs; /* declared after `filter`, so disconnected first */
+	};
+	QWidget *busBox = nullptr;
+	std::vector<std::unique_ptr<BusSendToggle>> busSends;
 	QPoint dragStart;
 	bool dragArmed = false;
 	int dropSide = 0; /* drag & drop indicator: 0 none, -1 before, 1 after */
@@ -39,6 +51,8 @@ private:
 				   const float peak[MAX_AUDIO_CHANNELS], const float inputPeak[MAX_AUDIO_CHANNELS]);
 	static void OBSVolumeMuted(void *data, calldata_t *calldata);
 	static void OBSMixersOrMonitoringChanged(void *data, calldata_t *);
+	static void OBSFiltersChanged(void *data, calldata_t *);
+	static void OBSBusSendChanged(void *data, calldata_t *);
 
 	void EmitConfigClicked();
 
@@ -46,6 +60,8 @@ private slots:
 	void VolumeChanged();
 	void VolumeMuted(bool muted);
 	void MixersOrMonitoringChanged();
+	void RebuildBusSends();
+	void RefreshBusSends();
 
 	void SetMuted(bool checked);
 	void MonitorClicked(bool checked);
