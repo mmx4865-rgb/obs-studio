@@ -1,0 +1,19 @@
+cmake_minimum_required(VERSION 3.28...3.30)
+
+option(ENABLE_VOXDSP "Enable the VoxDSP loopback source" ON)
+
+if(NOT ENABLE_VOXDSP)
+  target_disable(obs-voxdsp)
+  return()
+endif()
+
+add_library(obs-voxdsp MODULE)
+add_library(OBS::voxdsp ALIAS obs-voxdsp)
+
+target_sources(obs-voxdsp PRIVATE voxdsp-source.c)
+target_link_libraries(obs-voxdsp PRIVATE OBS::libobs)
+if(NOT WIN32)
+  target_link_libraries(obs-voxdsp PRIVATE rt)
+endif()
+
+set_target_properties_obs(obs-voxdsp PROPERTIES FOLDER plugins PREFIX "")

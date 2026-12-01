@@ -59,6 +59,7 @@ add_obs_plugin(nv-filters PLATFORMS WINDOWS)
 check_obs_browser()
 
 add_obs_plugin(obs-audio-bus)
+add_obs_plugin(obs-voxdsp)
 add_obs_plugin(obs-ffmpeg)
 add_obs_plugin(obs-filters)
 add_obs_plugin(obs-libfdk)
