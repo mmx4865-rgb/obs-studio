@@ -130,11 +130,11 @@ struct PlatformPreset {
 	int audio_kbps;
 };
 static const PlatformPreset kPlatformPresets[] = {
-	{"Basic.Settings.Output.PlatformPreset.Chzzk", 1, 160},
-	{"Basic.Settings.Output.PlatformPreset.Soop", 2, 160},
-	{"Basic.Settings.Output.PlatformPreset.YouTube", 2, 160},
-	{"Basic.Settings.Output.PlatformPreset.Twitch", 2, 160},
-	{"Basic.Settings.Output.PlatformPreset.Cime", 1, 160},
+	{"Basic.Settings.Output.PlatformPreset.Chzzk", 1, 320},
+	{"Basic.Settings.Output.PlatformPreset.Soop", 2, 320},
+	{"Basic.Settings.Output.PlatformPreset.YouTube", 2, 320},
+	{"Basic.Settings.Output.PlatformPreset.Twitch", 2, 320},
+	{"Basic.Settings.Output.PlatformPreset.Cime", 1, 320},
 };
 static constexpr int kPresetBitrate = 8000;
 
