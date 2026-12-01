@@ -5,7 +5,7 @@ find_package(Qt6 REQUIRED Widgets)
 add_library(dsp-mode MODULE)
 add_library(OBS::dsp-mode ALIAS dsp-mode)
 
-target_sources(dsp-mode PRIVATE dsp-mode.cpp default-device.cpp default-device.hpp)
+target_sources(dsp-mode PRIVATE dsp-mode.cpp default-device.cpp default-device.hpp karaoke-setup.cpp karaoke-setup.hpp)
 target_compile_features(dsp-mode PRIVATE cxx_std_17)
 target_link_libraries(dsp-mode PRIVATE OBS::frontend-api OBS::libobs Qt::Widgets)
 if(OS_WINDOWS)

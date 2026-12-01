@@ -39,6 +39,7 @@
 #include <string>
 
 #include "default-device.hpp"
+#include "karaoke-setup.hpp"
 
 OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE("dsp-mode", "en-US")
@@ -716,6 +717,7 @@ bool obs_module_load(void)
 	if (cfg.switched && !cfg.enabled)
 		restore_defaults(true);
 	obs_frontend_add_tools_menu_item(obs_module_text("DspMode"), open_dialog, nullptr);
+	obs_frontend_add_tools_menu_item(obs_module_text("Karaoke"), karaoke_setup_open, nullptr);
 	obs_frontend_add_event_callback(on_event, nullptr);
 	return true;
 }
