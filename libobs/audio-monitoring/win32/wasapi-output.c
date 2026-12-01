@@ -71,6 +71,10 @@ struct audio_monitor {
 	uint64_t ll_seen;   /* exclusive mixer: frames since the last trim */
 	size_t ll_min_fill; /* exclusive mixer: smallest queue seen since the last trim */
 	uint64_t retry_ns;  /* a failed (re)open is retried no sooner than this */
+	/* playback starts (and restarts after running dry) only once a cushion of one incoming
+	 * chunk + one device period is queued: without it, input and output running at the same
+	 * period leave a tiny gap in almost every period (a "robotic" sound) */
+	bool ll_primed;
 };
 
 /* #define DEBUG_AUDIO */
@@ -252,7 +256,16 @@ static size_t excl_take(struct audio_monitor *m, float *dst, UINT32 n, uint64_t 
 		m->ll_seen = 0;
 		m->ll_min_fill = SIZE_MAX;
 	}
-	const size_t take = fill < n ? fill : n;
+	size_t take = 0;
+	if (!m->ll_primed) {
+		if (fill >= (size_t)os_atomic_load_long(&m->ll_chunk) + n)
+			m->ll_primed = true;
+	}
+	if (m->ll_primed) {
+		take = fill < n ? fill : n;
+		if (fill < n)
+			m->ll_primed = false; /* ran dry: build the cushion again */
+	}
 	deque_pop_front(&m->ll_fifo, dst, take * frame_bytes);
 	ReleaseSRWLockExclusive(&m->ll_lock);
 	return take;
@@ -577,7 +590,15 @@ static DWORD WINAPI ll_render_thread(LPVOID param)
 			min_fill = SIZE_MAX;
 		}
 
-		const UINT32 n = (UINT32)(fill < room ? fill : room);
+		UINT32 n = (UINT32)(fill < room ? fill : room);
+		if (!monitor->ll_primed) {
+			if (fill + pad >= (size_t)os_atomic_load_long(&monitor->ll_chunk) + monitor->ll_period)
+				monitor->ll_primed = true;
+			else
+				n = 0; /* still building the cushion (the device plays silence) */
+		} else if (w == WAIT_OBJECT_0 && fill + pad < monitor->ll_period) {
+			monitor->ll_primed = false; /* runs dry this period: build the cushion again */
+		}
 		if (n) {
 			BYTE *out = NULL;
 			hr = monitor->render->lpVtbl->GetBuffer(monitor->render, n, &out);
@@ -608,6 +629,7 @@ static void ll_start(struct audio_monitor *monitor)
 		if (da_find(dev->members, &monitor, 0) == DARRAY_INVALID) {
 			monitor->ll_seen = 0;
 			monitor->ll_min_fill = SIZE_MAX;
+			monitor->ll_primed = false;
 			da_push_back(dev->members, &monitor);
 		}
 		if (os_atomic_load_long(&dev->failed))
@@ -619,6 +641,7 @@ static void ll_start(struct audio_monitor *monitor)
 		return;
 	os_atomic_set_long(&monitor->ll_stop, 0);
 	os_atomic_set_long(&monitor->ll_failed, 0);
+	monitor->ll_primed = false;
 	monitor->ll_thread = CreateThread(NULL, 0, ll_render_thread, monitor, 0, NULL);
 	if (!monitor->ll_thread) {
 		/* nothing would drain the queue: reconnect (and try again) on the next callback */
