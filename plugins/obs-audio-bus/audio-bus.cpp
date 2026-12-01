@@ -48,8 +48,8 @@ MODULE_EXPORT const char *obs_module_description(void)
 #define S_SEND_ONLY "send_only"
 #define S_POST_FADER "post_fader"
 
-static constexpr uint64_t MAX_TS_VAR_NS = 2000000000ULL;     // same as libobs
-static constexpr uint64_t SEND_IDLE_NS = 40000000ULL;        // send counts as stopped after 40 ms
+static constexpr uint64_t MAX_TS_VAR_NS = 2000000000ULL; // same as libobs
+static constexpr uint64_t SEND_IDLE_NS = 40000000ULL;    // send counts as stopped after 40 ms
 /* Audio older than this (vs. the system clock) is never emitted: a late block would make libobs
  * raise its audio buffering for good (dynamic mode) or drop the source (fixed mode). A send whose
  * audio is this late is not waited for either. */
@@ -60,8 +60,8 @@ static constexpr uint64_t MAX_LATENESS_NS = 40000000ULL;
 static constexpr uint64_t RESYNC_JUMP_NS = 80000000ULL;
 /* A send that keeps arriving late is moved later by up to this much instead of being lost. */
 static constexpr uint64_t MAX_SEND_OFFSET_NS = 500000000ULL;
-static constexpr uint64_t MAX_TIMELINE_NS = 1000000000ULL;   // never buffer more than 1 s
-static constexpr uint64_t TS_SMOOTHING_NS = 70000000ULL;     // same as libobs TS_SMOOTHING_THRESHOLD
+static constexpr uint64_t MAX_TIMELINE_NS = 1000000000ULL; // never buffer more than 1 s
+static constexpr uint64_t TS_SMOOTHING_NS = 70000000ULL;   // same as libobs TS_SMOOTHING_THRESHOLD
 
 /* ------------------------------------------------------------------------------------------ */
 /* Bus                                                                                         */
@@ -158,7 +158,7 @@ private:
 	uint64_t base_ts = 0;
 	int64_t emitted = 0;
 	std::vector<float> out_block[MAX_AUDIO_CHANNELS]; // emit() only, under emit_mutex
-	uint64_t dropped_frames = 0; // for the log only
+	uint64_t dropped_frames = 0;                      // for the log only
 	uint64_t last_drop_log = 0;
 };
 
@@ -498,9 +498,16 @@ struct bus_send {
 	float gain = 1.0f;
 	bool send_only = false;
 	bool post_fader = true;
-	float last_gain = -1.0f;                // audio thread only: previous block's effective gain
-	std::shared_ptr<SendClock> clock;       // audio thread only: shared with the source's other sends
+	float last_gain = -1.0f;          // audio thread only: previous block's effective gain
+	std::shared_ptr<SendClock> clock; // audio thread only: shared with the source's other sends
 	const obs_source_t *clock_parent = nullptr;
+	/* While the filter is disabled libobs stops calling filter_audio. A capture callback on the
+	 * parent (runs after the filter chain, on the same thread) then keeps writing silence, so
+	 * the bus neither stalls waiting for this send nor stops: a reverb/delay on the Return
+	 * rings out, and nothing stale is left in it when the send is turned on again. */
+	obs_source_t *cb_parent = nullptr; // UI thread (filter_add/remove, destroy)
+	uint64_t filtered_ts = 0;          // audio thread: last block filter_audio handled
+	uint32_t filtered_frames = 0;
 };
 
 static const char *send_name(void *)
@@ -533,9 +540,12 @@ static void *send_create(obs_data_t *settings, obs_source_t *filter)
 	return s;
 }
 
+static void send_attach(bus_send *s, obs_source_t *parent);
+
 static void send_destroy(void *data)
 {
 	auto *s = static_cast<bus_send *>(data);
+	send_attach(s, nullptr); /* normally already done by filter_remove */
 	{
 		std::lock_guard<std::mutex> g(s->bus_mutex);
 		if (s->bus)
@@ -544,19 +554,9 @@ static void send_destroy(void *data)
 	delete s;
 }
 
-static struct obs_audio_data *send_filter_audio(void *data, struct obs_audio_data *audio)
+/* The bus this send writes to on the audio thread (null: none, or it would feed back). */
+static std::shared_ptr<Bus> send_target_bus(bus_send *s, obs_source_t *parent)
 {
-	auto *s = static_cast<bus_send *>(data);
-	const audio_output_info *info = audio_output_get_info(obs_get_audio());
-	const size_t channels = audio_output_get_channels(obs_get_audio());
-
-	obs_source_t *parent = obs_filter_get_parent(s->filter);
-	if (!s->clock || s->clock_parent != parent) {
-		s->clock = clock_for(parent);
-		s->clock_parent = parent;
-	}
-	const uint64_t ts = s->clock->map(audio->timestamp, audio->frames, info->samples_per_sec);
-
 	std::shared_ptr<Bus> bus;
 	{
 		std::unique_lock<std::mutex> g(s->bus_mutex, std::try_to_lock);
@@ -569,6 +569,82 @@ static struct obs_audio_data *send_filter_audio(void *data, struct obs_audio_dat
 		if (r && std::atomic_load(&r->bus) == bus)
 			bus = nullptr;
 	}
+	return bus;
+}
+
+static uint64_t send_map_ts(bus_send *s, obs_source_t *parent, uint64_t raw_ts, uint32_t frames, uint32_t rate)
+{
+	if (!s->clock || s->clock_parent != parent) {
+		s->clock = clock_for(parent);
+		s->clock_parent = parent;
+	}
+	return s->clock->map(raw_ts, frames, rate);
+}
+
+/* Parent's audio after its filters. Only acts while this send filter is disabled. */
+static void send_disabled_audio(void *param, obs_source_t *parent, const struct audio_data *data, bool)
+{
+	auto *s = static_cast<bus_send *>(param);
+	if (!data || !data->frames)
+		return;
+	/* the enabled filter already wrote this block (checked per block, not by the enabled
+	 * flag, so a switch between the filter and this callback neither doubles nor skips one) */
+	if (data->timestamp == s->filtered_ts && data->frames == s->filtered_frames)
+		return;
+	const audio_output_info *info = audio_output_get_info(obs_get_audio());
+	const size_t channels = audio_output_get_channels(obs_get_audio());
+	/* same raw timestamp the filter chain saw: maps exactly like the enabled send would */
+	const uint64_t ts = send_map_ts(s, parent, data->timestamp, data->frames, info->samples_per_sec);
+	std::shared_ptr<Bus> bus = send_target_bus(s, parent);
+
+	/* fade out over the first block after switching off, then silence */
+	const float start = s->last_gain < 0.0f ? 0.0f : s->last_gain;
+	s->last_gain = 0.0f;
+	if (!bus)
+		return;
+	obs_audio_data a = {};
+	for (size_t c = 0; c < channels && c < MAX_AV_PLANES; c++)
+		a.data[c] = const_cast<uint8_t *>(data->data[c]);
+	a.frames = data->frames;
+	a.timestamp = data->timestamp;
+	bool have_data = true;
+	for (size_t c = 0; c < channels; c++)
+		have_data = have_data && a.data[c];
+	bus->write(s, ts, &a, channels, info->samples_per_sec, have_data ? start : 0.0f, 0.0f);
+}
+
+static void send_attach(bus_send *s, obs_source_t *parent)
+{
+	if (s->cb_parent == parent)
+		return;
+	if (s->cb_parent)
+		obs_source_remove_audio_capture_callback(s->cb_parent, send_disabled_audio, s);
+	s->cb_parent = parent;
+	if (parent)
+		obs_source_add_audio_capture_callback(parent, send_disabled_audio, s);
+}
+
+static void send_filter_add(void *data, obs_source_t *parent)
+{
+	send_attach(static_cast<bus_send *>(data), parent);
+}
+
+static void send_filter_remove(void *data, obs_source_t *)
+{
+	send_attach(static_cast<bus_send *>(data), nullptr);
+}
+
+static struct obs_audio_data *send_filter_audio(void *data, struct obs_audio_data *audio)
+{
+	auto *s = static_cast<bus_send *>(data);
+	const audio_output_info *info = audio_output_get_info(obs_get_audio());
+	const size_t channels = audio_output_get_channels(obs_get_audio());
+
+	obs_source_t *parent = obs_filter_get_parent(s->filter);
+	s->filtered_ts = audio->timestamp;
+	s->filtered_frames = audio->frames;
+	const uint64_t ts = send_map_ts(s, parent, audio->timestamp, audio->frames, info->samples_per_sec);
+	std::shared_ptr<Bus> bus = send_target_bus(s, parent);
 	/* Post-fader: follow the parent source's volume fader and mute, like a DAW post-fader send. */
 	float target = s->gain;
 	if (s->post_fader) {
@@ -657,11 +733,12 @@ static obs_properties_t *send_properties(void *data)
 	obs_enum_sources(add_return_names, list);
 	obs_property_set_modified_callback2(list, send_refresh_status, data);
 
-	obs_property_t *status = obs_properties_add_text(props, "status",
-		data ? send_status(static_cast<bus_send *>(data)).c_str() : "", OBS_TEXT_INFO);
+	obs_property_t *status = obs_properties_add_text(
+		props, "status", data ? send_status(static_cast<bus_send *>(data)).c_str() : "", OBS_TEXT_INFO);
 	obs_property_text_set_info_word_wrap(status, true);
 
-	obs_property_t *lvl = obs_properties_add_float_slider(props, S_LEVEL, obs_module_text("SendLevel"), -60.0, 6.0, 0.1);
+	obs_property_t *lvl =
+		obs_properties_add_float_slider(props, S_LEVEL, obs_module_text("SendLevel"), -60.0, 6.0, 0.1);
 	obs_property_float_set_suffix(lvl, " dB");
 	obs_properties_add_bool(props, S_SEND_ONLY, obs_module_text("SendOnly"));
 	obs_properties_add_bool(props, S_POST_FADER, obs_module_text("PostFader"));
@@ -698,6 +775,8 @@ bool obs_module_load(void)
 	send.get_defaults = send_defaults;
 	send.get_properties = send_properties;
 	send.filter_audio = send_filter_audio;
+	send.filter_add = send_filter_add;
+	send.filter_remove = send_filter_remove;
 	obs_register_source(&send);
 	return true;
 }
