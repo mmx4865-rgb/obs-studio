@@ -6,6 +6,9 @@
 #include <components/OBSSourceLabel.hpp>
 #include <components/VolumeSlider.hpp>
 
+#include <functional>
+#include <string>
+
 #include <QApplication>
 #include <QDrag>
 #include <QMessageBox>
@@ -271,6 +274,7 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 	monitor->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
 	monitor->setAccessibleName(QTStr("VolControl.Monitor").arg(sourceName));
 	connect(monitor, &QPushButton::clicked, this, &VolControl::MonitorClicked);
+	monitor->setVisible(obs_audio_monitoring_available());
 
 	setAcceptDrops(true);
 
@@ -433,12 +437,36 @@ void VolControl::UpdateMonitorButton()
 
 void VolControl::MonitorClicked(bool checked)
 {
-	obs_source_set_monitoring_type(source, checked ? OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT
-						       : OBS_MONITORING_TYPE_NONE);
+	const obs_monitoring_type prev = obs_source_get_monitoring_type(source);
+	const obs_monitoring_type mt = checked ? OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT : OBS_MONITORING_TYPE_NONE;
+	if (prev == mt)
+		return;
+	obs_source_set_monitoring_type(source, mt);
 	UpdateMonitorButton();
+
+	const char *name = obs_source_get_name(source);
+	blog(LOG_INFO, "User changed audio monitoring for source '%s' to: %s", name ? name : "(null)",
+	     checked ? "monitor and output" : "none");
+
 	OBSBasic *main = OBSBasic::Get();
-	if (main)
-		main->SaveProject();
+	if (!main)
+		return;
+	auto undo_redo = [](const std::string &uuid, obs_monitoring_type val) {
+		OBSSourceAutoRelease s = obs_get_source_by_uuid(uuid.c_str());
+		obs_source_set_monitoring_type(s, val);
+	};
+	const char *uuid = obs_source_get_uuid(source);
+	main->undo_s.add_action(QTStr("Undo.MonitoringType.Change").arg(name),
+				std::bind(undo_redo, std::placeholders::_1, prev),
+				std::bind(undo_redo, std::placeholders::_1, mt), uuid, uuid);
+	main->SaveProject();
+}
+
+void VolControl::changeEvent(QEvent *event)
+{
+	QFrame::changeEvent(event);
+	if (event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange)
+		UpdateMonitorButton();
 }
 
 /* ---- drag & drop reordering of mixer strips ---- */
@@ -469,11 +497,20 @@ void VolControl::mouseMoveEvent(QMouseEvent *event)
 
 	auto *mime = new QMimeData;
 	mime->setData(VOL_MIME, QByteArray(obs_source_get_uuid(source)));
-	auto *drag = new QDrag(this);
+	/* owned by the main window: this strip may be deleted while the drag runs (source deactivated) */
+	auto *drag = new QDrag(OBSBasic::Get());
 	drag->setMimeData(mime);
 	drag->setPixmap(grab().scaled(vertical ? QSize(60, 160) : QSize(240, 50), Qt::KeepAspectRatio,
 				      Qt::SmoothTransformation));
-	drag->exec(Qt::MoveAction);
+	drag->exec(Qt::MoveAction); /* `this` may be gone now: touch nothing after this */
+}
+
+/* true if a drag carries another strip than this one */
+static bool is_other_strip(const QMimeData *mime, obs_source_t *self)
+{
+	if (!mime->hasFormat(VOL_MIME))
+		return false;
+	return mime->data(VOL_MIME) != QByteArray(obs_source_get_uuid(self));
 }
 
 static int drop_side(const VolControl *w, const QPointF &pos)
@@ -486,7 +523,7 @@ static int drop_side(const VolControl *w, const QPointF &pos)
 
 void VolControl::dragEnterEvent(QDragEnterEvent *event)
 {
-	if (event->mimeData()->hasFormat(VOL_MIME) && event->source() != this) {
+	if (is_other_strip(event->mimeData(), source)) {
 		dropSide = drop_side(this, event->position());
 		event->acceptProposedAction();
 		update();
@@ -495,7 +532,7 @@ void VolControl::dragEnterEvent(QDragEnterEvent *event)
 
 void VolControl::dragMoveEvent(QDragMoveEvent *event)
 {
-	if (!event->mimeData()->hasFormat(VOL_MIME) || event->source() == this)
+	if (!is_other_strip(event->mimeData(), source))
 		return;
 	const int side = drop_side(this, event->position());
 	if (side != dropSide) {
@@ -516,7 +553,7 @@ void VolControl::dropEvent(QDropEvent *event)
 	const int side = dropSide;
 	dropSide = 0;
 	update();
-	if (!event->mimeData()->hasFormat(VOL_MIME) || event->source() == this)
+	if (!is_other_strip(event->mimeData(), source))
 		return;
 	const QByteArray uuid = event->mimeData()->data(VOL_MIME);
 	OBSSourceAutoRelease moved = obs_get_source_by_uuid(uuid.constData());

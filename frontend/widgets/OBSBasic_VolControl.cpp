@@ -174,10 +174,14 @@ void OBSBasic::VolControlContextMenu()
 			MoveVolControl(vol->GetSource(), *(pos + 1), true);
 	});
 	connect(&resetOrderAction, &QAction::triggered, this, [this]() {
-		for (VolControl *v : volumes) {
-			OBSDataAutoRelease priv = obs_source_get_private_settings(v->GetSource());
-			obs_data_erase(priv, "mixer_order");
-		}
+		/* every source, including hidden / inactive ones */
+		obs_enum_sources(
+			[](void *, obs_source_t *src) {
+				OBSDataAutoRelease priv = obs_source_get_private_settings(src);
+				obs_data_erase(priv, "mixer_order");
+				return true;
+			},
+			nullptr);
 		std::vector<VolControl *> old;
 		old.swap(volumes);
 		for (VolControl *v : old)
@@ -391,8 +395,35 @@ void OBSBasic::LayoutVolControls()
 
 void OBSBasic::StoreMixerOrder()
 {
-	for (size_t i = 0; i < volumes.size(); i++) {
-		OBSDataAutoRelease priv = obs_source_get_private_settings(volumes[i]->GetSource());
+	/* Sources that are placed but not shown right now (hidden, inactive) keep their place
+	 * relative to the others: merge them back in at their old index, then number everything. */
+	std::vector<obs_source_t *> order;
+	for (VolControl *v : volumes)
+		order.push_back(v->GetSource());
+
+	std::vector<std::pair<long long, obs_source_t *>> others;
+	auto collect = [](void *param, obs_source_t *src) {
+		auto *ctx = static_cast<std::pair<std::vector<obs_source_t *> *,
+						  std::vector<std::pair<long long, obs_source_t *>> *> *>(param);
+		if (std::find(ctx->first->begin(), ctx->first->end(), src) != ctx->first->end())
+			return true;
+		OBSDataAutoRelease priv = obs_source_get_private_settings(src);
+		if (obs_data_has_user_value(priv, "mixer_order"))
+			ctx->second->emplace_back(obs_data_get_int(priv, "mixer_order"), src);
+		return true;
+	};
+	std::pair<std::vector<obs_source_t *> *, std::vector<std::pair<long long, obs_source_t *>> *> ctx{&order,
+													     &others};
+	obs_enum_sources(collect, &ctx);
+	std::sort(others.begin(), others.end(),
+		  [](const auto &a, const auto &b) { return a.first < b.first; });
+	for (auto &[pos, src] : others) {
+		const size_t at = (size_t)std::clamp<long long>(pos, 0, (long long)order.size());
+		order.insert(order.begin() + at, src);
+	}
+
+	for (size_t i = 0; i < order.size(); i++) {
+		OBSDataAutoRelease priv = obs_source_get_private_settings(order[i]);
 		obs_data_set_int(priv, "mixer_order", (long long)i);
 	}
 	SaveProject();

@@ -3676,7 +3676,8 @@ void OBSBasicSettings::SaveSettings()
 
 	bool langChanged = (ui->language->currentIndex() != prevLangIndex);
 	bool audioRestart =
-		(ui->channelSetup->currentIndex() != channelIndex || ui->sampleRate->currentIndex() != sampleRateIndex);
+		(ui->channelSetup->currentIndex() != channelIndex || ui->sampleRate->currentIndex() != sampleRateIndex ||
+		 ui->audioBlockSize->currentIndex() != audioBlockSizeIndex);
 	bool browserHWAccelChanged = (ui->browserHWAccel && ui->browserHWAccel->isChecked() != prevBrowserAccel);
 
 	if (langChanged || audioRestart || browserHWAccelChanged)

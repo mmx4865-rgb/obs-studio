@@ -66,6 +66,7 @@ protected:
 	void dragLeaveEvent(QDragLeaveEvent *event) override;
 	void dropEvent(QDropEvent *event) override;
 	void paintEvent(QPaintEvent *event) override;
+	void changeEvent(QEvent *event) override;
 
 public:
 	explicit VolControl(OBSSource source, bool showConfig = false, bool vertical = false);
