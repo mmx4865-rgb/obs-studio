@@ -11,7 +11,7 @@
 #include <util/threading.h>
 #include "win-spout.h"
 
-#include "SpoutDX.h"
+#include "SpoutSenderNames.h"
 
 #define debug(message, ...) blog(LOG_DEBUG, "[%s] " message, obs_source_get_name(context->source), ##__VA_ARGS__)
 #define info(message, ...) blog(LOG_INFO, "[%s] " message, obs_source_get_name(context->source), ##__VA_ARGS__)
@@ -31,18 +31,13 @@
 #define PLACEHOLDER_SIZE 100
 
 /*
- * Receiving is done with a spoutDX receiver on OBS's own D3D11 device, the same way the
- * filter sends. spoutDX::ReceiveTexture() copies the sender's shared texture into a texture
- * we own, under Spout's access mutex (keyed mutex or named mutex, whichever the sender uses)
- * and only when the sender has produced a new frame. Reading the shared texture directly, as
- * earlier versions did, was unsynchronised and could tear or read half-rendered frames (#86).
- *
- * All Spout and texture work happens on the graphics thread in video_tick; update/show/hide
- * only set flags that the next tick acts on.
+ * Receiving opens the sender's shared texture on OBS's own D3D11 device (see
+ * win_spout_source_receive). All Spout and texture work happens on the graphics thread in
+ * video_tick; update/show only set flags that the next tick acts on.
  */
 struct spout_source {
 	obs_source_t *source;
-	spoutDX *receiver;
+	spoutSenderNames *senders;
 
 	// Settings (written by update() on the UI thread, read in tick)
 	char senderName[256];
@@ -52,8 +47,8 @@ struct spout_source {
 	volatile bool pending_reconnect; // settings changed: release and reconnect
 
 	// Graphics-thread state
-	bool dx_initialised;
-	gs_texture_t *texture; // our copy of the sender texture, same DXGI format family
+	HANDLE share_handle;   // sender's shared texture the current texture was opened from
+	gs_texture_t *texture; // the sender's shared texture, opened on OBS's device
 	gs_texrender_t *linear_texrender;
 	int width;
 	int height;
@@ -61,36 +56,6 @@ struct spout_source {
 	int spout_status;
 	int render_status;
 };
-
-static gs_color_format gs_format_for_dxgi(DXGI_FORMAT format)
-{
-	switch (format) {
-	case DXGI_FORMAT_B8G8R8A8_UNORM:
-	case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
-	case DXGI_FORMAT_B8G8R8A8_TYPELESS:
-	case DXGI_FORMAT_B8G8R8X8_UNORM:
-	case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
-	case DXGI_FORMAT_B8G8R8X8_TYPELESS:
-		return GS_BGRA; // typeless + sRGB view, CopyResource-compatible with the UNORM sender
-	case DXGI_FORMAT_R8G8B8A8_UNORM:
-	case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
-	case DXGI_FORMAT_R8G8B8A8_TYPELESS:
-		return GS_RGBA;
-	case DXGI_FORMAT_R16G16B16A16_FLOAT:
-	case DXGI_FORMAT_R16G16B16A16_TYPELESS:
-		return GS_RGBA16F;
-	case DXGI_FORMAT_R16G16B16A16_UNORM:
-		return GS_RGBA16;
-	case DXGI_FORMAT_R10G10B10A2_UNORM:
-	case DXGI_FORMAT_R10G10B10A2_TYPELESS:
-		return GS_R10G10B10A2;
-	case DXGI_FORMAT_R32G32B32A32_FLOAT:
-	case DXGI_FORMAT_R32G32B32A32_TYPELESS:
-		return GS_RGBA32F;
-	default:
-		return GS_UNKNOWN;
-	}
-}
 
 // Names for the DXGI formats Spout senders commonly use. DirectX 9 senders
 // report 0, and their texture is always D3DFMT_A8R8G8B8.
@@ -141,151 +106,82 @@ static void win_spout_source_release_texture(spout_source *context)
 // Graphics thread only.
 static void win_spout_source_disconnect(spout_source *context)
 {
-	if (context->receiver) {
-		context->receiver->ReleaseReceiver();
-	}
 	win_spout_source_release_texture(context);
+	context->share_handle = nullptr;
 }
 
-// Graphics thread only: share OBS's D3D11 device with the receiver.
-static bool win_spout_source_init_dx(spout_source *context)
-{
-	if (context->dx_initialised) {
-		return true;
-	}
-
-	ID3D11Device *const d3d_device = (ID3D11Device *)gs_get_device_obj();
-	if (!d3d_device) {
-		win_spout_source_log_once(context, -1, LOG_ERROR, "Failed to retrieve the OBS D3D11 device");
-		return false;
-	}
-
-	context->receiver->SetMaxSenders(255);
-	if (!context->receiver->OpenDirectX11(d3d_device)) {
-		win_spout_source_log_once(context, -2, LOG_ERROR, "Failed to open DX11 for the Spout receiver");
-		return false;
-	}
-
-	context->dx_initialised = true;
-	return true;
-}
-
-// Graphics thread only: (re)create our texture to match the connected sender.
-static bool win_spout_source_create_texture(spout_source *context)
-{
-	spoutDX *receiver = context->receiver;
-	const unsigned int width = receiver->GetSenderWidth();
-	const unsigned int height = receiver->GetSenderHeight();
-	const DXGI_FORMAT dxgi_format = receiver->GetSenderFormat();
-
-	win_spout_source_release_texture(context);
-
-	if (width == 0 || height == 0) {
-		return false;
-	}
-
-	gs_color_format format = gs_format_for_dxgi(dxgi_format);
-	if (format == GS_UNKNOWN) {
-		if (context->spout_status != -9) {
-			warn("Sender %s uses an unsupported texture format (DXGI format %d)", receiver->GetSenderName(),
-			     (int)dxgi_format);
-			context->spout_status = -9;
-		}
-		return false;
-	}
-
-	obs_enter_graphics();
-	context->texture = gs_texture_create(width, height, format, 1, NULL, 0);
-	obs_leave_graphics();
-
-	if (!context->texture) {
-		if (context->spout_status != -10) {
-			warn("Failed to create a %ux%u receiving texture for sender %s", width, height,
-			     receiver->GetSenderName());
-			context->spout_status = -10;
-		}
-		return false;
-	}
-
-	context->width = (int)width;
-	context->height = (int)height;
-	info("Sender %s is of dimensions %u x %u, format %lu: %s", receiver->GetSenderName(), width, height,
-	     (unsigned long)dxgi_format, win_spout_format_name((DWORD)dxgi_format));
-	context->spout_status = 0;
-	return true;
-}
-
-// Graphics thread only: connect/poll the sender and copy the latest frame into our texture.
+/*
+ * Receiving opens the sender's shared texture directly on OBS's D3D11 device and draws it,
+ * like the original plug-in did (gs_texture_open_shared). The sender is looked up in Spout's
+ * shared sender list at the poll interval; a new share handle or size reopens the texture.
+ */
 static void win_spout_source_receive(spout_source *context)
 {
-	spoutDX *receiver = context->receiver;
-
-	if (!win_spout_source_init_dx(context)) {
-		return;
-	}
-
 	if (context->pending_reconnect) {
 		os_atomic_set_bool(&context->pending_reconnect, false);
 		win_spout_source_disconnect(context);
-		// An empty name makes spoutDX follow the active sender ("first available").
-		receiver->SetReceiverName(context->useFirstSender ? nullptr : context->senderName);
 		context->lastCheckTick = 0;
 	}
 
-	// While not connected, only look for senders at the configured poll interval.
-	if (!receiver->IsConnected()) {
-		const ULONGLONG now = GetTickCount64();
-		if (now - context->lastCheckTick < context->tick_speed_limit) {
-			return;
-		}
-		context->lastCheckTick = now;
+	const ULONGLONG now = GetTickCount64();
+	if (context->lastCheckTick && now - context->lastCheckTick < context->tick_speed_limit) {
+		return;
+	}
+	context->lastCheckTick = now;
 
-		if (receiver->GetSenderCount() == 0) {
-			win_spout_source_disconnect(context);
-			win_spout_source_log_once(context, -3, LOG_INFO, "No active Spout senders");
-			return;
+	spoutSenderNames *senders = context->senders;
+	char name[256] = {};
+	if (context->useFirstSender) {
+		if (!senders->GetActiveSender(name) || !name[0]) {
+			if (senders->GetSenderCount() == 0 || !senders->GetSender(0, name, (int)sizeof(name))) {
+				if (context->texture)
+					info("Sender has gone away");
+				win_spout_source_disconnect(context);
+				win_spout_source_log_once(context, -3, LOG_INFO, "No active Spout senders");
+				return;
+			}
 		}
+	} else {
+		strncpy(name, context->senderName, sizeof(name) - 1);
 	}
 
-	ID3D11Texture2D *dst = context->texture ? (ID3D11Texture2D *)gs_texture_get_obj(context->texture) : nullptr;
-	const bool connected = receiver->ReceiveTexture(&dst);
-
-	if (!connected) {
-		const bool had_texture = context->texture != NULL;
-		// ReceiveTexture() fails with the share handle still set only when the sender exists but
-		// OpenSharedResource failed on our device; read it before the disconnect resets it.
-		// (GetSenderTexture() is no test: it is NULL until a frame has been copied.)
-		const bool handle_unopened = receiver->GetSenderHandle() != nullptr;
+	unsigned int width = 0, height = 0;
+	HANDLE handle = nullptr;
+	DWORD format = 0;
+	if (!senders->GetSenderInfo(name, width, height, handle, format) || !handle || !width || !height) {
+		if (context->texture)
+			info("Sender %s has gone away", name);
 		win_spout_source_disconnect(context);
-
-		if (handle_unopened) {
-			// spoutDX found the sender but could not open its share handle on our device.
-			if (context->spout_status != -8) {
-				warn("Could not open the shared texture of sender %s. This usually means the sender is "
-				     "running on a different GPU than OBS: in Windows Settings > System > Display > "
-				     "Graphics set both OBS and the sender to the same GPU, then restart the sender.",
-				     context->useFirstSender ? "(first available)" : context->senderName);
-				context->spout_status = -8;
-			}
-		} else if (had_texture) {
-			info("Sender %s has gone away",
-			     context->useFirstSender ? "(first available)" : context->senderName);
-			context->spout_status = -4;
-		} else if (!context->useFirstSender) {
-			if (context->spout_status != -5) {
-				info("Sender %s not found", context->senderName);
-				context->spout_status = -5;
-			}
+		if (context->spout_status != -5) {
+			info("Sender %s not found", name);
+			context->spout_status = -5;
 		}
 		return;
 	}
 
-	// New sender, or the sender's size/format changed: rebuild our texture, the next
-	// ReceiveTexture() call copies into it. spoutDX only reports an update once the sender's
-	// shared texture has been opened on our device.
-	if (receiver->IsUpdated()) {
-		win_spout_source_create_texture(context);
+	if (context->texture && handle == context->share_handle && (int)width == context->width &&
+	    (int)height == context->height) {
+		return; // same sender texture: nothing to do, it is drawn live
 	}
+
+	win_spout_source_disconnect(context);
+	context->texture = gs_texture_open_shared((uint32_t)(uintptr_t)handle);
+	if (!context->texture) {
+		if (context->spout_status != -8) {
+			warn("Could not open the shared texture of sender %s. This usually means the sender is "
+			     "running on a different GPU than OBS: in Windows Settings > System > Display > "
+			     "Graphics set both OBS and the sender to the same GPU, then restart the sender.",
+			     name);
+			context->spout_status = -8;
+		}
+		return;
+	}
+	context->share_handle = handle;
+	context->width = (int)gs_texture_get_width(context->texture);
+	context->height = (int)gs_texture_get_height(context->texture);
+	info("Sender %s is of dimensions %u x %u, format %lu: %s", name, width, height, (unsigned long)format,
+	     win_spout_format_name(format));
+	context->spout_status = 0;
 }
 
 static void win_spout_source_update(void *data, obs_data_t *settings)
@@ -321,7 +217,7 @@ static void *win_spout_source_create(obs_data_t *settings, obs_source_t *source)
 	struct spout_source *context = (spout_source *)bzalloc(sizeof(spout_source));
 	context->source = source;
 	info("initialising spout source");
-	context->receiver = new spoutDX;
+	context->senders = new spoutSenderNames;
 	context->useFirstSender = true;
 	context->width = context->height = PLACEHOLDER_SIZE;
 
@@ -333,13 +229,9 @@ static void win_spout_source_destroy(void *data)
 {
 	struct spout_source *context = (spout_source *)data;
 
-	if (context->receiver) {
-		context->receiver->ReleaseReceiver();
-		context->receiver->CloseDirectX11();
-		delete context->receiver;
-		context->receiver = nullptr;
-	}
 	win_spout_source_release_texture(context);
+	delete context->senders;
+	context->senders = nullptr;
 
 	bfree(context);
 }
@@ -478,16 +370,15 @@ static void win_spout_source_tick(void *data, float seconds)
 
 	struct spout_source *context = (spout_source *)data;
 
-	// Receive regardless of visibility (earlier versions re-initialised on the next tick
-	// after hide() anyway), so switching to a scene with this source never shows a black
-	// frame while it reconnects. video_tick runs on the graphics thread but outside the
-	// graphics context, where gs_get_device_obj() returns NULL, so enter it here.
+	// Receive regardless of visibility, so switching to a scene with this source never shows
+	// a black frame while it reconnects. video_tick runs outside the graphics context, and
+	// opening the shared texture needs it.
 	obs_enter_graphics();
 	win_spout_source_receive(context);
 	obs_leave_graphics();
 }
 
-static void fill_senders(spoutDX *receiver, obs_property_t *list)
+static void fill_senders(spoutSenderNames *receiver, obs_property_t *list)
 {
 	// clear the list first
 	obs_property_list_clear(list);
@@ -518,7 +409,7 @@ static obs_properties_t *win_spout_properties(void *data)
 	obs_property_t *sender_list = obs_properties_add_list(props, SPOUT_SENDER_LIST, obs_module_text("spoutsenders"),
 							      OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
 
-	fill_senders(context->receiver, sender_list);
+	fill_senders(context->senders, sender_list);
 
 	obs_property_t *composite_mode_list = obs_properties_add_list(props, SPOUT_COMPOSITE_MODE,
 								      obs_module_text("compositemode"),
