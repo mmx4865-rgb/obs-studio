@@ -1,0 +1,158 @@
+/******************************************************************************
+    StudioPulse "vintage console" mixer parts: fader law, LED meter painter,
+    dB scale, fader, scribble tape, lamp keys and the master strip.
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 2 of the License, or
+    (at your option) any later version.
+******************************************************************************/
+#pragma once
+
+#include <components/OBSSourceLabel.hpp>
+#include <components/VolumeSlider.hpp>
+
+#include <QPushButton>
+#include <QTimer>
+#include <QWidget>
+
+class QLabel;
+
+namespace Console {
+
+/* Fader law shared by fader position, meter and scale (0 = bottom, 1 = top; 0 dB = 1).
+ * 0, -5, -10, -20, -30, -40, -60 dB -> 1, .86, .72, .50, .34, .21, .05; -60..-90 fades to 0. */
+double DbToPos(double db);
+double PosToDb(double pos);  /* -INFINITY at the bottom */
+QString FormatDb(double db); /* "-3.0", "0.0", "-∞" */
+
+/* Track inset: positions run from `kPad` to length - `kPad` (matches the design). */
+constexpr int kPad = 6;
+
+/* Stereo LED bar: 3 px segment pitch (2 lit + 1 gap); levels / peaks in dBFS. */
+void PaintLedMeter(QPainter &p, const QRect &r, int channels, const float *levelDb, const float *peakDb,
+		   Qt::Orientation o, bool dim);
+
+QFont LabelFont(qreal px, int weight = 700); /* Barlow Condensed */
+QFont MonoFont(qreal px, int weight = 400);  /* IBM Plex Mono */
+
+} // namespace Console
+
+/* console-wide notifications (solo / PFL lamp) */
+class ConsoleBus : public QObject {
+	Q_OBJECT
+public:
+	static ConsoleBus *Get();
+signals:
+	void SoloChanged();
+};
+
+/* dB labels 0 5 10 20 30 40 ∞ placed with the fader law */
+class ConsoleScale : public QWidget {
+	Q_OBJECT
+public:
+	explicit ConsoleScale(Qt::Orientation o, QWidget *parent = nullptr);
+	QSize sizeHint() const override;
+
+protected:
+	void paintEvent(QPaintEvent *) override;
+
+private:
+	Qt::Orientation orient;
+};
+
+/* Fader with a metal cap. value(): position 0..FADER_PRECISION along the fader law.
+ * Click or drag anywhere on the track; wheel: ±0.02; double-click: 0 dB. */
+class ConsoleFader : public VolumeSlider {
+	Q_OBJECT
+public:
+	ConsoleFader(obs_fader_t *fader, Qt::Orientation o, bool master = false, QWidget *parent = nullptr);
+	QSize sizeHint() const override;
+	QSize minimumSizeHint() const override;
+
+protected:
+	void paintEvent(QPaintEvent *) override;
+	void mousePressEvent(QMouseEvent *) override;
+	void mouseMoveEvent(QMouseEvent *) override;
+	void mouseReleaseEvent(QMouseEvent *) override;
+	void mouseDoubleClickEvent(QMouseEvent *) override;
+	void wheelEvent(QWheelEvent *) override;
+
+private:
+	bool master;
+	bool dragging = false;
+	int PosFromPoint(const QPointF &pt) const;
+};
+
+/* Ivory scribble tape with the source name, slightly tilted per channel */
+class TapeLabel : public OBSSourceLabel {
+	Q_OBJECT
+public:
+	TapeLabel(const obs_source_t *source, QWidget *parent = nullptr);
+	void SetChannel(int index)
+	{
+		tilt = ((index * 37) % 5 - 2) * 0.35;
+		update();
+	}
+	void SetAlignLeft(bool left) { alignLeft = left; }
+
+protected:
+	void paintEvent(QPaintEvent *) override;
+
+private:
+	qreal tilt = 0.0;
+	bool alignLeft = false;
+};
+
+/* Console key: dark key when off, a lit lamp (red MUTE, amber SOLO, green MON) when on */
+class LampKey : public QPushButton {
+	Q_OBJECT
+public:
+	enum Kind { Mute, Solo, Mon };
+	LampKey(Kind kind, const QString &text, QWidget *parent = nullptr);
+
+protected:
+	void paintEvent(QPaintEvent *) override;
+
+private:
+	Kind kind;
+};
+
+/* Master: tape, L/R meters of the program mix (after the master gain), master fader
+ * (libobs master gain on every output mix), readout and MUTE. */
+class MasterStrip : public QWidget {
+	Q_OBJECT
+public:
+	/* smallest mixer area: strips never squeeze below the design's 120 px fader zone */
+	static constexpr int kMinStripHeight = 330;
+	static constexpr int kMinRowsHeight = 2 * 46 + 54;
+	explicit MasterStrip(QWidget *parent = nullptr);
+	void SetOrientation(Qt::Orientation o);
+	void SetPfl(bool on);
+
+protected:
+	void paintEvent(QPaintEvent *) override;
+	void resizeEvent(QResizeEvent *) override;
+	void mousePressEvent(QMouseEvent *) override;
+	void mouseMoveEvent(QMouseEvent *) override;
+	void mouseReleaseEvent(QMouseEvent *) override;
+	void mouseDoubleClickEvent(QMouseEvent *) override;
+	void wheelEvent(QWheelEvent *) override;
+
+private:
+	Qt::Orientation orient = Qt::Vertical;
+	double volDb = 0.0;
+	bool muted = false;
+	bool dragging = false;
+	float level[2] = {-120.0f, -120.0f}, peak[2] = {-120.0f, -120.0f};
+	qint64 peakTime[2] = {0, 0};
+	QTimer timer;
+	LampKey *muteKey;
+	QRect tapeRect, scaleRect, meterRect[2], faderRect, readoutRect, numberRect;
+
+	void Tick();
+	void Apply();
+	void Save();
+	void DoLayout();
+	void SetFromPoint(const QPointF &pt);
+};

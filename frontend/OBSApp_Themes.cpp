@@ -1008,6 +1008,13 @@ bool OBSApp::InitTheme()
 		}
 	}
 
+	/* StudioPulse: switch to the vintage console theme once (users can change it afterwards) */
+	if (!config_get_bool(userConfig, "StudioPulse", "VintageThemeApplied")) {
+		config_set_string(userConfig, "Appearance", "Theme", DEFAULT_THEME);
+		config_set_bool(userConfig, "StudioPulse", "VintageThemeApplied", true);
+		config_save_safe(userConfig, "tmp", nullptr);
+	}
+
 	QString themeName = config_get_string(userConfig, "Appearance", "Theme");
 
 	if (themeName.isEmpty() || !GetTheme(themeName)) {

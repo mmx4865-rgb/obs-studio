@@ -63,6 +63,9 @@ static void on_audio_pause(void *data, calldata_t *calldata)
 
 static void on_audio_playback(void *param, obs_source_t *source, const struct audio_data *audio_data, bool muted)
 {
+	/* StudioPulse: another source is soloed (PFL): this one is not monitored */
+	if (obs_source_monitor_silenced(source))
+		muted = true;
 	struct audio_monitor *monitor = param;
 	float vol = source->user_volume;
 	uint32_t bytes;

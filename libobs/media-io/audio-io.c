@@ -273,6 +273,9 @@ static void input_and_output(struct audio_output *audio, uint64_t audio_time, ui
 			active_mixes |= (1 << i);
 	}
 	pthread_mutex_unlock(&audio->input_mutex);
+	/* StudioPulse: track 1 is always mixed so the console's master meter moves while nothing
+	 * is streaming or recording (sources are rendered for their own meters anyway) */
+	active_mixes |= 1;
 
 	/* clear mix buffers */
 	for (size_t mix_idx = 0; mix_idx < MAX_AUDIO_MIXES; mix_idx++) {

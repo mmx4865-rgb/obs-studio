@@ -388,6 +388,13 @@ struct audio_monitor;
 struct obs_core_audio {
 	audio_t *audio;
 
+	/* StudioPulse console: master gain on every mix (outputs), peak of mix 1 L/R for the
+	 * master meter (max since the last read), and how many sources are soloed (monitoring) */
+	volatile float master_volume;
+	bool master_volume_set;
+	volatile float master_peak[2];
+	volatile long monitor_solo_count;
+
 	DARRAY(struct obs_source *) render_order;
 	DARRAY(struct obs_source *) root_nodes;
 
@@ -806,6 +813,7 @@ struct obs_source {
 	bool pending_stop;
 	bool audio_active;
 	bool user_muted;
+	bool monitor_solo; /* StudioPulse: soloed (PFL) */
 	bool muted;
 	/* set by a filter (a "send only" Bus Send) for the block being filtered: the block still
 	 * reaches monitoring and audio capture callbacks, but is left out of the mix */

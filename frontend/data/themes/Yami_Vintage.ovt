@@ -1,0 +1,550 @@
+@OBSThemeMeta {
+    name: 'Vintage Console';
+    id: 'com.studiopulse.Vintage';
+    extends: 'com.obsproject.Yami';
+    author: 'StudioPulse';
+    dark: 'true';
+}
+
+/* 1970s analog desk: blue-grey enamel, brushed aluminium plates, ivory tape,
+ * amber / red / green lamps. Tokens from the StudioPulse design hand-off. */
+
+@OBSThemeVars {
+    /* enamel blue-grey scale (paint-lt .. console background) */
+    --grey1: #5c6a73;
+    --grey2: #4f5c65;
+    --grey3: #43525b;
+    --grey4: #38434a;
+    --grey5: #2e3a41;
+    --grey6: #232d33;
+    --grey7: #1d252b;
+    --grey8: #10161a;
+
+    --paint: #2e3a41;
+    --paint_dk: #1d252b;
+    --paint_lt: #43525b;
+    --well: #080c0e;
+    --well_border: #0b0d10;
+    --ink: #ebe7df;
+    --ink_dim: #a9a49b;
+    --ink_mute: #6b7378;
+    --ivory: #ebe1c8;
+    --ivory_ink: #30271f;
+    --alu1: #c1c5c8;
+    --alu2: #8e9397;
+    --alu_ink: #1f252a;
+    --amber: #f8ac3d;
+    --amber_dim: #583b1d;
+    --red: #f1453b;
+    --red_dim: #572823;
+    --green: #6fda75;
+    --green_dim: #273f28;
+    --key_top: #43474c;
+    --key_bottom: #2a2d31;
+    --key_edge: #0d0e10;
+
+    --bg_window: var(--paint_dk);
+    --bg_base: var(--paint);
+    --bg_preview: var(--grey8);
+
+    --primary: #7a5320;
+    --primary_light: #9a6a28;
+    --primary_lighter: var(--amber);
+    --primary_dark: #5f4019;
+    --primary_darker: var(--amber_dim);
+
+    --warning: #d99a2b;
+    --danger: var(--red);
+
+    --text: var(--ink);
+    --text_light: var(--ink_dim);
+    --text_muted: var(--ink_mute);
+    --text_disabled: #5d6469;
+    --text_inactive: var(--ink);
+
+    --highlight: var(--amber);
+    --highlight_inactive: var(--paint_dk);
+    --separator_hover: var(--amber);
+
+    --border_color: var(--well_border);
+    --border_radius: 2px;
+    --border_radius_small: 2px;
+    --border_radius_large: 3px;
+
+    --input_bg: var(--well);
+    --input_bg_hover: #0e1417;
+    --input_bg_focus: #0e1417;
+    --input_border: var(--well_border);
+    --input_border_hover: var(--paint_lt);
+    --input_border_focus: var(--amber);
+
+    --list_item_bg_selected: rgba(242, 178, 52, 0.16);
+    --list_item_bg_hover: rgba(255, 255, 255, 0.05);
+
+    --button_bg: var(--key_bottom);
+    --button_bg_hover: #3a3e43;
+    --button_bg_down: #1f2124;
+    --button_bg_disabled: #25282b;
+    --button_border: var(--key_edge);
+    --button_border_hover: var(--paint_lt);
+    --button_border_focus: var(--amber_dim);
+
+    --tab_bg: var(--key_bottom);
+    --tab_bg_hover: #3a3e43;
+    --tab_bg_down: var(--primary);
+    --tab_bg_disabled: #25282b;
+    --tab_border: var(--key_edge);
+    --tab_border_selected: var(--amber);
+
+    --scrollbar_size: 10px;
+    --scrollbar_handle: var(--paint_lt);
+    --scrollbar_bg: transparent;
+    --scrollbar_hover: #52626c;
+    --scrollbar_down: #5c6a73;
+    --scrollbar_border: transparent;
+
+    --palette_light: var(--grey2);
+    --palette_mid: var(--grey7);
+    --palette_dark: var(--grey6);
+    --palette_link: var(--amber);
+    --palette_linkVisited: #d99a2b;
+}
+
+/* ---------- type ---------- */
+
+QWidget {
+    font-family: 'IBM Plex Sans KR', 'Barlow Condensed', 'Malgun Gothic', 'Open Sans', sans-serif;
+}
+
+/* ---------- console background ---------- */
+
+QMainWindow,
+QDialog {
+    background-color: var(--paint_dk);
+    background-image: url(theme:Vintage/noise.png);
+}
+
+/* ---------- menu bar: brushed aluminium ---------- */
+
+QMenuBar {
+    border-image: url(theme:Vintage/alu.png) 0 0 0 0 stretch stretch;
+    border-bottom: 1px solid #000000;
+    color: #2a3036;
+    font-family: 'Barlow Condensed', 'IBM Plex Sans KR', sans-serif;
+    font-weight: 600;
+    font-size: 11pt;
+    min-height: 30px;
+}
+
+QMenuBar::item {
+    background: transparent;
+    color: #2a3036;
+    padding: 5px 9px;
+    border-radius: 2px;
+}
+
+QMenuBar::item:selected,
+QMenuBar::item:pressed {
+    background: rgba(0, 0, 0, 0.12);
+    color: #111417;
+}
+
+QMenu {
+    background-color: var(--paint_dk);
+    border: 1px solid var(--well_border);
+    color: var(--ink);
+}
+
+QMenu::item:selected {
+    background-color: rgba(242, 178, 52, 0.18);
+    color: var(--ink);
+}
+
+QMenu::separator {
+    background: rgba(0, 0, 0, 0.5);
+    height: 1px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+/* ---------- docks: enamel panel + aluminium name plate ---------- */
+
+QDockWidget {
+    color: var(--alu_ink);
+    font-family: 'Barlow Condensed', 'IBM Plex Sans KR', sans-serif;
+    font-weight: 700;
+    font-size: 11pt;
+}
+
+QDockWidget::title {
+    border-image: url(theme:Vintage/alu.png) 0 0 0 0 stretch stretch;
+    border-top: 1px solid rgba(255, 255, 255, 0.6);
+    border-bottom: 1px solid #000000;
+    padding: 4px 22px;
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
+    text-align: left;
+}
+
+QDockWidget::close-button,
+QDockWidget::float-button {
+    background: rgba(0, 0, 0, 0.08);
+    border-radius: 2px;
+}
+
+QDockWidget::close-button:hover,
+QDockWidget::float-button:hover {
+    background: rgba(0, 0, 0, 0.18);
+}
+
+OBSDock > QWidget {
+    background-color: var(--paint);
+    background-image: url(theme:Vintage/noise.png);
+    border: 1px solid var(--well_border);
+    border-top: 0;
+    border-radius: 0;
+}
+
+OBSDock QLabel {
+    color: var(--ink_dim);
+}
+
+/* list wells (scenes, sources, ...) */
+
+OBSDock QListView,
+OBSDock QListWidget,
+OBSDock QTreeView,
+OBSDock QTextEdit,
+OBSDock QPlainTextEdit {
+    background-color: var(--well);
+    border: 1px solid #000000;
+    border-bottom-color: rgba(255, 255, 255, 0.07);
+    border-radius: 2px;
+}
+
+QListView::item,
+QListWidget::item,
+QTreeView::item {
+    color: var(--ink_dim);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.035);
+}
+
+QListView::item:hover,
+QListWidget::item:hover,
+QTreeView::item:hover {
+    background-color: rgba(255, 255, 255, 0.035);
+}
+
+QListView::item:selected,
+QListWidget::item:selected,
+QTreeView::item:selected {
+    background-color: rgba(242, 178, 52, 0.14);
+    color: var(--ink);
+}
+
+/* dock tool rows (+ - gear up down): small console keys */
+
+OBSDock QToolBar {
+    background: transparent;
+    border: none;
+}
+
+OBSDock QToolBar QToolButton {
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #525f68, stop:1 #38434a);
+    border: 1px solid #000000;
+    border-top-color: rgba(255, 255, 255, 0.18);
+    border-radius: 2px;
+    margin: 2px 1px 4px 1px;
+}
+
+OBSDock QToolBar QToolButton:hover {
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #5c6a73, stop:1 #43525b);
+}
+
+OBSDock QToolBar QToolButton:pressed {
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #2b3439, stop:1 #38434a);
+    border-top-color: #000000;
+    margin: 3px 1px 3px 1px;
+}
+
+/* ---------- keys (all push buttons) ---------- */
+
+QPushButton {
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 var(--key_top), stop:1 var(--key_bottom));
+    color: var(--ink);
+    border: 1px solid #000000;
+    border-top-color: rgba(255, 255, 255, 0.14);
+    border-bottom: 2px solid var(--key_edge);
+    border-radius: 2px;
+}
+
+QPushButton:hover {
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #4d5157, stop:1 #33363b);
+    border-top-color: rgba(255, 255, 255, 0.2);
+}
+
+QPushButton:focus {
+    border-top-color: var(--amber_dim);
+}
+
+QPushButton:pressed {
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #232528, stop:1 #2e3135);
+    border-top-color: #000000;
+    border-bottom-width: 1px;
+    padding-top: 1px;
+}
+
+QPushButton:disabled {
+    background-color: #25282b;
+    color: var(--text_disabled);
+}
+
+/* lit keys: amber lamp */
+QPushButton:checked {
+    background-color: qradialgradient(cx:0.5, cy:0.35, radius:0.9, fx:0.5, fy:0.35, stop:0 #ffd88a, stop:1 #c98a2c);
+    color: #2a1a05;
+    border: 1px solid #3b2606;
+    border-bottom: 2px solid #3b2606;
+}
+
+QPushButton:checked:hover {
+    background-color: qradialgradient(cx:0.5, cy:0.35, radius:0.9, fx:0.5, fy:0.35, stop:0 #ffe2a6, stop:1 #d6963a);
+}
+
+/* controls dock: streaming / recording keys turn dark red while live (OBS marks them with
+ * the "state-active" class), virtual camera amber, studio mode green */
+#streamButton:!hover:!pressed.state-active,
+#recordButton:!hover:!pressed.state-active,
+#broadcastButton:!hover:!pressed.state-active,
+#replayBufferButton:!hover:!pressed.state-active {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #6b2a22, stop:1 #4a1d17);
+    color: #fff3ee;
+    border-bottom: 2px solid #1a0a08;
+}
+
+#streamButton:hover:!pressed.state-active,
+#recordButton:hover:!pressed.state-active,
+#broadcastButton:hover:!pressed.state-active,
+#replayBufferButton:!pressed.state-active {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #7d3128, stop:1 #57221b);
+    color: #fff3ee;
+}
+
+#pauseRecordButton:!hover:!pressed.state-active,
+#virtualCamButton:!hover:!pressed.state-active,
+#virtualCamButton:!pressed.state-active {
+    background: qradialgradient(cx:0.5, cy:0.35, radius:0.9, fx:0.5, fy:0.35, stop:0 #ffd88a, stop:1 #c98a2c);
+    color: #2a1a05;
+}
+
+#modeSwitch:!hover:!pressed.state-active,
+#modeSwitch:hover:!pressed.state-active {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #2f5a35, stop:1 #213f26);
+    color: #e5ffe6;
+    border-bottom: 2px solid #0f2414;
+}
+
+/* ---------- inputs: dark wells ---------- */
+
+QLineEdit,
+QTextEdit,
+QPlainTextEdit,
+QSpinBox,
+QDoubleSpinBox,
+QComboBox,
+QDateTimeEdit {
+    background-color: var(--well);
+    border: 1px solid var(--well_border);
+    border-top-color: #000000;
+    border-radius: 2px;
+    color: var(--ink);
+    selection-background-color: var(--primary);
+}
+
+QLineEdit:focus,
+QTextEdit:focus,
+QPlainTextEdit:focus,
+QSpinBox:focus,
+QDoubleSpinBox:focus,
+QComboBox:focus {
+    border-color: var(--amber_dim);
+}
+
+QComboBox QAbstractItemView {
+    background-color: var(--paint_dk);
+    border: 1px solid var(--well_border);
+    selection-background-color: rgba(242, 178, 52, 0.18);
+}
+
+/* ---------- tabs, groups, headers ---------- */
+
+QTabBar::tab {
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 var(--key_top), stop:1 var(--key_bottom));
+    color: var(--ink_dim);
+    border: 1px solid #000000;
+    border-bottom: 2px solid var(--key_edge);
+    border-radius: 2px;
+}
+
+QTabBar::tab:selected {
+    color: var(--amber);
+    border-bottom-color: var(--amber);
+}
+
+QGroupBox {
+    border: 1px solid var(--well_border);
+    border-radius: 2px;
+    background-color: rgba(0, 0, 0, 0.12);
+}
+
+QGroupBox::title {
+    color: var(--ink_dim);
+    font-family: 'Barlow Condensed', 'IBM Plex Sans KR', sans-serif;
+    font-weight: 700;
+}
+
+QHeaderView::section {
+    background-color: var(--paint);
+    color: var(--ink_dim);
+    border: 0;
+    border-right: 1px solid rgba(0, 0, 0, 0.55);
+    border-bottom: 1px solid #000000;
+    font-family: 'Barlow Condensed', 'IBM Plex Sans KR', sans-serif;
+    font-weight: 600;
+}
+
+/* settings dialog page list */
+OBSBasicSettings QListWidget#listWidget {
+    background-color: var(--well);
+    border: 1px solid #000000;
+}
+
+/* ---------- sliders: fader slot + metal cap ---------- */
+
+QSlider::groove:horizontal {
+    background: #050506;
+    border: 1px solid #000000;
+    border-bottom-color: rgba(255, 255, 255, 0.12);
+    height: 4px;
+    border-radius: 1px;
+}
+
+QSlider::groove:vertical {
+    background: #050506;
+    border: 1px solid #000000;
+    border-right-color: rgba(255, 255, 255, 0.12);
+    width: 4px;
+    border-radius: 1px;
+}
+
+QSlider::sub-page:horizontal,
+QSlider::add-page:vertical {
+    background: #6d4a1a;
+    border-radius: 1px;
+}
+
+QSlider::handle:horizontal {
+    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #26282b, stop:0.3 #4b4f54, stop:0.7 #3b3e42, stop:1 #1d1f21);
+    border: 1px solid #000000;
+    border-radius: 2px;
+    width: 12px;
+    margin: -7px 0;
+}
+
+QSlider::handle:vertical {
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #26282b, stop:0.3 #4b4f54, stop:0.7 #3b3e42, stop:1 #1d1f21);
+    border: 1px solid #000000;
+    border-radius: 2px;
+    height: 12px;
+    margin: 0 -7px;
+}
+
+QSlider::handle:hover {
+    border-color: var(--amber_dim);
+}
+
+/* ---------- scroll bars ---------- */
+
+QScrollBar {
+    background: transparent;
+    border: 0;
+}
+
+QScrollBar::handle {
+    background-color: var(--paint_lt);
+    border: 0;
+    border-radius: 4px;
+}
+
+QScrollBar::handle:hover {
+    background-color: #52626c;
+}
+
+/* ---------- LED meters (mixer) ---------- */
+
+VolumeMeter {
+    qproperty-backgroundNominalColor: #12301a;
+    qproperty-backgroundWarningColor: #3a2c10;
+    qproperty-backgroundErrorColor: #3a1712;
+    qproperty-foregroundNominalColor: #7dff8a;
+    qproperty-foregroundWarningColor: #ffc23d;
+    qproperty-foregroundErrorColor: #ff5a3c;
+    qproperty-magnitudeColor: #07080a;
+    qproperty-majorTickColor: var(--ink_dim);
+    qproperty-minorTickColor: #4a5056;
+    qproperty-peakDecayRate: 23.53;
+}
+
+/* mixer strip name: ivory scribble tape */
+VolControl OBSSourceLabel {
+    color: var(--ivory_ink);
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #f6efdc, stop:0.4 var(--ivory), stop:1 #e2d6b9);
+    border: 1px solid rgba(0, 0, 0, 0.5);
+    border-radius: 2px;
+    padding: 1px 6px;
+    font-family: 'Barlow Condensed', 'IBM Plex Sans KR', sans-serif;
+    font-weight: 600;
+}
+
+/* level readout: amber mono on near-black */
+VolControl QLabel#volLabel {
+    color: var(--amber);
+    background-color: #0b0705;
+    border: 1px solid #000000;
+    border-radius: 2px;
+    padding: 0 4px;
+    font-family: 'IBM Plex Mono', monospace;
+}
+
+/* ---------- status bar ---------- */
+
+OBSBasicStatusBar {
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #14171a, stop:1 #0c0e10);
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+OBSBasicStatusBar QLabel,
+StatusBarWidget QLabel {
+    color: var(--amber);
+    font-family: 'IBM Plex Mono', 'IBM Plex Sans KR', monospace;
+}
+
+StatusBarWidget > QFrame {
+    border-left: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+/* ---------- misc ---------- */
+
+QToolTip {
+    background-color: #0b0705;
+    color: var(--amber);
+    border: 1px solid var(--amber_dim);
+}
+
+QCheckBox,
+QRadioButton {
+    color: var(--ink);
+}
+
+QLabel:disabled {
+    color: var(--text_disabled);
+}

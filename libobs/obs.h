@@ -1324,6 +1324,19 @@ enum obs_monitoring_type {
 };
 
 EXPORT void obs_source_set_monitoring_type(obs_source_t *source, enum obs_monitoring_type type);
+
+/* StudioPulse console mixer -------------------------------------------------------------- */
+/** Solo (PFL): while any source is soloed, audio monitoring plays only soloed sources.
+ * Streaming and recording are not affected. */
+EXPORT void obs_source_set_monitor_solo(obs_source_t *source, bool solo);
+EXPORT bool obs_source_get_monitor_solo(const obs_source_t *source);
+EXPORT bool obs_source_monitor_silenced(const obs_source_t *source);
+EXPORT bool obs_monitor_solo_active(void);
+/** Master fader: gain (linear, 0..1) applied to every audio mix sent to the outputs. */
+EXPORT void obs_set_master_volume(float volume);
+EXPORT float obs_get_master_volume(void);
+/** Peak (linear) of mix 1 left/right since the previous call, after the master gain. */
+EXPORT void obs_get_master_peak(float peak[2]);
 EXPORT enum obs_monitoring_type obs_source_get_monitoring_type(const obs_source_t *source);
 
 /** Gets private front-end settings data.  This data is saved/loaded

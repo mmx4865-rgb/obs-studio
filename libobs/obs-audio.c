@@ -16,6 +16,7 @@
 ******************************************************************************/
 
 #include <inttypes.h>
+#include <math.h>
 #include "obs-internal.h"
 #include "util/util_uint64.h"
 
@@ -613,6 +614,34 @@ bool audio_callback(void *param, uint64_t start_ts_in, uint64_t end_ts_in, uint6
 
 			pthread_mutex_unlock(&source->audio_buf_mutex);
 		}
+	}
+
+	/* ------------------------------------------------ */
+	/* StudioPulse: master fader and master meter */
+	if (!audio->buffering_wait_ticks) {
+		const float gain = audio->master_volume;
+		float peak[2] = {0.0f, 0.0f};
+		for (size_t mix_idx = 0; mix_idx < MAX_AUDIO_MIXES; mix_idx++) {
+			for (size_t ch = 0; ch < channels; ch++) {
+				float *d = mixes[mix_idx].data[ch];
+				if (!d)
+					continue;
+				if (gain != 1.0f)
+					for (size_t i = 0; i < AUDIO_OUTPUT_FRAMES; i++)
+						d[i] *= gain;
+				if (mix_idx == 0 && ch < 2)
+					for (size_t i = 0; i < AUDIO_OUTPUT_FRAMES; i++) {
+						const float v = fabsf(d[i]);
+						if (v > peak[ch])
+							peak[ch] = v;
+					}
+			}
+		}
+		if (channels == 1)
+			peak[1] = peak[0];
+		for (int ch = 0; ch < 2; ch++)
+			if (peak[ch] > audio->master_peak[ch])
+				audio->master_peak[ch] = peak[ch];
 	}
 
 	/* ------------------------------------------------ */

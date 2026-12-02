@@ -617,6 +617,10 @@ void obs_source_destroy(struct obs_source *source)
 		pthread_mutex_lock(&source->audio_cb_mutex);
 		da_free(source->audio_cb_list);
 		pthread_mutex_unlock(&source->audio_cb_mutex);
+		if (source->monitor_solo) {
+			source->monitor_solo = false;
+			os_atomic_dec_long(&obs->audio.monitor_solo_count);
+		}
 		/* also waits for a prefilter call in progress; owners may free their data after this */
 		pthread_mutex_lock(&source->audio_prefilter_mutex);
 		da_free(source->audio_prefilter_list);
@@ -5946,4 +5950,29 @@ uint64_t obs_source_get_last_async_ts(const obs_source_t *source)
 obs_canvas_t *obs_source_get_canvas(const obs_source_t *source)
 {
 	return obs_weak_canvas_get_canvas(source->canvas);
+}
+
+/* StudioPulse console mixer: solo (PFL) for audio monitoring ------------------------------- */
+
+void obs_source_set_monitor_solo(obs_source_t *source, bool solo)
+{
+	if (!obs_source_valid(source, "obs_source_set_monitor_solo"))
+		return;
+	if (source->monitor_solo == solo)
+		return;
+	source->monitor_solo = solo;
+	if (solo)
+		os_atomic_inc_long(&obs->audio.monitor_solo_count);
+	else
+		os_atomic_dec_long(&obs->audio.monitor_solo_count);
+}
+
+bool obs_source_get_monitor_solo(const obs_source_t *source)
+{
+	return source && source->monitor_solo;
+}
+
+bool obs_source_monitor_silenced(const obs_source_t *source)
+{
+	return source && !source->monitor_solo && os_atomic_load_long(&obs->audio.monitor_solo_count) > 0;
 }

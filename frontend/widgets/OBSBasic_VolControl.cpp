@@ -23,6 +23,7 @@
 #include <climits>
 
 #include <widgets/VolControl.hpp>
+#include <widgets/ConsoleWidgets.hpp>
 
 using namespace std;
 
@@ -307,13 +308,103 @@ void OBSBasic::StackedMixerAreaContextMenuRequested()
 
 void OBSBasic::ToggleMixerLayout(bool vertical)
 {
+	/* the console mixer has a minimum size: 3 strips (+ the master) or 2 rows (+ the master row) */
 	if (vertical) {
-		ui->stackedMixerArea->setMinimumSize(180, 220);
+		ui->stackedMixerArea->setMinimumSize(3 * 68, MasterStrip::kMinStripHeight);
 		ui->stackedMixerArea->setCurrentIndex(1);
 	} else {
-		ui->stackedMixerArea->setMinimumSize(220, 0);
+		ui->stackedMixerArea->setMinimumSize(560, 2 * 46);
 		ui->stackedMixerArea->setCurrentIndex(0);
 	}
+	/* master pinned at the right (strips) or at the bottom (rows) */
+	if (mixerBodyLayout)
+		mixerBodyLayout->setDirection(vertical ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+	if (masterStrip)
+		masterStrip->SetOrientation(vertical ? Qt::Vertical : Qt::Horizontal);
+	if (orientVert && orientHorz) {
+		orientVert->setChecked(vertical);
+		orientHorz->setChecked(!vertical);
+	}
+}
+
+void OBSBasic::SetupConsoleMixer()
+{
+	QWidget *area = ui->stackedMixerArea;
+	QBoxLayout *parentLayout = qobject_cast<QBoxLayout *>(area->parentWidget()->layout());
+	if (!parentLayout || mixerBodyLayout)
+		return;
+	const int index = parentLayout->indexOf(area);
+
+	/* header: PFL lamp + orientation switch (strips | rows) */
+	auto *header = new QWidget;
+	header->setObjectName("consoleMixerHeader");
+	auto *hl = new QHBoxLayout(header);
+	hl->setContentsMargins(6, 3, 6, 3);
+	hl->setSpacing(6);
+	hl->addStretch(1);
+	pflLamp = new QLabel("PFL");
+	pflLamp->setFont(Console::LabelFont(10, 700));
+	pflLamp->setToolTip(QTStr("Console.PflTip"));
+	hl->addWidget(pflLamp);
+	auto makeSeg = [](const QString &glyph, const QString &tip) {
+		auto *b = new QPushButton(glyph);
+		b->setCheckable(true);
+		b->setAutoDefault(false);
+		b->setFixedSize(28, 18);
+		b->setToolTip(tip);
+		b->setFont(Console::LabelFont(12, 700));
+		b->setStyleSheet(
+			"QPushButton { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #1a1d21, "
+			"stop:1 #2b3036); color: #8c939b; border: 1px solid #000; border-radius: 2px; "
+			"padding: 0; margin: 0; min-height: 0; max-height: 18px; } "
+			"QPushButton:checked { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #f2efe6, "
+			"stop:1 #bdb8ab); color: #121417; }");
+		return b;
+	};
+	orientVert = makeSeg(QString::fromUtf8("‖"), QTStr("Console.OrientVert"));
+	orientHorz = makeSeg(QString::fromUtf8("═"), QTStr("Console.OrientHorz"));
+	auto *seg = new QHBoxLayout;
+	seg->setSpacing(0);
+	seg->addWidget(orientVert);
+	seg->addWidget(orientHorz);
+	hl->addLayout(seg);
+	auto pick = [this](bool vertical) {
+		if (config_get_bool(App()->GetUserConfig(), "BasicWindow", "VerticalVolControl") != vertical)
+			ToggleVolControlLayout();
+		else
+			ToggleMixerLayout(vertical);
+	};
+	connect(orientVert, &QPushButton::clicked, this, [pick] { pick(true); });
+	connect(orientHorz, &QPushButton::clicked, this, [pick] { pick(false); });
+
+	auto updatePfl = [this] {
+		if (!pflLamp)
+			return;
+		const bool on = obs_monitor_solo_active();
+		pflLamp->setStyleSheet(on ? "QLabel { color: #f8ac3d; background: transparent; }"
+					  : "QLabel { color: #4a3a20; background: transparent; }");
+	};
+	connect(ConsoleBus::Get(), &ConsoleBus::SoloChanged, this, updatePfl);
+	updatePfl();
+
+	/* body: strips/rows + master */
+	auto *body = new QWidget;
+	auto *bl = new QBoxLayout(QBoxLayout::LeftToRight, body);
+	bl->setContentsMargins(0, 0, 0, 0);
+	bl->setSpacing(0);
+	parentLayout->removeWidget(area);
+	bl->addWidget(area, 1);
+	masterStrip = new MasterStrip;
+	bl->addWidget(masterStrip);
+	mixerBodyLayout = bl;
+
+	auto *wrap = new QWidget;
+	auto *wl = new QVBoxLayout(wrap);
+	wl->setContentsMargins(0, 0, 0, 0);
+	wl->setSpacing(0);
+	wl->addWidget(header);
+	wl->addWidget(body, 1);
+	parentLayout->insertWidget(index, wrap, 1);
 }
 
 void OBSBasic::ToggleVolControlLayout()
@@ -385,7 +476,9 @@ void OBSBasic::InsertVolControlOrdered(VolControl *vol)
 void OBSBasic::LayoutVolControls()
 {
 	const bool vertical = config_get_bool(App()->GetUserConfig(), "BasicWindow", "VerticalVolControl");
+	int number = 1;
 	for (VolControl *volume : volumes) {
+		volume->SetChannelNumber(number++);
 		if (vertical)
 			ui->vVolControlLayout->addWidget(volume);
 		else
@@ -413,10 +506,9 @@ void OBSBasic::StoreMixerOrder()
 		return true;
 	};
 	std::pair<std::vector<obs_source_t *> *, std::vector<std::pair<long long, obs_source_t *>> *> ctx{&order,
-													     &others};
+													  &others};
 	obs_enum_sources(collect, &ctx);
-	std::sort(others.begin(), others.end(),
-		  [](const auto &a, const auto &b) { return a.first < b.first; });
+	std::sort(others.begin(), others.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
 	for (auto &[pos, src] : others) {
 		const size_t at = (size_t)std::clamp<long long>(pos, 0, (long long)order.size());
 		order.insert(order.begin() + at, src);
@@ -431,8 +523,8 @@ void OBSBasic::StoreMixerOrder()
 
 void OBSBasic::MoveVolControl(OBSSource source, VolControl *target, bool after)
 {
-	auto from = std::find_if(volumes.begin(), volumes.end(),
-				 [&](VolControl *v) { return v->GetSource() == source; });
+	auto from =
+		std::find_if(volumes.begin(), volumes.end(), [&](VolControl *v) { return v->GetSource() == source; });
 	if (from == volumes.end() || *from == target)
 		return;
 	VolControl *moving = *from;

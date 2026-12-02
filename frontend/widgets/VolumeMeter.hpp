@@ -146,6 +146,7 @@ private:
 	bool clipping = false;
 	bool vertical;
 	bool muted = false;
+	bool console = false; /* StudioPulse: LED segment bars only (scale drawn by the strip) */
 
 public:
 	explicit VolumeMeter(QWidget *parent = nullptr, obs_volmeter_t *obs_volmeter = nullptr, bool vertical = false);
@@ -154,6 +155,11 @@ public:
 	void setLevels(const float magnitude[MAX_AUDIO_CHANNELS], const float peak[MAX_AUDIO_CHANNELS],
 		       const float inputPeak[MAX_AUDIO_CHANNELS]);
 	QRect getBarRect() const;
+	void setConsoleStyle(bool on)
+	{
+		console = on;
+		update();
+	}
 	bool needLayoutChange();
 
 	QColor getBackgroundNominalColor() const;

@@ -33,6 +33,7 @@
 #include <util/windows/win-version.h>
 #endif
 
+#include <QDir>
 #include <QProcess>
 #include <curl/curl.h>
 
@@ -547,6 +548,15 @@ static int run_program(fstream &logFile, int argc, char *argv[])
 		QFontDatabase::addApplicationFont(":/fonts/OpenSans-Regular.ttf");
 		QFontDatabase::addApplicationFont(":/fonts/OpenSans-Bold.ttf");
 		QFontDatabase::addApplicationFont(":/fonts/OpenSans-Italic.ttf");
+		/* StudioPulse vintage console theme fonts (OFL): Barlow Condensed, IBM Plex Sans KR / Mono */
+		{
+			std::string fontDir;
+			if (GetDataFilePath("fonts", fontDir)) {
+				QDir dir(QString::fromStdString(fontDir));
+				for (const QString &f : dir.entryList({"*.ttf", "*.otf"}, QDir::Files))
+					QFontDatabase::addApplicationFont(dir.filePath(f));
+			}
+		}
 
 		bool created_log = false;
 

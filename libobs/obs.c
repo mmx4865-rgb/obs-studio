@@ -887,6 +887,11 @@ static bool obs_init_audio(struct audio_output_info *ai)
 	struct obs_core_audio *audio = &obs->audio;
 	int errorcode;
 
+	if (!audio->master_volume_set) {
+		audio->master_volume = 1.0f;
+		audio->master_volume_set = true;
+	}
+
 	pthread_mutex_init_value(&audio->monitoring_mutex);
 
 	if (pthread_mutex_init_recursive(&audio->monitoring_mutex) != 0)
@@ -940,8 +945,14 @@ static void obs_free_audio(void)
 
 	/* a user choice, not audio state: keep it across audio resets (sample rate changes) */
 	const bool monitoring_exclusive = audio->monitoring_exclusive;
+	const float master_volume = audio->master_volume;
+	const bool master_volume_set = audio->master_volume_set;
+	const long monitor_solo_count = audio->monitor_solo_count;
 	memset(audio, 0, sizeof(struct obs_core_audio));
 	audio->monitoring_exclusive = monitoring_exclusive;
+	audio->master_volume = master_volume;
+	audio->master_volume_set = master_volume_set;
+	audio->monitor_solo_count = monitor_solo_count;
 }
 
 static bool obs_init_data(void)
@@ -3456,4 +3467,38 @@ bool obs_enum_output_protocols(size_t idx, char **protocol)
 obs_canvas_t *obs_get_main_canvas(void)
 {
 	return obs_canvas_get_ref(obs->data.main_canvas);
+}
+
+/* StudioPulse console mixer ---------------------------------------------------------------- */
+
+void obs_set_master_volume(float volume)
+{
+	if (!obs)
+		return;
+	if (volume < 0.0f)
+		volume = 0.0f;
+	obs->audio.master_volume = volume;
+	obs->audio.master_volume_set = true;
+}
+
+float obs_get_master_volume(void)
+{
+	return obs && obs->audio.master_volume_set ? obs->audio.master_volume : 1.0f;
+}
+
+void obs_get_master_peak(float peak[2])
+{
+	peak[0] = peak[1] = 0.0f;
+	if (!obs)
+		return;
+	/* max since the previous read; a peak landing between the two lines is kept for the next */
+	for (int ch = 0; ch < 2; ch++) {
+		peak[ch] = obs->audio.master_peak[ch];
+		obs->audio.master_peak[ch] = 0.0f;
+	}
+}
+
+bool obs_monitor_solo_active(void)
+{
+	return obs && os_atomic_load_long(&obs->audio.monitor_solo_count) > 0;
 }

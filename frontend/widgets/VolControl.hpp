@@ -8,6 +8,9 @@
 #include <vector>
 
 class OBSSourceLabel;
+class TapeLabel;
+class LampKey;
+class ConsoleScale;
 class VolumeMeter;
 class VolumeSlider;
 class MuteCheckBox;
@@ -20,7 +23,11 @@ class VolControl : public QFrame {
 private:
 	OBSSource source;
 	std::vector<OBSSignal> sigs;
-	OBSSourceLabel *nameLabel;
+	TapeLabel *nameLabel;
+	QLabel *typeLabel = nullptr;   /* source type id under the tape */
+	QLabel *numberLabel = nullptr; /* channel number 01, 02, ... */
+	LampKey *muteKey = nullptr;
+	LampKey *soloKey = nullptr;
 	QLabel *volLabel;
 	VolumeMeter *volMeter;
 	VolumeSlider *slider;
@@ -64,6 +71,8 @@ private slots:
 	void RefreshBusSends();
 
 	void SetMuted(bool checked);
+	void MuteKeyClicked(bool checked);
+	void SoloKeyClicked(bool checked);
 	void MonitorClicked(bool checked);
 	void SliderChanged(int vol);
 	void updateText();
@@ -99,4 +108,5 @@ public:
 	void refreshColors();
 	void UpdateMonitorButton();
 	inline bool IsVertical() const { return vertical; }
+	void SetChannelNumber(int number);
 };

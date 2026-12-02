@@ -1213,6 +1213,7 @@ void OBSBasic::OBSInit()
 #endif
 	TimedCheckForUpdates();
 
+	SetupConsoleMixer();
 	ToggleMixerLayout(config_get_bool(App()->GetUserConfig(), "BasicWindow", "VerticalVolControl"));
 
 	if (config_get_bool(activeConfiguration, "General", "OpenStatsOnStartup"))

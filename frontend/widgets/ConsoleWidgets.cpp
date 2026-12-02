@@ -1,0 +1,728 @@
+/******************************************************************************
+    StudioPulse "vintage console" mixer parts.
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 2 of the License, or
+    (at your option) any later version.
+******************************************************************************/
+#include "ConsoleWidgets.hpp"
+#include "VolumeMeter.hpp" /* FADER_PRECISION */
+
+#include <OBSApp.hpp>
+
+#include <util/config-file.h>
+#include <util/platform.h>
+
+#include <QDateTime>
+#include <QLinearGradient>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
+#include <QRadialGradient>
+#include <QWheelEvent>
+
+#include <cmath>
+
+#include "moc_ConsoleWidgets.cpp"
+
+/* ------------------------------------------------------------------------------------------ */
+/* law, colours, fonts                                                                        */
+
+namespace Console {
+
+static const double kPts[][2] = {{0, 1.0}, {-5, .86}, {-10, .72}, {-20, .50}, {-30, .34}, {-40, .21}, {-60, .05}};
+static constexpr int kN = sizeof(kPts) / sizeof(kPts[0]);
+
+double DbToPos(double db)
+{
+	if (std::isinf(db) && db < 0)
+		return 0.0;
+	if (db >= 0.0)
+		return 1.0;
+	if (db <= -60.0)
+		return std::max(0.0, .05 * (1.0 - (-60.0 - db) / 30.0));
+	for (int i = 0; i < kN - 1; i++) {
+		const double d0 = kPts[i][0], p0 = kPts[i][1], d1 = kPts[i + 1][0], p1 = kPts[i + 1][1];
+		if (db <= d0 && db >= d1)
+			return p1 + (db - d1) / (d0 - d1) * (p0 - p1);
+	}
+	return 1.0;
+}
+
+double PosToDb(double p)
+{
+	if (p <= 0.004)
+		return -INFINITY;
+	if (p < .05)
+		return -60.0 - (1.0 - p / .05) * 30.0;
+	if (p >= 1.0)
+		return 0.0;
+	for (int i = 0; i < kN - 1; i++) {
+		const double d0 = kPts[i][0], p0 = kPts[i][1], d1 = kPts[i + 1][0], p1 = kPts[i + 1][1];
+		if (p <= p0 && p >= p1)
+			return d1 + (p - p1) / (p0 - p1) * (d0 - d1);
+	}
+	return 0.0;
+}
+
+QString FormatDb(double db)
+{
+	if (std::isinf(db) || db < -90.0)
+		return QString::fromUtf8("-∞");
+	if (db > -0.05)
+		return "0.0";
+	return QString::number(db, 'f', 1);
+}
+
+static QColor Seg(double db, bool lit)
+{
+	if (db >= -9.0)
+		return lit ? QColor(0xff, 0x5a, 0x3c) : QColor(0x3a, 0x17, 0x12);
+	if (db >= -20.0)
+		return lit ? QColor(0xff, 0xc2, 0x3d) : QColor(0x3a, 0x2c, 0x10);
+	return lit ? QColor(0x7d, 0xff, 0x8a) : QColor(0x12, 0x30, 0x1a);
+}
+
+void PaintLedMeter(QPainter &p, const QRect &r, int n, const float *level, const float *peak, Qt::Orientation o,
+		   bool dim)
+{
+	p.fillRect(r, QColor(0x07, 0x08, 0x0a));
+	if (n < 1)
+		return;
+	const bool horiz = o == Qt::Horizontal;
+	const int along = horiz ? r.width() : r.height();
+	const int across = horiz ? r.height() : r.width();
+	const int pad = 1, gap = 1, seg = 3;
+	const int bw = std::max(1, (across - pad * 2 - gap * (n - 1)) / n);
+	const int segN = std::max(1, (along - pad * 2) / seg);
+	for (int c = 0; c < n; c++) {
+		const double lp = dim ? 0.0 : DbToPos(level[c]);
+		const double pp = dim ? 0.0 : DbToPos(peak[c]);
+		const int pk = std::min(segN - 1, (int)std::floor(pp * segN));
+		for (int i = 0; i < segN; i++) {
+			const double db = PosToDb((i + .5) / segN);
+			const bool lit = (i + 1) / double(segN) <= lp + 0.0001 || (i == pk && pp > 0.02);
+			const int a = pad + i * seg, b = pad + c * (bw + gap);
+			QRect s = horiz ? QRect(r.left() + a, r.top() + b, seg - 1, bw)
+					: QRect(r.left() + b, r.bottom() - a - seg + 2, bw, seg - 1);
+			p.fillRect(s, Seg(db, lit));
+		}
+	}
+}
+
+QFont LabelFont(qreal px, int weight)
+{
+	QFont f("Barlow Condensed");
+	f.setPixelSize(std::max(1, (int)std::round(px)));
+	f.setWeight(QFont::Weight(weight));
+	return f;
+}
+
+QFont MonoFont(qreal px, int weight)
+{
+	QFont f("IBM Plex Mono");
+	f.setStyleHint(QFont::Monospace);
+	f.setPixelSize(std::max(1, (int)std::round(px)));
+	f.setWeight(QFont::Weight(weight));
+	return f;
+}
+
+/* fader slot + ticks + metal cap */
+static void PaintFader(QPainter &p, const QRect &r, Qt::Orientation o, double pos, bool master, bool drag)
+{
+	p.setRenderHint(QPainter::Antialiasing, true);
+	const bool horiz = o == Qt::Horizontal;
+	/* slot */
+	QRect slot = horiz ? QRect(r.left() + kPad, r.center().y() - 2, r.width() - 2 * kPad, 4)
+			   : QRect(r.center().x() - 2, r.top() + kPad, 4, r.height() - 2 * kPad);
+	p.fillRect(slot, QColor(0x05, 0x05, 0x06));
+	p.setPen(QColor(255, 255, 255, 30));
+	if (horiz)
+		p.drawLine(slot.bottomLeft() + QPoint(0, 1), slot.bottomRight() + QPoint(0, 1));
+	else
+		p.drawLine(slot.topRight() + QPoint(1, 0), slot.bottomRight() + QPoint(1, 0));
+	/* ticks at the scale marks */
+	for (double d : {0.0, -5.0, -10.0, -20.0, -30.0, -40.0}) {
+		const double t = DbToPos(d);
+		p.setPen(QColor(255, 255, 255, d == 0.0 ? 90 : 31));
+		if (horiz) {
+			const int x = r.left() + kPad + (int)std::round(t * (r.width() - 2 * kPad));
+			p.drawLine(x, r.top() + 2, x, r.bottom() - 2);
+		} else {
+			const int y = r.top() + kPad + (int)std::round((1.0 - t) * (r.height() - 2 * kPad));
+			p.drawLine(r.left() + 3, y, r.right() - 3, y);
+		}
+	}
+	/* cap */
+	const int cw = horiz ? 18 : std::min(r.width() - 4, master ? 34 : 28);
+	const int ch = horiz ? std::min(r.height() - 2, 36) : std::clamp(r.height() / 3, 18, 42);
+	QRectF cap;
+	if (horiz) {
+		const double x = r.left() + kPad + pos * (r.width() - 2 * kPad);
+		cap = QRectF(x - ch / 2.0, r.center().y() - cw / 2.0 + 0.5, ch, cw);
+	} else {
+		const double y = r.top() + kPad + (1.0 - pos) * (r.height() - 2 * kPad);
+		cap = QRectF(r.center().x() - cw / 2.0 + 0.5, y - ch / 2.0, cw, ch);
+	}
+	/* drop shadow */
+	p.setPen(Qt::NoPen);
+	p.setBrush(QColor(0, 0, 0, 120));
+	p.drawRoundedRect(cap.translated(0, 4).adjusted(1, 2, -1, 2), 3, 3);
+	QLinearGradient g(horiz ? cap.topLeft() : cap.topLeft(), horiz ? cap.bottomLeft() : cap.topRight());
+	const int lift = drag ? 18 : 0;
+	g.setColorAt(0.0, QColor(0x26 + lift, 0x28 + lift, 0x2b + lift));
+	g.setColorAt(0.3, QColor(0x4b + lift, 0x4f + lift, 0x54 + lift));
+	g.setColorAt(0.7, QColor(0x3b + lift, 0x3e + lift, 0x42 + lift));
+	g.setColorAt(1.0, QColor(0x1d + lift, 0x1f + lift, 0x21 + lift));
+	p.setBrush(g);
+	p.setPen(QPen(QColor(0, 0, 0), 1));
+	p.drawRoundedRect(cap, 3, 3);
+	/* ribs */
+	p.setRenderHint(QPainter::Antialiasing, false);
+	const QRect ci = cap.toRect().adjusted(2, 2, -2, -2);
+	if (horiz) {
+		for (int x = ci.left() + 2; x < ci.right() - 1; x += 5) {
+			p.setPen(QColor(0, 0, 0, 90));
+			p.drawLine(x, ci.top(), x, ci.bottom());
+			p.setPen(QColor(255, 255, 255, 20));
+			p.drawLine(x + 1, ci.top(), x + 1, ci.bottom());
+		}
+	} else {
+		for (int y = ci.top() + 2; y < ci.bottom() - 1; y += 5) {
+			p.setPen(QColor(0, 0, 0, 90));
+			p.drawLine(ci.left(), y, ci.right(), y);
+			p.setPen(QColor(255, 255, 255, 20));
+			p.drawLine(ci.left(), y + 1, ci.right(), y + 1);
+		}
+	}
+	/* centre line: ivory (master: red with a glow) */
+	const QColor line = master ? QColor(0xf1, 0x45, 0x3b) : QColor(0xeb, 0xe1, 0xc8);
+	QRectF cl = horiz ? QRectF(cap.center().x() - 1, cap.top() + 2, 2, cap.height() - 4)
+			  : QRectF(cap.left() + 2, cap.center().y() - 1, cap.width() - 4, 2);
+	if (master) {
+		QColor glow = line;
+		glow.setAlpha(80);
+		p.fillRect(cl.adjusted(horiz ? -2 : 0, horiz ? 0 : -2, horiz ? 2 : 0, horiz ? 0 : 2), glow);
+	}
+	p.fillRect(cl, line);
+}
+
+} // namespace Console
+
+using namespace Console;
+
+ConsoleBus *ConsoleBus::Get()
+{
+	static ConsoleBus bus;
+	return &bus;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* scale                                                                                      */
+
+ConsoleScale::ConsoleScale(Qt::Orientation o, QWidget *parent) : QWidget(parent), orient(o)
+{
+	setAttribute(Qt::WA_TransparentForMouseEvents);
+	if (o == Qt::Vertical)
+		setFixedWidth(20);
+	else
+		setFixedHeight(11);
+}
+
+QSize ConsoleScale::sizeHint() const
+{
+	return orient == Qt::Vertical ? QSize(20, 120) : QSize(160, 11);
+}
+
+void ConsoleScale::paintEvent(QPaintEvent *)
+{
+	QPainter p(this);
+	p.setRenderHint(QPainter::TextAntialiasing);
+	p.setFont(LabelFont(orient == Qt::Vertical ? 10 : 9.5, 600));
+	p.setPen(QColor(0xa9, 0xa4, 0x9b));
+	const double marks[] = {0, -5, -10, -20, -30, -40, -INFINITY};
+	for (double d : marks) {
+		const double t = DbToPos(d);
+		const QString s = std::isinf(d) ? QString::fromUtf8("∞") : QString::number((int)std::abs(d));
+		if (orient == Qt::Vertical) {
+			const int y = kPad + (int)std::round((1.0 - t) * (height() - 2 * kPad));
+			p.drawText(QRect(0, y - 7, width() - 2, 14), Qt::AlignRight | Qt::AlignVCenter, s);
+		} else {
+			const int x = kPad + (int)std::round(t * (width() - 2 * kPad));
+			p.drawText(QRect(x - 12, 0, 24, height()), Qt::AlignCenter, s);
+		}
+	}
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* fader                                                                                      */
+
+ConsoleFader::ConsoleFader(obs_fader_t *fader, Qt::Orientation o, bool master_, QWidget *parent)
+	: VolumeSlider(fader, o, parent),
+	  master(master_)
+{
+	setMinimum(0);
+	setMaximum(int(FADER_PRECISION));
+	setToolTip(QTStr("Console.FaderTip"));
+	setFocusPolicy(Qt::StrongFocus);
+	setAttribute(Qt::WA_OpaquePaintEvent, false);
+	if (o == Qt::Vertical)
+		setFixedWidth(master ? 40 : 34);
+	else
+		setFixedHeight(20);
+}
+
+QSize ConsoleFader::sizeHint() const
+{
+	return orientation() == Qt::Vertical ? QSize(master ? 40 : 34, 160) : QSize(200, 20);
+}
+
+QSize ConsoleFader::minimumSizeHint() const
+{
+	return orientation() == Qt::Vertical ? QSize(master ? 40 : 34, 40) : QSize(160, 20);
+}
+
+void ConsoleFader::paintEvent(QPaintEvent *)
+{
+	QPainter p(this);
+	PaintFader(p, rect(), orientation(), double(value()) / FADER_PRECISION, master, dragging);
+	if (hasFocus()) {
+		p.setRenderHint(QPainter::Antialiasing, false);
+		p.setPen(QColor(0xf8, 0xac, 0x3d, 70));
+		p.drawRect(rect().adjusted(0, 0, -1, -1));
+	}
+}
+
+int ConsoleFader::PosFromPoint(const QPointF &pt) const
+{
+	double t;
+	if (orientation() == Qt::Horizontal)
+		t = (pt.x() - kPad) / double(std::max(1, width() - 2 * kPad));
+	else
+		t = 1.0 - (pt.y() - kPad) / double(std::max(1, height() - 2 * kPad));
+	t = std::clamp(t, 0.0, 1.0);
+	return int(std::round(t * FADER_PRECISION));
+}
+
+void ConsoleFader::mousePressEvent(QMouseEvent *e)
+{
+	if (e->button() != Qt::LeftButton) {
+		e->ignore();
+		return;
+	}
+	dragging = true;
+	setSliderDown(true);
+	setValue(PosFromPoint(e->position()));
+	update();
+	e->accept();
+}
+
+void ConsoleFader::mouseMoveEvent(QMouseEvent *e)
+{
+	if (!dragging) {
+		e->ignore();
+		return;
+	}
+	setValue(PosFromPoint(e->position()));
+	e->accept();
+}
+
+void ConsoleFader::mouseReleaseEvent(QMouseEvent *e)
+{
+	if (dragging) {
+		dragging = false;
+		setSliderDown(false);
+		update();
+	}
+	e->accept();
+}
+
+void ConsoleFader::mouseDoubleClickEvent(QMouseEvent *e)
+{
+	setValue(int(FADER_PRECISION)); /* 0 dB */
+	e->accept();
+}
+
+void ConsoleFader::wheelEvent(QWheelEvent *e)
+{
+	const int steps = e->angleDelta().y() / 120;
+	if (!steps) {
+		e->ignore();
+		return;
+	}
+	setValue(std::clamp(value() + int(steps * 0.02 * FADER_PRECISION), 0, int(FADER_PRECISION)));
+	e->accept();
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* scribble tape                                                                              */
+
+TapeLabel::TapeLabel(const obs_source_t *source, QWidget *parent) : OBSSourceLabel(source, parent)
+{
+	setFixedHeight(24);
+}
+
+void TapeLabel::paintEvent(QPaintEvent *)
+{
+	QPainter p(this);
+	p.setRenderHint(QPainter::Antialiasing);
+	p.setRenderHint(QPainter::TextAntialiasing);
+	const QRectF r = QRectF(rect()).adjusted(1.5, 1.5, -1.5, -1.5);
+	p.translate(r.center());
+	p.rotate(tilt);
+	p.translate(-r.center());
+	/* tape body */
+	p.setPen(QPen(QColor(0, 0, 0, 90), 1));
+	p.setBrush(QColor(0xeb, 0xe1, 0xc8));
+	p.drawRoundedRect(r, 2, 2);
+	QLinearGradient gloss(r.topLeft(), r.bottomLeft());
+	gloss.setColorAt(0.0, QColor(255, 255, 255, 90));
+	gloss.setColorAt(0.4, QColor(255, 255, 255, 0));
+	p.setPen(Qt::NoPen);
+	p.setBrush(gloss);
+	p.drawRoundedRect(r, 2, 2);
+	/* name */
+	p.setFont(LabelFont(12.5, 600));
+	p.setPen(QColor(0x30, 0x27, 0x1f));
+	const QRectF tr = r.adjusted(5, 0, -5, 0);
+	const QString t = p.fontMetrics().elidedText(text(), Qt::ElideRight, int(tr.width()));
+	p.drawText(tr, (alignLeft ? Qt::AlignLeft : Qt::AlignHCenter) | Qt::AlignVCenter, t);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* lamp keys                                                                                  */
+
+LampKey::LampKey(Kind k, const QString &text, QWidget *parent) : QPushButton(text, parent), kind(k)
+{
+	setCheckable(true);
+	setAutoDefault(false);
+	setFocusPolicy(Qt::TabFocus);
+	setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+}
+
+void LampKey::paintEvent(QPaintEvent *)
+{
+	QPainter p(this);
+	p.setRenderHint(QPainter::Antialiasing);
+	const bool on = isChecked();
+	const bool down = isDown();
+	QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -2.5);
+	if (down)
+		r.translate(0, 1);
+	/* bottom edge */
+	p.setPen(Qt::NoPen);
+	p.setBrush(QColor(0x0d, 0x0e, 0x10));
+	p.drawRoundedRect(r.translated(0, 2), 2, 2);
+	QColor text;
+	if (on) {
+		QColor c0, c1;
+		switch (kind) {
+		case Mute:
+			c0 = QColor(0xff, 0x7a, 0x62);
+			c1 = QColor(0xa8, 0x2a, 0x1e);
+			text = QColor(0xff, 0xf3, 0xee);
+			break;
+		case Solo:
+			c0 = QColor(0xff, 0xd8, 0x8a);
+			c1 = QColor(0xc9, 0x8a, 0x2c);
+			text = QColor(0x2b, 0x1a, 0x03);
+			break;
+		default:
+			c0 = QColor(0xa6, 0xf2, 0xa8);
+			c1 = QColor(0x3e, 0x9e, 0x4a);
+			text = QColor(0x0f, 0x24, 0x14);
+			break;
+		}
+		QRadialGradient g(r.center().x(), r.top() + r.height() * 0.35, r.width() * 0.8);
+		g.setColorAt(0, c0);
+		g.setColorAt(1, c1);
+		p.setBrush(g);
+		p.setPen(QPen(QColor(0, 0, 0, 160), 1));
+		p.drawRoundedRect(r, 2, 2);
+		/* glow halo inside the key edge */
+		QColor glow = c0;
+		glow.setAlpha(70);
+		p.setPen(QPen(glow, 2));
+		p.setBrush(Qt::NoBrush);
+		p.drawRoundedRect(r.adjusted(1, 1, -1, -1), 2, 2);
+	} else {
+		QLinearGradient g(r.topLeft(), r.bottomLeft());
+		g.setColorAt(0, QColor(0x3d, 0x41, 0x46));
+		g.setColorAt(1, QColor(0x27, 0x29, 0x2d));
+		p.setBrush(g);
+		p.setPen(QPen(QColor(0, 0, 0), 1));
+		p.drawRoundedRect(r, 2, 2);
+		p.setPen(QColor(255, 255, 255, 35));
+		p.drawLine(QPointF(r.left() + 2, r.top() + 1), QPointF(r.right() - 2, r.top() + 1));
+		text = isEnabled() ? QColor(0x9a, 0xa0, 0xa6) : QColor(0x5d, 0x64, 0x69);
+	}
+	p.setPen(text);
+	p.setFont(LabelFont(10.5, 700));
+	p.drawText(r, Qt::AlignCenter, this->text());
+	if (hasFocus()) {
+		p.setPen(QPen(QColor(0xf8, 0xac, 0x3d, 120), 1));
+		p.setBrush(Qt::NoBrush);
+		p.drawRoundedRect(r.adjusted(1, 1, -1, -1), 2, 2);
+	}
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* master strip                                                                               */
+
+MasterStrip::MasterStrip(QWidget *parent) : QWidget(parent)
+{
+	setObjectName("consoleMaster");
+	setAttribute(Qt::WA_OpaquePaintEvent);
+	muteKey = new LampKey(LampKey::Mute, QTStr("Console.Mute"), this);
+	connect(muteKey, &QPushButton::toggled, this, [this](bool on) {
+		muted = on;
+		Apply();
+		Save();
+		update();
+	});
+
+	config_t *cfg = App()->GetUserConfig();
+	volDb = config_has_user_value(cfg, "StudioPulse", "MasterVolumeDb")
+			? config_get_double(cfg, "StudioPulse", "MasterVolumeDb")
+			: 0.0;
+	if (volDb < -95.0)
+		volDb = -INFINITY;
+	muted = config_get_bool(cfg, "StudioPulse", "MasterMuted");
+	muteKey->setChecked(muted);
+	Apply();
+
+	setToolTip(QTStr("Console.MasterTip"));
+	timer.setInterval(16);
+	connect(&timer, &QTimer::timeout, this, &MasterStrip::Tick);
+	timer.start();
+	SetOrientation(Qt::Vertical);
+}
+
+void MasterStrip::SetOrientation(Qt::Orientation o)
+{
+	orient = o;
+	if (o == Qt::Vertical) {
+		setFixedWidth(112);
+		setMinimumHeight(kMinStripHeight);
+		setMaximumHeight(QWIDGETSIZE_MAX);
+		muteKey->setFixedSize(92, 24);
+	} else {
+		setFixedHeight(54);
+		setMinimumWidth(0);
+		setMaximumWidth(QWIDGETSIZE_MAX);
+		muteKey->setFixedSize(58, 22);
+	}
+	DoLayout();
+	update();
+}
+
+void MasterStrip::SetPfl(bool) {}
+
+void MasterStrip::Apply()
+{
+	const double gain = muted || std::isinf(volDb) ? 0.0 : std::pow(10.0, volDb / 20.0);
+	obs_set_master_volume((float)gain);
+}
+
+void MasterStrip::Save()
+{
+	config_t *cfg = App()->GetUserConfig();
+	config_set_double(cfg, "StudioPulse", "MasterVolumeDb", std::isinf(volDb) ? -100.0 : volDb);
+	config_set_bool(cfg, "StudioPulse", "MasterMuted", muted);
+}
+
+void MasterStrip::Tick()
+{
+	float pk[2];
+	obs_get_master_peak(pk);
+	const qint64 now = QDateTime::currentMSecsSinceEpoch();
+	for (int c = 0; c < 2; c++) {
+		const float db = pk[c] > 0.0f ? 20.0f * std::log10(pk[c]) : -120.0f;
+		/* attack fast, release slow (per ~16 ms frame), like the strips */
+		const float k = db > level[c] ? 0.45f : 0.08f;
+		level[c] += (db - level[c]) * k;
+		if (db >= peak[c]) {
+			peak[c] = db;
+			peakTime[c] = now;
+		} else if (now - peakTime[c] > 1400) {
+			peak[c] -= 0.9f;
+		}
+	}
+	update(meterRect[0].united(meterRect[1]));
+}
+
+void MasterStrip::DoLayout()
+{
+	const int W = width(), H = height();
+	if (orient == Qt::Vertical) {
+		tapeRect = QRect((W - 92) / 2, 8, 92, 24);
+		const int zoneTop = tapeRect.bottom() + 7 + 11 + 4;
+		const int zoneBottom = H - 8 - 12 - 7 - 26 - 7 - 20 - 7 - 4;
+		const int zw = 20 + 2 + 12 + 2 + 12 + 2 + 40;
+		int x = (W - zw) / 2;
+		scaleRect = QRect(x, zoneTop, 20, zoneBottom - zoneTop);
+		x += 22;
+		meterRect[0] = QRect(x, zoneTop + kPad, 12, zoneBottom - zoneTop - 2 * kPad);
+		x += 14;
+		meterRect[1] = QRect(x, zoneTop + kPad, 12, zoneBottom - zoneTop - 2 * kPad);
+		x += 14;
+		faderRect = QRect(x, zoneTop, 40, zoneBottom - zoneTop);
+		readoutRect = QRect((W - 92) / 2, zoneBottom + 4 + 7, 92, 20);
+		muteKey->move((W - 92) / 2, readoutRect.bottom() + 8);
+		numberRect = QRect(0, H - 8 - 12, W, 12);
+	} else {
+		/* number · tape · [L R meters / fader / scale] · readout · MUTE */
+		const int cy = H / 2;
+		numberRect = QRect(10, 0, 22, H);
+		tapeRect = QRect(42, cy - 11, 118, 22);
+		const int x0 = tapeRect.right() + 10;
+		const int x1 = W - 10 - 58 - 10 - 58 - 10;
+		meterRect[0] = QRect(x0 + kPad, 7, std::max(10, x1 - x0 - 2 * kPad), 7);
+		meterRect[1] = QRect(x0 + kPad, 15, std::max(10, x1 - x0 - 2 * kPad), 7);
+		faderRect = QRect(x0, 22, std::max(20, x1 - x0), 20);
+		scaleRect = QRect(x0, 42, std::max(20, x1 - x0), 11);
+		readoutRect = QRect(x1 + 10, cy - 10, 58, 20);
+		muteKey->move(readoutRect.right() + 11, cy - 11);
+	}
+}
+
+void MasterStrip::resizeEvent(QResizeEvent *)
+{
+	DoLayout();
+}
+
+void MasterStrip::paintEvent(QPaintEvent *)
+{
+	QPainter p(this);
+	/* panel */
+	QLinearGradient bg(0, 0, orient == Qt::Vertical ? 0 : width(), orient == Qt::Vertical ? height() : 0);
+	bg.setColorAt(0, QColor(0x2e, 0x3a, 0x42));
+	bg.setColorAt(1, QColor(0x25, 0x30, 0x37));
+	p.fillRect(rect(), bg);
+	p.fillRect(orient == Qt::Vertical ? QRect(0, 0, 2, height()) : QRect(0, 0, width(), 2),
+		   QColor(0x07, 0x08, 0x0a));
+
+	/* tape */
+	p.save();
+	p.setRenderHint(QPainter::Antialiasing);
+	p.setPen(QPen(QColor(0, 0, 0, 90), 1));
+	p.setBrush(QColor(0xef, 0xca, 0x9f));
+	p.drawRoundedRect(QRectF(tapeRect).adjusted(0.5, 0.5, -0.5, -0.5), 2, 2);
+	p.setPen(QColor(0x30, 0x27, 0x1f));
+	p.setFont(LabelFont(12.5, 700));
+	p.drawText(tapeRect.adjusted(6, 0, -6, 0),
+		   orient == Qt::Vertical ? Qt::AlignCenter : Qt::AlignLeft | Qt::AlignVCenter,
+		   QTStr("Console.Master"));
+	p.restore();
+
+	if (orient == Qt::Vertical) {
+		p.setPen(QColor(0x6b, 0x73, 0x78));
+		p.setFont(MonoFont(9.5));
+		const QRect lr = meterRect[0].united(meterRect[1]);
+		p.drawText(QRect(lr.left() - 10, tapeRect.bottom() + 7, lr.width() + 20, 11), Qt::AlignCenter,
+			   QString::fromUtf8("L · R"));
+		/* scale */
+		p.setFont(LabelFont(10, 600));
+		p.setPen(QColor(0xa9, 0xa4, 0x9b));
+		for (double d : {0.0, -5.0, -10.0, -20.0, -30.0, -40.0, (double)-INFINITY}) {
+			const int y = scaleRect.top() + kPad +
+				      (int)std::round((1.0 - DbToPos(d)) * (scaleRect.height() - 2 * kPad));
+			p.drawText(QRect(scaleRect.left(), y - 7, scaleRect.width() - 2, 14),
+				   Qt::AlignRight | Qt::AlignVCenter,
+				   std::isinf(d) ? QString::fromUtf8("∞") : QString::number((int)std::abs(d)));
+		}
+	} else {
+		p.setFont(LabelFont(9.5, 600));
+		p.setPen(QColor(0xa9, 0xa4, 0x9b));
+		for (double d : {0.0, -5.0, -10.0, -20.0, -30.0, -40.0, (double)-INFINITY}) {
+			const int x =
+				scaleRect.left() + kPad + (int)std::round(DbToPos(d) * (scaleRect.width() - 2 * kPad));
+			p.drawText(QRect(x - 12, scaleRect.top(), 24, scaleRect.height()), Qt::AlignCenter,
+				   std::isinf(d) ? QString::fromUtf8("∞") : QString::number((int)std::abs(d)));
+		}
+	}
+
+	/* meters */
+	for (int c = 0; c < 2; c++)
+		PaintLedMeter(p, meterRect[c], 1, &level[c], &peak[c], orient, false);
+
+	/* fader */
+	PaintFader(p, faderRect, orient, DbToPos(volDb), true, dragging);
+	p.setRenderHint(QPainter::Antialiasing, false);
+
+	/* readout */
+	p.fillRect(readoutRect, QColor(0x0b, 0x07, 0x05));
+	p.setPen(QColor(0, 0, 0));
+	p.drawRect(readoutRect.adjusted(0, 0, -1, -1));
+	if (muted) {
+		p.setPen(QColor(0xf1, 0x45, 0x3b));
+		p.setFont(MonoFont(11.5, 500));
+		p.drawText(readoutRect, Qt::AlignCenter, "MUTE");
+	} else {
+		p.setPen(QColor(0xf8, 0xac, 0x3d));
+		p.setFont(MonoFont(11.5, 500));
+		p.drawText(readoutRect, Qt::AlignCenter, FormatDb(volDb) + (orient == Qt::Vertical ? " dB" : ""));
+	}
+
+	/* number */
+	p.setPen(QColor(0x6b, 0x73, 0x78));
+	p.setFont(LabelFont(12, 700));
+	p.drawText(numberRect, Qt::AlignCenter, "MST");
+}
+
+void MasterStrip::SetFromPoint(const QPointF &pt)
+{
+	double t;
+	if (orient == Qt::Horizontal)
+		t = (pt.x() - faderRect.left() - kPad) / double(std::max(1, faderRect.width() - 2 * kPad));
+	else
+		t = 1.0 - (pt.y() - faderRect.top() - kPad) / double(std::max(1, faderRect.height() - 2 * kPad));
+	volDb = PosToDb(std::clamp(t, 0.0, 1.0));
+	Apply();
+	update();
+}
+
+void MasterStrip::mousePressEvent(QMouseEvent *e)
+{
+	if (e->button() == Qt::LeftButton && faderRect.adjusted(-4, 0, 4, 0).contains(e->position().toPoint())) {
+		dragging = true;
+		SetFromPoint(e->position());
+	}
+}
+
+void MasterStrip::mouseMoveEvent(QMouseEvent *e)
+{
+	if (dragging)
+		SetFromPoint(e->position());
+}
+
+void MasterStrip::mouseReleaseEvent(QMouseEvent *)
+{
+	if (dragging) {
+		dragging = false;
+		Save();
+		update();
+	}
+}
+
+void MasterStrip::mouseDoubleClickEvent(QMouseEvent *e)
+{
+	if (faderRect.adjusted(-4, 0, 4, 0).contains(e->position().toPoint())) {
+		volDb = 0.0;
+		Apply();
+		Save();
+		update();
+	}
+}
+
+void MasterStrip::wheelEvent(QWheelEvent *e)
+{
+	const int steps = e->angleDelta().y() / 120;
+	if (!steps)
+		return;
+	volDb = PosToDb(std::clamp(DbToPos(volDb) + steps * 0.02, 0.0, 1.0));
+	Apply();
+	Save();
+	update();
+}

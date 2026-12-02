@@ -1628,6 +1628,12 @@ private:
 	void StoreMixerOrder();
 	void ToggleVolControlLayout();
 	void ToggleMixerLayout(bool vertical);
+	/* StudioPulse console: master strip pinned beside the strips, PFL lamp and orientation keys */
+	void SetupConsoleMixer();
+	QPointer<class MasterStrip> masterStrip;
+	QPointer<QBoxLayout> mixerBodyLayout;
+	QPointer<QLabel> pflLamp;
+	QPointer<QPushButton> orientVert, orientHorz;
 
 private slots:
 	void HideAudioControl();

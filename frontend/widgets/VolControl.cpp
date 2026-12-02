@@ -1,5 +1,6 @@
 #include "VolControl.hpp"
 #include "VolumeMeter.hpp"
+#include "ConsoleWidgets.hpp"
 #include "OBSBasic.hpp"
 
 #include <components/MuteCheckBox.hpp>
@@ -112,7 +113,8 @@ void VolControl::OBSVolumeMuted(void *data, calldata_t *calldata)
 void VolControl::VolumeChanged()
 {
 	slider->blockSignals(true);
-	slider->setValue((int)(obs_fader_get_deflection(obs_fader) * FADER_PRECISION));
+	/* console fader: position on the console fader law */
+	slider->setValue((int)std::round(Console::DbToPos(obs_fader_get_db(obs_fader)) * FADER_PRECISION));
 	slider->blockSignals(false);
 
 	updateText();
@@ -127,6 +129,9 @@ void VolControl::VolumeMuted(bool muted)
 		mute->setCheckState(newState);
 
 	volMeter->muted = muted || unassigned;
+	if (muteKey)
+		muteKey->setChecked(muted);
+	updateText();
 }
 
 void VolControl::OBSMixersOrMonitoringChanged(void *data, calldata_t *)
@@ -182,7 +187,7 @@ void VolControl::SliderChanged(int vol)
 {
 	float prev = obs_source_get_volume(source);
 
-	obs_fader_set_deflection(obs_fader, float(vol) / FADER_PRECISION);
+	obs_fader_set_db(obs_fader, (float)Console::PosToDb(double(vol) / FADER_PRECISION));
 	updateText();
 
 	auto undo_redo = [](const std::string &uuid, float val) {
@@ -200,17 +205,17 @@ void VolControl::SliderChanged(int vol)
 
 void VolControl::updateText()
 {
-	QString text;
-	float db = obs_fader_get_db(obs_fader);
-
-	if (db < -96.0f)
-		text = "-inf dB";
-	else
-		text = QString::number(db, 'f', 1).append(" dB");
-
-	volLabel->setText(text);
-
+	const float db = obs_fader_get_db(obs_fader);
 	bool muted = obs_source_muted(source);
+	/* console readout: "-3.0" / "-∞", red MUTE while muted */
+	volLabel->setText(muted ? QString("MUTE") : Console::FormatDb(db));
+	if (volLabel->property("muted").toBool() != muted) {
+		volLabel->setProperty("muted", muted);
+		volLabel->setStyleSheet(QString("QLabel { background: #0b0705; color: %1; border: 1px solid #000000; "
+						"border-radius: 2px; padding: 0px; }")
+						.arg(muted ? "#f1453b" : "#f8ac3d"));
+	}
+
 	const char *accTextLookup = muted ? "VolControl.SliderMuted" : "VolControl.SliderUnmuted";
 
 	QString sourceName = obs_source_get_name(source);
@@ -243,40 +248,54 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 	  vertical(vertical),
 	  contextMenu(nullptr)
 {
-	nameLabel = new OBSSourceLabel(source);
+	nameLabel = new TapeLabel(source);
 	volLabel = new QLabel();
 	mute = new MuteCheckBox();
+	mute->setVisible(false); /* state holder; the console MUTE key is the control */
 
 	volLabel->setObjectName("volLabel");
 	volLabel->setAlignment(Qt::AlignCenter);
-
-#ifdef __APPLE__
-	mute->setAttribute(Qt::WA_LayoutUsesWidgetRect);
-#endif
+	volLabel->setFont(Console::MonoFont(11.5, 500));
 
 	QString sourceName = obs_source_get_name(source);
 	setObjectName(sourceName);
 
 	if (showConfig) {
+		/* the console strip has no room for it: right-click opens the same menu */
 		config = new QPushButton(this);
-		config->setProperty("class", "icon-dots-vert");
-		config->setAutoDefault(false);
-
-		config->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-
-		config->setAccessibleName(QTStr("VolControl.Properties").arg(sourceName));
-
+		config->setVisible(false);
 		connect(config, &QAbstractButton::clicked, this, &VolControl::EmitConfigClicked);
 	}
 
-	/* Headphone button next to mute: monitoring on (monitor and output) / off. */
-	monitor = new QPushButton(this);
-	monitor->setCheckable(true);
-	monitor->setAutoDefault(false);
-	monitor->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+	/* console keys: MUTE (red), SOLO (amber, PFL), MON (green, monitoring on/off) */
+	muteKey = new LampKey(LampKey::Mute, QTStr("Console.Mute"), this);
+	soloKey = new LampKey(LampKey::Solo, QTStr("Console.Solo"), this);
+	auto *monKey = new LampKey(LampKey::Mon, QTStr("Console.Mon"), this);
+	monitor = monKey;
+	muteKey->setAccessibleName(QTStr("VolControl.Mute").arg(sourceName));
+	soloKey->setAccessibleName(QTStr("Console.SoloTip").arg(sourceName));
+	soloKey->setToolTip(QTStr("Console.SoloTip").arg(sourceName));
 	monitor->setAccessibleName(QTStr("VolControl.Monitor").arg(sourceName));
+	connect(muteKey, &QPushButton::clicked, this, &VolControl::MuteKeyClicked);
+	connect(soloKey, &QPushButton::clicked, this, &VolControl::SoloKeyClicked);
 	connect(monitor, &QPushButton::clicked, this, &VolControl::MonitorClicked);
-	monitor->setVisible(obs_audio_monitoring_available());
+	monitor->setEnabled(obs_audio_monitoring_available());
+	soloKey->setEnabled(obs_audio_monitoring_available());
+	soloKey->setChecked(obs_source_get_monitor_solo(source));
+
+	/* source type id under the tape (wasapi_input_capture -> wasapi_in ...) */
+	QString typeId = QString::fromUtf8(obs_source_get_unversioned_id(source));
+	typeId.replace("_capture", "").replace("_source", "").replace("_input", "_in").replace("_output", "_out");
+	typeLabel = new QLabel();
+	typeLabel->setFont(Console::MonoFont(9.5));
+	typeLabel->setStyleSheet("QLabel { color: #6b7378; background: transparent; }");
+	typeLabel->setAlignment(Qt::AlignCenter);
+	typeLabel->setText(QFontMetrics(typeLabel->font()).elidedText(typeId, Qt::ElideRight, 64));
+	typeLabel->setToolTip(QString::fromUtf8(obs_source_get_id(source)));
+	numberLabel = new QLabel("--");
+	numberLabel->setFont(Console::LabelFont(12, 700));
+	numberLabel->setStyleSheet("QLabel { color: #6b7378; background: transparent; }");
+	numberLabel->setAlignment(Qt::AlignCenter);
 
 	setAcceptDrops(true);
 
@@ -285,119 +304,124 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 	mainLayout->setSpacing(0);
 
 	if (vertical) {
-		QHBoxLayout *nameLayout = new QHBoxLayout;
-		QHBoxLayout *controlLayout = new QHBoxLayout;
-		QHBoxLayout *volLayout = new QHBoxLayout;
-		QFrame *meterFrame = new QFrame;
-		QHBoxLayout *meterLayout = new QHBoxLayout;
-
+		/* 68 px strip: tape, type, [scale | meter | fader], readout, MUTE SOLO, MON, sends, number */
 		volMeter = new VolumeMeter(nullptr, obs_volmeter, true);
-		slider = new VolumeSlider(obs_fader, Qt::Vertical);
-		slider->setLayoutDirection(Qt::LeftToRight);
-		slider->setDisplayTicks(true);
+		volMeter->setConsoleStyle(true);
+		volMeter->setFixedWidth(12);
+		volMeter->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
+		slider = new ConsoleFader(obs_fader, Qt::Vertical);
+		auto *scale = new ConsoleScale(Qt::Vertical);
 
-		nameLayout->setAlignment(Qt::AlignCenter);
-		meterLayout->setAlignment(Qt::AlignCenter);
-		controlLayout->setAlignment(Qt::AlignCenter);
-		volLayout->setAlignment(Qt::AlignCenter);
+		nameLabel->setFixedSize(60, 24);
+		typeLabel->setFixedHeight(11);
+		volLabel->setFixedSize(56, 20);
+		muteKey->setFixedSize(27, 24);
+		soloKey->setFixedSize(27, 24);
+		monitor->setFixedSize(58, 24);
 
-		meterFrame->setObjectName("volMeterFrame");
+		mainLayout->setContentsMargins(0, 8, 0, 8);
+		mainLayout->setSpacing(7);
+		mainLayout->addWidget(nameLabel, 0, Qt::AlignHCenter);
+		mainLayout->addWidget(typeLabel, 0, Qt::AlignHCenter);
 
-		nameLayout->setContentsMargins(0, 0, 0, 0);
-		nameLayout->setSpacing(0);
-		nameLayout->addWidget(nameLabel);
+		auto *zone = new QHBoxLayout;
+		zone->setContentsMargins(0, 4, 0, 4);
+		zone->setSpacing(2);
+		zone->addStretch(1);
+		zone->addWidget(scale);
+		/* the meter runs between the fader's track insets so levels line up with the scale */
+		auto *meterBox = new QVBoxLayout;
+		meterBox->setContentsMargins(0, Console::kPad, 0, Console::kPad);
+		meterBox->addWidget(volMeter);
+		zone->addLayout(meterBox);
+		zone->addWidget(slider);
+		zone->addStretch(1);
+		auto *zoneWidget = new QWidget;
+		zoneWidget->setLayout(zone);
+		zoneWidget->setMinimumHeight(120 + 8); /* design: fader zone at least 120 px (+ margins) */
+		mainLayout->addWidget(zoneWidget, 1);
 
-		controlLayout->setContentsMargins(0, 0, 0, 0);
-		controlLayout->setSpacing(0);
+		mainLayout->addWidget(volLabel, 0, Qt::AlignHCenter);
+		auto *keys = new QHBoxLayout;
+		keys->setContentsMargins(0, 0, 0, 0);
+		keys->setSpacing(4);
+		keys->addStretch(1);
+		keys->addWidget(muteKey);
+		keys->addWidget(soloKey);
+		keys->addStretch(1);
+		mainLayout->addLayout(keys);
+		mainLayout->addWidget(monitor, 0, Qt::AlignHCenter);
 
-		controlLayout->addWidget(monitor);
-		controlLayout->addWidget(mute);
-
-		if (showConfig) {
-			controlLayout->addWidget(config);
-		}
-
-		meterLayout->setContentsMargins(0, 0, 0, 0);
-		meterLayout->setSpacing(0);
-		meterLayout->addWidget(slider);
-		meterLayout->addWidget(volMeter);
-
-		meterFrame->setLayout(meterLayout);
-
-		volLayout->setContentsMargins(0, 0, 0, 0);
-		volLayout->setSpacing(0);
-		volLayout->addWidget(volLabel);
-		volLayout->addItem(new QSpacerItem(0, 0, QSizePolicy::MinimumExpanding, QSizePolicy::Minimum));
-
-		mainLayout->addItem(nameLayout);
-		mainLayout->addItem(volLayout);
-		mainLayout->addWidget(meterFrame);
-		mainLayout->addItem(controlLayout);
 		busBox = new QWidget(this);
 		auto *busLayout = new QVBoxLayout(busBox);
-		busLayout->setContentsMargins(2, 2, 2, 0);
+		busLayout->setContentsMargins(2, 0, 2, 0);
 		busLayout->setSpacing(2);
 		mainLayout->addWidget(busBox);
+		mainLayout->addWidget(numberLabel, 0, Qt::AlignHCenter);
 
 		volMeter->setFocusProxy(slider);
-
-		// Default size can cause clipping of long names in vertical layout.
-		QFont font = nameLabel->font();
-		QFontInfo info(font);
-		nameLabel->setFont(font);
-
-		setMaximumWidth(110);
+		setFixedWidth(68);
+		/* never squeeze the parts on top of each other: below this the mixer area scrolls */
+		setMinimumHeight(mainLayout->minimumSize().height());
 	} else {
-		QHBoxLayout *textLayout = new QHBoxLayout;
-		QHBoxLayout *controlLayout = new QHBoxLayout;
-		QFrame *meterFrame = new QFrame;
-		QVBoxLayout *meterLayout = new QVBoxLayout;
-		QVBoxLayout *buttonLayout = new QVBoxLayout;
-
+		/* 46 px row: number · tape · [meter / fader / scale] · readout · MUTE SOLO MON · sends */
 		volMeter = new VolumeMeter(nullptr, obs_volmeter, false);
-		volMeter->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Preferred);
+		volMeter->setConsoleStyle(true);
+		volMeter->setFixedHeight(9);
+		volMeter->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+		slider = new ConsoleFader(obs_fader, Qt::Horizontal);
+		auto *scale = new ConsoleScale(Qt::Horizontal);
 
-		slider = new VolumeSlider(obs_fader, Qt::Horizontal);
-		slider->setLayoutDirection(Qt::LeftToRight);
-		slider->setDisplayTicks(true);
+		nameLabel->setFixedSize(118, 22);
+		nameLabel->SetAlignLeft(true);
+		numberLabel->setFixedWidth(22);
+		volLabel->setFixedSize(58, 20);
+		muteKey->setFixedSize(40, 22);
+		soloKey->setFixedSize(40, 22);
+		monitor->setFixedSize(40, 22);
 
-		textLayout->setContentsMargins(0, 0, 0, 0);
-		textLayout->addWidget(nameLabel);
-		textLayout->addWidget(volLabel);
-		textLayout->setAlignment(nameLabel, Qt::AlignLeft);
-		textLayout->setAlignment(volLabel, Qt::AlignRight);
+		auto *row = new QHBoxLayout;
+		row->setContentsMargins(10, 2, 10, 2);
+		row->setSpacing(10);
+		row->addWidget(numberLabel);
+		auto *nameCol = new QVBoxLayout;
+		nameCol->setContentsMargins(0, 0, 0, 0);
+		nameCol->setSpacing(0);
+		nameCol->addWidget(nameLabel);
+		nameCol->addWidget(typeLabel, 0, Qt::AlignLeft);
+		typeLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+		row->addLayout(nameCol);
 
-		meterFrame->setObjectName("volMeterFrame");
-		meterFrame->setLayout(meterLayout);
+		auto *track = new QVBoxLayout;
+		track->setContentsMargins(0, 0, 0, 0);
+		track->setSpacing(0);
+		auto *meterBox = new QHBoxLayout;
+		meterBox->setContentsMargins(Console::kPad, 0, Console::kPad, 0);
+		meterBox->addWidget(volMeter);
+		track->addLayout(meterBox);
+		track->addWidget(slider);
+		track->addWidget(scale);
+		auto *trackWidget = new QWidget;
+		trackWidget->setLayout(track);
+		trackWidget->setMinimumWidth(160);
+		row->addWidget(trackWidget, 1);
 
-		meterLayout->setContentsMargins(0, 0, 0, 0);
-		meterLayout->setSpacing(0);
+		row->addWidget(volLabel);
+		auto *keys = new QHBoxLayout;
+		keys->setContentsMargins(0, 0, 0, 0);
+		keys->setSpacing(4);
+		keys->addWidget(muteKey);
+		keys->addWidget(soloKey);
+		keys->addWidget(monitor);
+		row->addLayout(keys);
 
-		meterLayout->addWidget(volMeter);
-		meterLayout->addWidget(slider);
-
-		buttonLayout->setContentsMargins(0, 0, 0, 0);
-		buttonLayout->setSpacing(0);
-
-		if (showConfig) {
-			buttonLayout->addWidget(config);
-		}
-		buttonLayout->addItem(new QSpacerItem(0, 0, QSizePolicy::Minimum, QSizePolicy::MinimumExpanding));
-		buttonLayout->addWidget(monitor);
-		buttonLayout->addWidget(mute);
-
-		controlLayout->addItem(buttonLayout);
-		controlLayout->addWidget(meterFrame);
-
-		mainLayout->addItem(textLayout);
-		mainLayout->addItem(controlLayout);
 		busBox = new QWidget(this);
 		auto *busLayout = new QHBoxLayout(busBox);
-		busLayout->setContentsMargins(0, 2, 0, 0);
+		busLayout->setContentsMargins(0, 0, 0, 0);
 		busLayout->setSpacing(4);
-		busLayout->addStretch(1);
-		mainLayout->addWidget(busBox);
+		row->addWidget(busBox);
 
+		mainLayout->addLayout(row);
 		volMeter->setFocusProxy(slider);
 	}
 
@@ -411,6 +435,7 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 	bool muted = obs_source_muted(source);
 	bool unassigned = IsSourceUnassigned(source);
 	mute->setCheckState(GetCheckState(muted, unassigned));
+	muteKey->setChecked(muted);
 	volMeter->muted = muted || unassigned;
 	mute->setAccessibleName(QTStr("VolControl.Mute").arg(sourceName));
 	obs_fader_add_callback(obs_fader, OBSVolumeChanged, this);
@@ -715,15 +740,48 @@ void VolControl::dropEvent(QDropEvent *event)
 void VolControl::paintEvent(QPaintEvent *event)
 {
 	QFrame::paintEvent(event);
+	QPainter p(this);
+	/* console strip separators: dark line + faint highlight */
+	if (vertical) {
+		p.fillRect(width() - 2, 0, 1, height(), QColor(0, 0, 0, 140));
+		p.fillRect(width() - 1, 0, 1, height(), QColor(255, 255, 255, 13));
+	} else {
+		p.fillRect(0, height() - 2, width(), 1, QColor(0, 0, 0, 140));
+		p.fillRect(0, height() - 1, width(), 1, QColor(255, 255, 255, 13));
+	}
 	if (!dropSide)
 		return;
-	QPainter p(this);
 	p.setPen(Qt::NoPen);
 	p.setBrush(palette().color(QPalette::Highlight));
 	if (vertical)
 		p.drawRect(dropSide < 0 ? 0 : width() - 3, 0, 3, height());
 	else
 		p.drawRect(0, dropSide < 0 ? 0 : height() - 3, width(), 3);
+}
+
+void VolControl::MuteKeyClicked(bool checked)
+{
+	mute->setCheckState(checked ? Qt::Checked : Qt::Unchecked);
+	SetMuted(checked);
+	updateText();
+}
+
+void VolControl::SoloKeyClicked(bool checked)
+{
+	/* PFL: while any channel is soloed, monitoring plays only the soloed ones; a soloed channel
+	 * that is not monitored yet gets MON so it can be heard */
+	obs_source_set_monitor_solo(source, checked);
+	if (checked && obs_source_get_monitoring_type(source) == OBS_MONITORING_TYPE_NONE) {
+		monitor->setChecked(true);
+		MonitorClicked(true);
+	}
+	emit ConsoleBus::Get() -> SoloChanged();
+}
+
+void VolControl::SetChannelNumber(int number)
+{
+	numberLabel->setText(QString("%1").arg(number, 2, 10, QChar('0')));
+	nameLabel->SetChannel(number - 1);
 }
 
 void VolControl::EnableSlider(bool enable)

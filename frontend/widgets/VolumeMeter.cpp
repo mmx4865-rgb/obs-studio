@@ -1,4 +1,5 @@
 #include "VolumeMeter.hpp"
+#include "ConsoleWidgets.hpp"
 
 #include <OBSApp.hpp>
 #include <utility/VolumeMeterTimer.hpp>
@@ -876,6 +877,21 @@ void VolumeMeter::paintEvent(QPaintEvent *event)
 
 	QPainter painter(this);
 
+	if (console) {
+		/* StudioPulse console: stereo LED bars on the fader law; peak-hold segment */
+		Q_UNUSED(idle);
+		const int n = std::min(2, std::max(1, displayNrAudioChannels));
+		float lv[2], pk[2];
+		for (int c = 0; c < n; c++) {
+			const int ch = (displayNrAudioChannels == 1 && channels > 2) ? 2 : c;
+			lv[c] = displayPeak[ch];
+			pk[c] = displayPeakHold[ch];
+		}
+		Console::PaintLedMeter(painter, widgetRect, n, lv, pk, vertical ? Qt::Vertical : Qt::Horizontal, muted);
+		lastRedrawTime = ts;
+		return;
+	}
+
 	// Paint window background color (as widget is opaque)
 	QColor background = palette().color(QPalette::ColorRole::Window);
 	painter.fillRect(event->region().boundingRect(), background);
@@ -937,6 +953,8 @@ void VolumeMeter::paintEvent(QPaintEvent *event)
 QRect VolumeMeter::getBarRect() const
 {
 	QRect rec = rect();
+	if (console)
+		return rec;
 	if (vertical)
 		rec.setWidth(displayNrAudioChannels * (meterThickness + 1) - 1);
 	else
