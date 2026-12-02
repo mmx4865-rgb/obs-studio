@@ -30,8 +30,17 @@ class QPushButton;
 class QTcpServer;
 class QToolButton;
 
+/* a streaming platform with a CHZZK-style Open API (CHZZK, CIME) */
+struct ChatPlatform {
+	QString id;      /* "chzzk" / "cime": config file, redirect path, locale key prefix */
+	QString apiBase; /* REST base */
+	QString authUrl; /* OAuth "account-interlock" page */
+	bool socketIo;   /* CHZZK: Socket.IO 2 session socket; CIME: plain WebSocket with JSON */
+};
+
 /* settings and tokens, kept in the plug-in's config folder */
 struct ChzzkConfig {
+	QString file;
 	QString clientId, clientSecret;
 	QString accessToken, refreshToken;
 	qint64 accessExpires = 0; /* unix seconds */
@@ -61,7 +70,8 @@ class ChzzkChatDock : public QWidget {
 	Q_OBJECT
 
 public:
-	explicit ChzzkChatDock(QWidget *parent = nullptr);
+	ChzzkChatDock(const ChatPlatform &platform, QWidget *parent = nullptr);
+	QString Tr(const QByteArray &key) const; /* "<platform>.<key>" first, then "<key>" */
 	~ChzzkChatDock() override;
 	void Start(); /* OBS finished loading */
 	void Stop();  /* OBS exiting */
@@ -71,7 +81,12 @@ private:
 
 	enum State { NotSetUp, LoggedOut, Connecting, Connected, Waiting };
 
+	ChatPlatform pf;
 	ChzzkConfig cfg;
+	/* CIME: the session URL can be reconnected to for 12 hours (subscriptions stay) */
+	QString sessionUrl;
+	qint64 sessionCreated = 0;
+	bool sessionFresh = false, socketOpened = false;
 	QNetworkAccessManager net;
 	WebSocketClient ws;
 	State state = NotSetUp;
@@ -110,5 +125,5 @@ private:
 	void StopLoginServer();
 	void OnLoginRequest(class QTcpSocket *c);
 	void System(const QString &text);
-	static QString RedirectUri();
+	QString RedirectUri() const;
 };

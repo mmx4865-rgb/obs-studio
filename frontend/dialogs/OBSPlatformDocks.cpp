@@ -23,7 +23,7 @@
 #include <QUrl>
 #include <QVBoxLayout>
 
-enum { P_CHZZK, P_SOOP, P_YOUTUBE, P_TWITCH };
+enum { P_CHZZK, P_SOOP, P_CIME, P_YOUTUBE, P_TWITCH };
 
 const std::vector<OBSPlatformDocks::Platform> &OBSPlatformDocks::Platforms()
 {
@@ -45,6 +45,13 @@ const std::vector<OBSPlatformDocks::Platform> &OBSPlatformDocks::Platforms()
 		 "",
 		 {{QTStr("PlatformDocks.Soop.Play"), "https://play.sooplive.co.kr/%1", false, true},
 		  {QTStr("PlatformDocks.Soop.Station"), "https://ch.sooplive.co.kr/%1", false, false}}},
+		{QTStr("PlatformDocks.Cime"),
+		 QTStr("PlatformDocks.Cime.Id"),
+		 QTStr("PlatformDocks.Cime.IdHint"),
+		 "",
+		 "",
+		 {{QTStr("PlatformDocks.Cime.Studio"), "https://studio.ci.me/", false, true},
+		  {QTStr("PlatformDocks.Cime.Channel"), "https://ci.me/@%1", false, true}}},
 		{QTStr("PlatformDocks.YouTube"),
 		 QTStr("PlatformDocks.YouTube.Id"),
 		 QTStr("PlatformDocks.YouTube.IdHint"),
@@ -96,6 +103,11 @@ QString OBSPlatformDocks::CleanId(int p, const QString &text)
 				if (s.startsWith("UC") && s.size() >= 20)
 					return s;
 			break;
+		case P_CIME: /* ci.me/@<handle> */
+			for (const QString &s : parts)
+				if (s.startsWith('@') && s.size() > 1)
+					return s.mid(1);
+			break;
 		case P_TWITCH: /* twitch.tv/<name> */
 			if (!parts.isEmpty() && parts[0] != "popout")
 				return parts[0];
@@ -105,6 +117,8 @@ QString OBSPlatformDocks::CleanId(int p, const QString &text)
 		}
 		return parts.isEmpty() ? t : parts.last();
 	}
+	if (p == P_CIME && t.startsWith('@'))
+		t = t.mid(1);
 	if (p == P_TWITCH || p == P_SOOP)
 		return t.toLower();
 	return t;

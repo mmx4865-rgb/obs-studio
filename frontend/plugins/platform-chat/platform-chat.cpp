@@ -12,7 +12,7 @@
     the Free Software Foundation, either version 2 of the License, or
     (at your option) any later version.
 ******************************************************************************/
-#include "chzzk-chat.hpp"
+#include "platform-chat.hpp"
 
 #include <obs-frontend-api.h>
 #include <obs-module.h>
@@ -47,9 +47,9 @@
 #include <QVBoxLayout>
 
 OBS_DECLARE_MODULE()
-OBS_MODULE_USE_DEFAULT_LOCALE("chzzk-chat", "en-US")
+OBS_MODULE_USE_DEFAULT_LOCALE("platform-chat", "en-US")
 
-#define T(x) QString::fromUtf8(obs_module_text(x))
+#define T(x) Tr(x)
 
 /* ---------------------------------------------------------------------------------------- */
 /* endpoints (environment overrides are for tests against a local mock server)              */
@@ -59,34 +59,44 @@ static QString Env(const char *name, const char *def)
 	const QByteArray v = qgetenv(name);
 	return v.isEmpty() ? QString::fromUtf8(def) : QString::fromUtf8(v);
 }
-static QString ApiBase()
+static ChatPlatform Chzzk()
 {
-	return Env("CHZZK_OPENAPI_BASE", "https://openapi.chzzk.naver.com");
+	return {"chzzk", Env("CHZZK_OPENAPI_BASE", "https://openapi.chzzk.naver.com"),
+		Env("CHZZK_AUTH_URL", "https://chzzk.naver.com/account-interlock"), true};
 }
-static QString AuthUrl()
+static ChatPlatform Cime()
 {
-	return Env("CHZZK_AUTH_URL", "https://chzzk.naver.com/account-interlock");
+	return {"cime", Env("CIME_OPENAPI_BASE", "https://ci.me/api/openapi"),
+		Env("CIME_AUTH_URL", "https://ci.me/auth/openapi/account-interlock"), false};
 }
 static quint16 RedirectPort()
 {
 	return (quint16)Env("CHZZK_REDIRECT_PORT", "39811").toUInt();
 }
-QString ChzzkChatDock::RedirectUri()
+QString ChzzkChatDock::RedirectUri() const
 {
-	return QString("http://localhost:%1/chzzk/callback").arg(RedirectPort());
+	return QString("http://localhost:%1/%2/callback").arg(RedirectPort()).arg(pf.id);
+}
+
+QString ChzzkChatDock::Tr(const QByteArray &key) const
+{
+	const char *out = nullptr;
+	if (obs_module_get_string((pf.id.toUtf8() + "." + key).constData(), &out))
+		return QString::fromUtf8(out);
+	return QString::fromUtf8(obs_module_text(key.constData()));
 }
 
 /* ---------------------------------------------------------------------------------------- */
 /* config                                                                                   */
 
-static QString ConfigPath()
+static QString ConfigPath(const QString &file)
 {
 	char *dir = obs_module_config_path("");
 	if (dir) {
 		os_mkdirs(dir);
 		bfree(dir);
 	}
-	char *p = obs_module_config_path("chzzk.json");
+	char *p = obs_module_config_path(file.toUtf8().constData());
 	QString s = QString::fromUtf8(p ? p : "");
 	bfree(p);
 	return s;
@@ -94,7 +104,7 @@ static QString ConfigPath()
 
 void ChzzkConfig::load()
 {
-	obs_data_t *d = obs_data_create_from_json_file(ConfigPath().toUtf8().constData());
+	obs_data_t *d = obs_data_create_from_json_file(ConfigPath(file).toUtf8().constData());
 	if (!d)
 		return;
 	clientId = obs_data_get_string(d, "client_id");
@@ -115,7 +125,7 @@ void ChzzkConfig::save() const
 	obs_data_set_string(d, "refresh_token", refreshToken.toUtf8().constData());
 	obs_data_set_int(d, "access_expires", accessExpires);
 	obs_data_set_string(d, "channel_name", channelName.toUtf8().constData());
-	obs_data_save_json_safe(d, ConfigPath().toUtf8().constData(), "tmp", "bak");
+	obs_data_save_json_safe(d, ConfigPath(file).toUtf8().constData(), "tmp", "bak");
 	obs_data_release(d);
 }
 
@@ -185,8 +195,9 @@ void ChzzkChatView::wantImage(const QString &key, const QString &url)
 /* ---------------------------------------------------------------------------------------- */
 /* dock                                                                                     */
 
-ChzzkChatDock::ChzzkChatDock(QWidget *parent) : QWidget(parent), ws(this)
+ChzzkChatDock::ChzzkChatDock(const ChatPlatform &platform, QWidget *parent) : QWidget(parent), pf(platform), ws(this)
 {
+	cfg.file = pf.id + ".json";
 	QVBoxLayout *l = new QVBoxLayout(this);
 	l->setContentsMargins(4, 4, 4, 4);
 	l->setSpacing(4);
@@ -227,13 +238,40 @@ ChzzkChatDock::ChzzkChatDock(QWidget *parent) : QWidget(parent), ws(this)
 	connect(sendButton, &QPushButton::clicked, this, &ChzzkChatDock::SendChat);
 	connect(input, &QLineEdit::returnPressed, this, &ChzzkChatDock::SendChat);
 
-	pingTimer.setInterval(25000);
-	connect(&pingTimer, &QTimer::timeout, this, [this] { ws.sendText("2"); });
+	pingTimer.setInterval(pf.socketIo ? 25000 : 50000);
+	connect(&pingTimer, &QTimer::timeout, this, [this] {
+		/* Engine.IO 3: the client pings; CIME: {"type":"PING"} about once a minute */
+		ws.sendText(pf.socketIo ? QString("2") : QString("{\"type\":\"PING\"}"));
+	});
+	connect(&ws, &WebSocketClient::opened, this, [this] {
+		socketOpened = true;
+		if (pf.socketIo)
+			return; /* waits for SYSTEM "connected" */
+		/* CIME: the session key is in the socket URL; subscriptions stay for the session */
+		sessionKey = QUrlQuery(QUrl(sessionUrl)).queryItemValue("sessionKey");
+		retryDelay = 2;
+		pingTimer.start();
+		SetState(Connected);
+		System(T("Connected").arg(cfg.channelName));
+		if (sessionFresh) {
+			sessionFresh = false;
+			Subscribe("chat");
+			Subscribe("donation");
+			Subscribe("subscription");
+		}
+		if (qEnvironmentVariableIsSet("CHZZK_TEST_SEND")) /* tests: no typing */
+			QTimer::singleShot(3000, this, [this] {
+				input->setText(qEnvironmentVariable("CHZZK_TEST_SEND"));
+				SendChat();
+			});
+	});
 	retryTimer.setSingleShot(true);
 	connect(&retryTimer, &QTimer::timeout, this, &ChzzkChatDock::Connect);
 	connect(&ws, &WebSocketClient::textMessage, this, &ChzzkChatDock::OnSocketText);
 	connect(&ws, &WebSocketClient::closed, this, [this](const QString &why) {
 		pingTimer.stop();
+		if (!socketOpened)
+			sessionUrl.clear(); /* the session may have expired: ask for a new one */
 		if (!stopped && state != LoggedOut && state != NotSetUp)
 			Reconnect(why);
 	});
@@ -306,7 +344,7 @@ void ChzzkChatDock::System(const QString &text)
 void ChzzkChatDock::Api(const QString &method, const QString &path, const QJsonObject &body, bool userAuth, Reply cb,
 			bool retried)
 {
-	QNetworkRequest req(QUrl(ApiBase() + path));
+	QNetworkRequest req(QUrl(pf.apiBase + path));
 	req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
 	req.setRawHeader("User-Agent", "StudioPulse");
 	if (userAuth) {
@@ -330,7 +368,8 @@ void ChzzkChatDock::Api(const QString &method, const QString &path, const QJsonO
 		r->deleteLater();
 		const int http = r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 		const QJsonObject o = QJsonDocument::fromJson(r->readAll()).object();
-		int code = o.value("code").toInt(http);
+		/* success: {code, message, content}; CIME errors: {statusCode, message, error} */
+		int code = o.value("code").toInt(o.value("statusCode").toInt(http));
 		if (http && http != 200)
 			code = http;
 		if (code == 401 && userAuth && !retried && !cfg.refreshToken.isEmpty()) {
@@ -390,7 +429,8 @@ void ChzzkChatDock::Refresh(std::function<void(bool)> done)
 			finish(true);
 			return;
 		}
-		blog(LOG_WARNING, "[chzzk-chat] token refresh failed: %d %s", code, err.toUtf8().constData());
+		blog(LOG_WARNING, "[platform-chat] %s: token refresh failed: %d %s", pf.id.toUtf8().constData(), code,
+		     err.toUtf8().constData());
 		if ((code == 400 || code == 401) && cfg.refreshToken == usedToken) {
 			/* refresh token expired (30 days) or revoked: log in again */
 			cfg.accessToken.clear();
@@ -422,9 +462,16 @@ void ChzzkChatDock::Connect()
 	}
 	SetState(Connecting);
 
+	socketOpened = false;
 	auto openSession = [=] {
 		if (gen != generation)
 			return;
+		/* CIME: reconnect to the same session for up to 12 hours (subscriptions stay) */
+		if (!pf.socketIo && !sessionUrl.isEmpty() &&
+		    QDateTime::currentSecsSinceEpoch() - sessionCreated < 11 * 3600) {
+			ws.open(QUrl(sessionUrl));
+			return;
+		}
 		Api("GET", "/open/v1/users/me", QJsonObject(), true,
 		    [=](int code, const QJsonObject &c, const QString &) {
 			    if (gen != generation)
@@ -441,6 +488,14 @@ void ChzzkChatDock::Connect()
 					if (code2 != 200 || u.isEmpty()) {
 						if (state != LoggedOut)
 							Reconnect(QString("session %1 %2").arg(code2).arg(err2));
+						return;
+					}
+					if (!pf.socketIo) {
+						/* CIME: wss://host/?type=OPENAPI_SESSION&sessionKey=... as is */
+						sessionUrl = u;
+						sessionCreated = QDateTime::currentSecsSinceEpoch();
+						sessionFresh = true;
+						ws.open(QUrl(u));
 						return;
 					}
 					/* "https://host:443?auth=..." -> Socket.IO 2 (Engine.IO 3) over WebSocket */
@@ -473,7 +528,8 @@ void ChzzkChatDock::Reconnect(const QString &why)
 {
 	if (stopped)
 		return;
-	blog(LOG_INFO, "[chzzk-chat] connection closed (%s), retrying in %d s", why.toUtf8().constData(), retryDelay);
+	blog(LOG_INFO, "[platform-chat] %s: connection closed (%s), retrying in %d s", pf.id.toUtf8().constData(),
+	     why.toUtf8().constData(), retryDelay);
 	if (state == Connected)
 		System(T("Disconnected"));
 	SetState(Waiting, T("Status.Retry").arg(retryDelay));
@@ -487,15 +543,18 @@ void ChzzkChatDock::Subscribe(const QString &what)
 	QUrlQuery q;
 	q.addQueryItem("sessionKey", key);
 	Api("POST", "/open/v1/sessions/events/subscribe/" + what + "?" + q.toString(QUrl::FullyEncoded),
-	    QJsonObject{{"sessionKey", key}}, true, [=](int code, const QJsonObject &, const QString &err) {
+	    pf.socketIo ? QJsonObject{{"sessionKey", key}} : QJsonObject(), true,
+	    [=](int code, const QJsonObject &, const QString &err) {
 		    if (code == 200)
 			    return; /* SYSTEM "subscribed" follows */
-		    blog(LOG_WARNING, "[chzzk-chat] subscribe %s: %d %s", what.toUtf8().constData(), code,
-			 err.toUtf8().constData());
+		    blog(LOG_WARNING, "[platform-chat] %s: subscribe %s: %d %s", pf.id.toUtf8().constData(),
+			 what.toUtf8().constData(), code, err.toUtf8().constData());
 		    if (code == 403)
 			    System(T("NoScope." + what.toUtf8()));
-		    else if (what == "chat")
+		    else if (what == "chat") {
+			    sessionUrl.clear();
 			    Reconnect("subscribe failed");
+		    }
 	    });
 }
 
@@ -503,6 +562,14 @@ void ChzzkChatDock::OnSocketText(const QString &text)
 {
 	if (text.isEmpty())
 		return;
+	if (!pf.socketIo) {
+		/* CIME: {"event": "CHAT" | "DONATION" | "SUBSCRIPTION" | ..., "data": {...}}, {"action":"PONG"} */
+		const QJsonObject o = QJsonDocument::fromJson(text.toUtf8()).object();
+		const QString ev = o.value("event").toString();
+		if (!ev.isEmpty())
+			OnEvent(ev, o.value("data").toObject());
+		return;
+	}
 	const QChar t = text[0];
 	if (t == '0') { /* Engine.IO open: ping interval */
 		const QJsonObject o = QJsonDocument::fromJson(text.mid(1).toUtf8()).object();
@@ -520,7 +587,7 @@ void ChzzkChatDock::OnSocketText(const QString &text)
 		return;
 	const QChar s = text[1];
 	if (s == '1' || s == '4') { /* Socket.IO disconnect / error */
-		blog(LOG_WARNING, "[chzzk-chat] socket.io %s", text.left(200).toUtf8().constData());
+		blog(LOG_WARNING, "[platform-chat] chzzk: socket.io %s", text.left(200).toUtf8().constData());
 		ws.close();
 		return;
 	}
@@ -552,7 +619,10 @@ static QString WithEmojis(ChzzkChatView *view, const QString &content, const QJs
 	for (auto it = emojis.begin(); it != emojis.end(); ++it) {
 		const QString key = it.key();
 		const QString esc = key.toHtmlEscaped();
-		const QString tag = "{:" + esc + ":}";
+		/* CHZZK: {:key:}; CIME: :channel-name: (the map key may carry the colons itself) */
+		QString tag = "{:" + esc + ":}";
+		if (!html.contains(tag))
+			tag = esc.startsWith(':') && esc.endsWith(':') ? esc : ":" + esc + ":";
 		if (!html.contains(tag))
 			continue;
 		const QString safe = QString::fromUtf8(QUrl::toPercentEncoding(key));
@@ -586,44 +656,59 @@ void ChzzkChatDock::OnEvent(const QString &name, const QJsonObject &d)
 		return;
 	}
 
-	const QString time = QDateTime::fromMSecsSinceEpoch(d.value("messageTime").toVariant().toLongLong() > 0
-								    ? d.value("messageTime").toVariant().toLongLong()
-								    : QDateTime::currentMSecsSinceEpoch())
-				     .toString("HH:mm");
+	/* CHZZK: messageTime in ms; CIME: ISO 8601 */
+	const QJsonValue mt = d.value("messageTime");
+	QDateTime when = mt.isString() ? QDateTime::fromString(mt.toString(), Qt::ISODateWithMs)
+				       : QDateTime::fromMSecsSinceEpoch(mt.toVariant().toLongLong());
+	if (!when.isValid() || when.toMSecsSinceEpoch() <= 0)
+		when = QDateTime::currentDateTime();
+	const QString time = when.toLocalTime().toString("HH:mm");
 
 	if (name == "CHAT") {
 		const QJsonObject p = d.value("profile").toObject();
 		const QString nick = p.value("nickname").toString();
 		const QString role = d.value("userRoleCode").toString();
+		const bool streamer = role == "streamer" || (!d.value("senderChannelId").toString().isEmpty() &&
+							     d.value("senderChannelId") == d.value("channelId"));
 		QString mark;
-		if (role == "streamer")
+		if (streamer)
 			mark = "👑 ";
 		else if (role == "streaming_channel_manager" || role == "streaming_chat_manager")
 			mark = "🛡 ";
-		const QString color = role == "streamer" ? "#ffd166" : NickColor(nick);
+		const QString color = streamer ? "#ffd166" : NickColor(nick);
 		view->addLine(
 			QString("<span class=\"t\">%1</span> %2<b style=\"color:%3\">%4</b> %5")
 				.arg(time, mark, color, nick.toHtmlEscaped(),
 				     WithEmojis(view, d.value("content").toString(), d.value("emojis").toObject())));
 	} else if (name == "DONATION") {
 		const QString nick = d.value("donatorNickname").toString();
-		const qlonglong amount = d.value("payAmount").toVariant().toLongLong();
-		const QString kind = d.value("donationType").toString() == "VIDEO" ? T("Donation.Video")
-										   : T("Donation.Chat");
+		qlonglong amount = d.value("payAmountNumber").toVariant().toLongLong();
+		if (amount <= 0)
+			amount = d.value("payAmount").toVariant().toString().remove(',').toLongLong();
+		const QString type = d.value("donationType").toString();
+		const QString kind = type == "VIDEO"      ? T("Donation.Video")
+				     : type == "CHEERING" ? T("Donation.Cheering")
+							  : T("Donation.Chat");
 		const QString text = WithEmojis(view, d.value("donationText").toString(), d.value("emojis").toObject());
 		view->addLine(QString("<table width=\"100%\" class=\"don\" cellpadding=\"4\"><tr><td>💰 <b>%1</b> %2 "
-				      "<b>%3</b> (%4)<br>%5</td></tr></table>")
+				      "<b>%3</b> (%4)%5</td></tr></table>")
 				      .arg(nick.isEmpty() ? T("Anonymous") : nick.toHtmlEscaped(), T("Donation.Sent"),
-					   QLocale(QLocale::Korean).toString(amount) + T("Cheese"), kind, text));
+					   QLocale(QLocale::Korean).toString(amount) + T("Currency"), kind,
+					   text.isEmpty() ? QString() : "<br>" + text));
 	} else if (name == "SUBSCRIPTION") {
-		const QString nick = d.value("subscriberNickname").toString();
+		QString nick = d.value("subscriberNickname").toString();
+		if (nick.isEmpty())
+			nick = d.value("subscriberChannelName").toString(); /* CIME */
 		const int month = d.value("month").toInt();
-		view->addLine(QString("<table width=\"100%\" class=\"sub\" cellpadding=\"4\"><tr><td>⭐ <b>%1</b> %2"
+		const QString text =
+			WithEmojis(view, d.value("subscriptionText").toString(), d.value("emojis").toObject());
+		view->addLine(QString("<table width=\"100%\" class=\"sub\" cellpadding=\"4\"><tr><td>⭐ <b>%1</b> %2%3"
 				      "</td></tr></table>")
-				      .arg(nick.toHtmlEscaped(),
+				      .arg(nick.isEmpty() ? T("Anonymous") : nick.toHtmlEscaped(),
 					   T("Subscription.Text")
 						   .arg(month)
-						   .arg(d.value("tierName").toString().toHtmlEscaped())));
+						   .arg(d.value("tierName").toString().toHtmlEscaped()),
+					   text.isEmpty() ? QString() : "<br>" + text));
 	}
 }
 
@@ -673,7 +758,7 @@ void ChzzkChatDock::ShowSettings()
 	f->addRow("Client Secret", secret);
 	f->addRow(T("Settings.Redirect"), rl);
 	l->addLayout(f);
-	connect(copy, &QPushButton::clicked, &dlg, [] { QApplication::clipboard()->setText(RedirectUri()); });
+	connect(copy, &QPushButton::clicked, &dlg, [this] { QApplication::clipboard()->setText(RedirectUri()); });
 
 	QDialogButtonBox *bb = new QDialogButtonBox(QDialogButtonBox::Cancel);
 	QPushButton *saveLogin = bb->addButton(T("Settings.SaveLogin"), QDialogButtonBox::AcceptRole);
@@ -747,7 +832,7 @@ void ChzzkChatDock::Login()
 			StopLoginServer();
 	});
 
-	QUrl u(AuthUrl());
+	QUrl u(pf.authUrl);
 	QUrlQuery q;
 	q.addQueryItem("clientId", cfg.clientId);
 	q.addQueryItem("redirectUri", RedirectUri());
@@ -772,7 +857,7 @@ void ChzzkChatDock::OnLoginRequest(QTcpSocket *c)
 	const QUrlQuery q(target);
 	const QString code = q.queryItemValue("code", QUrl::FullyDecoded);
 	const QString st = q.queryItemValue("state", QUrl::FullyDecoded);
-	const bool ours = target.path() == "/chzzk/callback" && !code.isEmpty() && st == loginState &&
+	const bool ours = target.path() == "/" + pf.id + "/callback" && !code.isEmpty() && st == loginState &&
 			  !loginState.isEmpty();
 
 	const QByteArray page = (ours ? T("Login.PageOk") : T("Login.PageBad")).toUtf8();
@@ -789,8 +874,9 @@ void ChzzkChatDock::OnLoginRequest(QTcpSocket *c)
 	QJsonObject b{{"grantType", "authorization_code"},
 		      {"clientId", cfg.clientId},
 		      {"clientSecret", cfg.clientSecret},
-		      {"code", code},
-		      {"state", st}};
+		      {"code", code}};
+	if (pf.socketIo)
+		b.insert("state", st);
 	Api("POST", "/auth/v1/token", b, false, [=](int rc, const QJsonObject &c2, const QString &err) {
 		if (rc != 200 || c2.value("accessToken").toString().isEmpty()) {
 			System(T("Login.Failed").arg(err.isEmpty() ? QString::number(rc) : err));
@@ -829,32 +915,51 @@ void ChzzkChatDock::Logout()
 /* ---------------------------------------------------------------------------------------- */
 /* module                                                                                   */
 
-static ChzzkChatDock *g_dock = nullptr;
+static QList<QPointer<ChzzkChatDock>> g_docks;
+
+static void AddChatDock(QMainWindow *main, const ChatPlatform &pf)
+{
+	auto *dock = new ChzzkChatDock(pf, main);
+	const QByteArray id = (pf.id + "-chat-dock").toUtf8();
+	if (!obs_frontend_add_dock_by_id(id.constData(), dock->Tr("Title").toUtf8().constData(), dock)) {
+		delete dock;
+		return;
+	}
+	g_docks.append(dock);
+}
 
 bool obs_module_load(void)
 {
 	auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
 	if (!main)
 		return false;
-	g_dock = new ChzzkChatDock(main);
-	if (!obs_frontend_add_dock_by_id("chzzk-chat-dock", obs_module_text("Title"), g_dock)) {
-		delete g_dock;
-		g_dock = nullptr;
-		return false;
-	}
+	AddChatDock(main, Chzzk());
+	AddChatDock(main, Cime());
 	obs_frontend_add_event_callback(
 		[](enum obs_frontend_event event, void *) {
-			if (!g_dock)
-				return;
-			if (event == OBS_FRONTEND_EVENT_FINISHED_LOADING) {
-				if (qEnvironmentVariableIsSet("CHZZK_TEST_SHOW")) /* tests: screenshot */
-					if (auto *dw = qobject_cast<QWidget *>(g_dock->parentWidget())) {
-						dw->setVisible(true);
-						dw->resize(420, 640);
-					}
-				g_dock->Start();
-			} else if (event == OBS_FRONTEND_EVENT_EXIT)
-				g_dock->Stop();
+			for (auto &d : g_docks) {
+				if (!d)
+					continue;
+				if (event == OBS_FRONTEND_EVENT_FINISHED_LOADING) {
+					if (qEnvironmentVariableIsSet("CHZZK_TEST_SHOW")) /* tests: screenshot */
+						if (auto *dw = qobject_cast<QWidget *>(d->parentWidget())) {
+							dw->setVisible(true);
+							dw->resize(420, 640);
+						}
+					if (qEnvironmentVariableIsSet(
+						    "CHZZK_TEST_GRAB")) /* tests: picture of the dock */
+						QTimer::singleShot(
+							qEnvironmentVariableIntValue("CHZZK_TEST_GRAB") * 1000, d,
+							[w = d.data()] {
+								w->grab().save(
+									QString("/tmp/claude-0/obstest/dock-%1.png")
+										.arg(w->Tr("Title")));
+							});
+					d->Start();
+				} else if (event == OBS_FRONTEND_EVENT_EXIT) {
+					d->Stop();
+				}
+			}
 		},
 		nullptr);
 	return true;
@@ -862,5 +967,5 @@ bool obs_module_load(void)
 
 void obs_module_unload(void)
 {
-	g_dock = nullptr; /* owned by the main window */
+	g_docks.clear(); /* owned by the main window */
 }
