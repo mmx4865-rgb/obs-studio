@@ -1607,10 +1607,14 @@ bool OBSBasic::ResetAudio()
 		ai.fixed_buffering = true;
 	}
 
-	/* Audio block size (frames per audio tick), 64..1024 in steps of 64. Default 1024. */
-	uint32_t blockSize = (uint32_t)config_get_uint(App()->GetUserConfig(), "Audio", "AudioBlockSize");
-	if (!blockSize)
-		blockSize = AUDIO_OUTPUT_FRAMES_MAX;
+	/* Audio block size: fixed at OBS's 1024 frames (the setting was removed: without ASIO a
+	 * smaller block only shortened monitoring latency at the cost of CPU and dropouts). A
+	 * value saved by an earlier build is cleared. */
+	const uint32_t blockSize = AUDIO_OUTPUT_FRAMES_MAX;
+	if (config_has_user_value(App()->GetUserConfig(), "Audio", "AudioBlockSize")) {
+		config_remove_value(App()->GetUserConfig(), "Audio", "AudioBlockSize");
+		config_save_safe(App()->GetUserConfig(), "tmp", nullptr);
+	}
 	if (!audio_output_set_block_frames(blockSize))
 		blog(LOG_WARNING, "Audio buffer size %u not applied (audio is running); restart OBS to use it",
 		     blockSize);

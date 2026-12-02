@@ -43,6 +43,7 @@
 
 #include <QCompleter>
 #include <QHBoxLayout>
+#include <QFormLayout>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QStandardItemModel>
@@ -2559,6 +2560,11 @@ void OBSBasicSettings::LoadAudioSettings()
 	}
 	int blockIdx = ui->audioBlockSize->findData(blockSize);
 	ui->audioBlockSize->setCurrentIndex(blockIdx != -1 ? blockIdx : ui->audioBlockSize->count() - 1);
+	/* the audio buffer size is fixed at 1024 frames now: the row is not shown */
+	if (auto *form = qobject_cast<QFormLayout *>(ui->audioBlockSize->parentWidget()->layout()))
+		form->setRowVisible(ui->audioBlockSize, false);
+	ui->audioBlockSize->setVisible(false);
+	ui->audioBlockSizeLabel->setVisible(false);
 
 	LoadAudioDevices();
 	LoadAudioSources();
