@@ -153,6 +153,11 @@ private:
 	long size = 0;
 	std::atomic<uint32_t> rate{0};
 	uint64_t in_latency_ns = 0;
+	/* driver-clock timeline: block time = anchor + samples counted, re-anchored only when it
+	 * drifts far from the system clock (so consecutive blocks are exactly contiguous) */
+	uint64_t clock_anchor = 0;
+	uint64_t clock_samples = 0;
+	uint64_t clock_reanchors = 0;
 	std::vector<BufferSlot> slots;
 	std::vector<int> in_slot;  /* driver input channel -> slot, -1 */
 	std::vector<int> out_slot; /* driver output channel -> slot, -1 */

@@ -764,6 +764,8 @@ void Host::ReconfigureOnce()
 	long li = 0, lo = 0;
 	backend->GetLatencies(li, lo);
 	in_latency_ns = util_mul_div64((uint64_t)std::max(li, size), 1000000000ULL, rate);
+	clock_anchor = 0;
+	clock_samples = 0;
 	for (auto &f : *std::atomic_load(&feeds))
 		f->SetDeviceRate(rate.load());
 
@@ -775,8 +777,8 @@ void Host::ReconfigureOnce()
 		return;
 	}
 	do_log(LOG_INFO,
-	       "running: %u Hz, buffer %ld (%.2f ms), latency in %ld / out %ld frames, %zu in / %zu out channels", rate.load(),
-	       size, size * 1000.0 / rate, li, lo, used_in.size(), used_out.size());
+	       "running: %u Hz, buffer %ld (%.2f ms), latency in %ld / out %ld frames, %zu in / %zu out channels",
+	       rate.load(), size, size * 1000.0 / rate, li, lo, used_in.size(), used_out.size());
 	std::lock_guard<std::mutex> g(cfg_mutex);
 	status.state = Status::Running;
 	status.driver = driver;
@@ -796,6 +798,20 @@ void Host::OnBufferSwitch(long index)
 	const long n = size;
 	const uint64_t now = os_gettime_ns();
 	index &= 1;
+
+	/* this input block's start time on the driver clock */
+	const uint64_t wall = now - in_latency_ns;
+	uint64_t block_ts = clock_anchor + util_mul_div64(clock_samples, 1000000000ULL, rate);
+	const uint64_t drift = block_ts > wall ? block_ts - wall : wall - block_ts;
+	if (!clock_anchor || drift > 20000000ULL) { /* start, or a stall / clock skew of 20 ms+ */
+		if (clock_anchor && clock_reanchors++ < 20)
+			blog(LOG_INFO, "[asio] driver clock re-anchored (%.1f ms off)", drift / 1e6);
+		clock_anchor = wall;
+		clock_samples = 0;
+		block_ts = wall;
+	}
+	clock_samples += (uint64_t)n;
+	const uint64_t block_end = block_ts + util_mul_div64((uint64_t)n, 1000000000ULL, rate);
 
 	/* inputs -> OBS (filters run right here, so direct monitoring below sees this block) */
 	for (size_t i = 0; i < slots.size(); i++)
@@ -819,8 +835,19 @@ void Host::OnBufferSwitch(long index)
 		a.format = AUDIO_FORMAT_FLOAT_PLANAR;
 		a.samples_per_sec = rate;
 		a.frames = (uint32_t)n;
-		a.timestamp = now - in_latency_ns;
+		a.timestamp = block_ts;
 		obs_source_output_audio(c->source, &a);
+	}
+
+	/* buses on the ASIO clock (obs-audio-bus): everything up to the end of this input block -
+	 * the inputs' sends above already landed, so voice, reverb and master all leave in this
+	 * very buffer switch */
+	{
+		uint8_t stack[64];
+		calldata_t cd;
+		calldata_init_fixed(&cd, stack, sizeof(stack));
+		calldata_set_int(&cd, "end_ts", (long long)block_end);
+		proc_handler_call(obs_get_proc_handler(), "audio_bus_clock_tick", &cd);
 	}
 
 	/* feeds -> outputs */

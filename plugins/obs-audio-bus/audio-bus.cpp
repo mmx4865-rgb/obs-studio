@@ -67,6 +67,17 @@ static constexpr uint64_t TS_SMOOTHING_NS = 70000000ULL;   // same as libobs TS_
 /* ------------------------------------------------------------------------------------------ */
 /* Bus                                                                                         */
 
+/* ASIO clock (DAW mode): while an ASIO driver runs, its buffer switch ticks every bus in
+ * upstream-first order and the buses emit on that clock instead of waiting for their sends.
+ * Sends from the ASIO inputs arrive inside the same tick; sends from elsewhere (an app's music)
+ * that arrive late are placed just late enough, once, and stay there. */
+static std::atomic<uint64_t> g_clock_tick_ns{0};
+static inline bool clocked()
+{
+	const uint64_t t = g_clock_tick_ns.load();
+	return t && os_gettime_ns() - t < 100000000ULL;
+}
+
 struct SendState {
 	/* end of what this send has written, in timeline samples */
 	int64_t written_end = -1;
@@ -133,6 +144,36 @@ public:
 	void write(const void *key, uint64_t ts, const obs_audio_data *audio, size_t channels, uint32_t rate,
 		   float gain_start, float gain_end);
 
+	/* ASIO clock: emit everything up to end_ts (missing audio = silence). */
+	void tick(uint64_t end_ts, size_t channels, uint32_t rate);
+
+	/* `up`'s Return sends into this bus: tick it first */
+	void noteUpstream(const std::shared_ptr<Bus> &up)
+	{
+		std::lock_guard<std::mutex> g(up_mutex);
+		for (auto &w : upstream)
+			if (w.lock() == up)
+				return;
+		upstream.push_back(up);
+	}
+
+	int rank(int depth = 0)
+	{
+		if (depth > 8) /* feedback route */
+			return 0;
+		std::vector<std::shared_ptr<Bus>> ups;
+		{
+			std::lock_guard<std::mutex> g(up_mutex);
+			for (auto &w : upstream)
+				if (auto u = w.lock())
+					ups.push_back(u);
+		}
+		int r = 0;
+		for (auto &u : ups)
+			r = std::max(r, 1 + u->rank(depth + 1));
+		return r;
+	}
+
 	const std::string name;
 
 private:
@@ -149,6 +190,10 @@ private:
 	}
 	void emit(size_t channels, uint32_t rate);
 
+	std::mutex up_mutex;
+	std::vector<std::weak_ptr<Bus>> upstream;
+	void output(obs_source_t *out, size_t channels, uint32_t rate, size_t frames, uint64_t block_ts);
+
 	std::mutex mutex;      // timeline + send table
 	std::mutex emit_mutex; // keeps emitted blocks in order; only ever try-locked
 	obs_weak_source_t *ret = nullptr;
@@ -161,6 +206,7 @@ private:
 	std::vector<float> out_block[MAX_AUDIO_CHANNELS]; // emit() only, under emit_mutex
 	uint64_t dropped_frames = 0;                      // for the log only
 	uint64_t last_drop_log = 0;
+	uint64_t last_offset_log = 0;
 };
 
 static inline uint64_t frames_to_ns(uint64_t frames, uint32_t rate)
@@ -205,11 +251,17 @@ void Bus::write(const void *key, uint64_t ts, const obs_audio_data *audio, size_
 		if (start < emitted && s.written_end >= 0) {
 			/* arrived after the bus emitted this time: move this send later (once) rather than
 			 * lose its audio, with a little reserve so jitter does not trigger it again */
-			const int64_t need = emitted - start + std::min<int64_t>((int64_t)audio->frames, 256);
+			const int64_t reserve = clocked() ? (int64_t)(rate / 1000) : 256; /* 1 ms on the ASIO clock */
+			const int64_t need = emitted - start + std::min<int64_t>((int64_t)audio->frames, reserve);
 			const int64_t cap = (int64_t)util_mul_div64(MAX_SEND_OFFSET_NS, rate, 1000000000ULL);
 			if (s.offset + need <= cap) {
 				s.offset += need;
 				start += need;
+				if (now - last_offset_log >= 1000000000ULL) {
+					blog(LOG_INFO, "[audio-bus] '%s': a send arrived late, now placed %.1f ms later",
+					     name.c_str(), (double)s.offset * 1000.0 / rate);
+					last_offset_log = now;
+				}
 			}
 		}
 		const int64_t skip = std::max<int64_t>(0, emitted - start); // still too late: drop
@@ -239,7 +291,60 @@ void Bus::write(const void *key, uint64_t ts, const obs_audio_data *audio, size_
 		s.written_end = std::max(s.written_end, start + (int64_t)audio->frames);
 		s.last_write_wall = now;
 	}
-	emit(channels, rate);
+	if (!clocked())
+		emit(channels, rate);
+}
+
+void Bus::output(obs_source_t *out, size_t channels, uint32_t rate, size_t frames, uint64_t block_ts)
+{
+	obs_source_audio oa = {};
+	for (size_t c = 0; c < channels; c++)
+		oa.data[c] = reinterpret_cast<const uint8_t *>(out_block[c].data());
+	oa.frames = (uint32_t)frames;
+	oa.speakers = audio_output_get_info(obs_get_audio())->speakers;
+	oa.format = AUDIO_FORMAT_FLOAT_PLANAR;
+	oa.samples_per_sec = rate;
+	oa.timestamp = block_ts;
+	obs_source_output_audio(out, &oa);
+}
+
+void Bus::tick(uint64_t end_ts, size_t channels, uint32_t rate)
+{
+	static thread_local std::vector<const Bus *> emitting;
+	if (std::find(emitting.begin(), emitting.end(), this) != emitting.end())
+		return;
+	std::unique_lock<std::mutex> order(emit_mutex, std::try_to_lock);
+	if (!order.owns_lock())
+		return;
+	emitting.push_back(this);
+
+	size_t frames = 0;
+	uint64_t block_ts = 0;
+	obs_source_t *out = nullptr;
+	{
+		std::lock_guard<std::mutex> g(mutex);
+		if (ret && base_ts && end_ts > base_ts) {
+			const int64_t end_pos = ns_to_samples((int64_t)(end_ts - base_ts), rate);
+			if (end_pos > emitted) {
+				frames = (size_t)std::min<int64_t>(end_pos - emitted, (int64_t)rate);
+				for (size_t c = 0; c < channels; c++) {
+					auto &a = acc[c];
+					if (a.size() < frames)
+						a.resize(frames, 0.0f); /* nothing written yet: silence */
+					out_block[c].assign(a.begin(), a.begin() + frames);
+					a.erase(a.begin(), a.begin() + frames);
+				}
+				block_ts = base_ts + frames_to_ns((uint64_t)emitted, rate);
+				emitted += (int64_t)frames;
+				out = obs_weak_source_get_source(ret);
+			}
+		}
+	}
+	if (out) {
+		output(out, channels, rate, frames, block_ts);
+		obs_source_release(out);
+	}
+	emitting.pop_back();
 }
 
 /* Emit everything that every active send has already delivered. Runs on whichever send thread
@@ -324,15 +429,7 @@ void Bus::emit(size_t channels, uint32_t rate)
 		if (!out)
 			break;
 
-		obs_source_audio oa = {};
-		for (size_t c = 0; c < channels; c++)
-			oa.data[c] = reinterpret_cast<const uint8_t *>(block[c].data());
-		oa.frames = (uint32_t)frames;
-		oa.speakers = audio_output_get_info(obs_get_audio())->speakers;
-		oa.format = AUDIO_FORMAT_FLOAT_PLANAR;
-		oa.samples_per_sec = rate;
-		oa.timestamp = block_ts;
-		obs_source_output_audio(out, &oa);
+		output(out, channels, rate, frames, block_ts);
 		obs_source_release(out);
 	}
 	emitting.pop_back();
@@ -568,11 +665,15 @@ static std::shared_ptr<Bus> send_target_bus(bus_send *s, obs_source_t *parent)
 		if (g.owns_lock())
 			bus = s->bus;
 	}
-	/* a Bus Return sending into its own bus would feed back on itself: ignore it */
+	/* a Bus Return sending into its own bus would feed back on itself: ignore it; into another
+	 * bus: that bus is downstream of the Return's (ASIO clock ticks upstream first) */
 	if (bus && parent && strcmp(obs_source_get_unversioned_id(parent), "audio_bus_return") == 0) {
 		auto *r = static_cast<bus_return *>(obs_obj_get_data(parent));
-		if (r && std::atomic_load(&r->bus) == bus)
+		std::shared_ptr<Bus> up = r ? std::atomic_load(&r->bus) : nullptr;
+		if (up == bus)
 			bus = nullptr;
+		else if (up)
+			bus->noteUpstream(up);
 	}
 	return bus;
 }
@@ -789,8 +890,33 @@ static obs_properties_t *send_properties(void *data)
 
 /* ------------------------------------------------------------------------------------------ */
 
+/* ASIO clock tick (obs-asio, driver thread): emit every bus up to end_ts, upstream first */
+static void proc_clock_tick(void *, calldata_t *cd)
+{
+	const uint64_t end_ts = (uint64_t)calldata_int(cd, "end_ts");
+	if (!end_ts)
+		return;
+	if (!g_clock_tick_ns.load())
+		blog(LOG_INFO, "[audio-bus] buses follow the ASIO clock");
+	g_clock_tick_ns = os_gettime_ns();
+	std::vector<std::pair<int, std::shared_ptr<Bus>>> list;
+	{
+		std::lock_guard<std::mutex> g(g_buses_mutex);
+		for (auto &[name, b] : g_buses)
+			list.emplace_back(0, b);
+	}
+	for (auto &e : list)
+		e.first = e.second->rank();
+	std::stable_sort(list.begin(), list.end(), [](auto &a, auto &b) { return a.first < b.first; });
+	const uint32_t rate = audio_output_get_sample_rate(obs_get_audio());
+	const size_t channels = audio_output_get_channels(obs_get_audio());
+	for (auto &e : list)
+		e.second->tick(end_ts, channels, rate);
+}
+
 bool obs_module_load(void)
 {
+	proc_handler_add(obs_get_proc_handler(), "void audio_bus_clock_tick(int end_ts)", proc_clock_tick, nullptr);
 	struct obs_source_info ret = {};
 	ret.id = "audio_bus_return";
 	ret.type = OBS_SOURCE_TYPE_INPUT;
