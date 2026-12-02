@@ -676,7 +676,8 @@ struct Receiver {
 	obs_weak_source_t *weak = nullptr;
 	int users = 0;
 	std::atomic<uint64_t> own_audio_ns{0}; /* when the target last output audio of its own */
-	bool driving = false;                  /* drive thread only (for the log) */
+	bool driving = false;                  /* drive thread only */
+	uint64_t drive_ts = 0;                 /* drive thread only: next output timestamp */
 };
 
 static std::mutex g_receivers_mutex;
@@ -746,64 +747,105 @@ static void receiver_release(const std::string &uuid)
  * an application capture while the program is quiet) would never pull the sent audio: after a
  * short silence the sent audio is output as that source's audio instead, a little later than
  * the sends wrote it so every send has arrived. */
+/* Drive thread, every 5 ms. It is stopped at the very start of obs_shutdown() (the send filter
+ * type's free_type_data runs before libobs closes the audio output): reading the audio output
+ * after that crashed OBS while it was closing. */
 static std::thread g_drive_thread;
 static std::atomic<bool> g_drive_stop{false};
+
+static void drive_once()
+{
+	constexpr uint64_t kIdle = 150000000ULL; /* target silent this long: drive it */
+	constexpr uint64_t kDelay = 30000000ULL; /* output what the sends wrote up to now - 30 ms */
+	static std::vector<float> buf[MAX_AUDIO_CHANNELS]; /* drive thread only */
+
+	audio_t *audio = obs_get_audio();
+	if (!audio)
+		return; /* audio being reset */
+	std::vector<std::shared_ptr<Receiver>> list;
+	{
+		std::lock_guard<std::mutex> g(g_receivers_mutex);
+		for (auto &[k, r] : g_receivers)
+			list.push_back(r);
+	}
+	if (list.empty())
+		return;
+	const uint64_t now = os_gettime_ns();
+	const uint32_t rate = audio_output_get_sample_rate(audio);
+	const size_t channels = audio_output_get_channels(audio);
+	const enum speaker_layout speakers = audio_output_get_info(audio)->speakers;
+	for (auto &r : list) {
+		const bool silent = now - r->own_audio_ns.load() > kIdle;
+		if (!silent || !r->bus->recentlyActive()) {
+			if (r->driving && !silent)
+				blog(LOG_INFO, "[audio-bus] '%s' has its own audio again", r->uuid.c_str());
+			r->driving = false;
+			continue;
+		}
+		obs_source_t *src = nullptr;
+		{
+			std::lock_guard<std::mutex> g(g_receivers_mutex);
+			if (r->weak)
+				src = obs_weak_source_get_source(r->weak);
+		}
+		if (!src)
+			continue;
+		uint64_t ts = 0;
+		size_t n;
+		if (!r->driving) {
+			blog(LOG_INFO, "[audio-bus] '%s' outputs no audio of its own: sending the sent audio as its audio",
+			     obs_source_get_name(src));
+			/* what piled up while the target was silent is in the past now: drop it */
+			while (r->bus->drain(now - kDelay, buf, channels, rate, 65536, &ts) > 0) {
+			}
+			r->drive_ts = 0;
+		}
+		r->driving = true;
+		while ((n = r->bus->drain(now - kDelay, buf, channels, rate, 4096, &ts)) > 0) {
+			/* Stamp on a continuous timeline ending at "now": the audio is as fresh as it can be
+			 * for OBS, so OBS adds no audio buffering for it (its own time would be 30-60 ms
+			 * old and raise the buffering of everything). */
+			const uint64_t dur = util_mul_div64(n, 1000000000ULL, rate);
+			if (!r->drive_ts || udiff(r->drive_ts + dur, now) > 100000000ULL)
+				r->drive_ts = now - dur;
+			obs_source_audio oa = {};
+			for (size_t c = 0; c < channels; c++)
+				oa.data[c] = reinterpret_cast<const uint8_t *>(buf[c].data());
+			oa.frames = (uint32_t)n;
+			oa.speakers = speakers;
+			oa.format = AUDIO_FORMAT_FLOAT_PLANAR;
+			oa.samples_per_sec = rate;
+			oa.timestamp = r->drive_ts;
+			r->drive_ts += dur;
+			t_driving = true;
+			obs_source_output_audio(src, &oa);
+			t_driving = false;
+		}
+		obs_source_release(src);
+	}
+}
 
 static void drive_loop()
 {
 	os_set_thread_name("audio-bus-drive");
-	constexpr uint64_t kIdle = 150000000ULL;  /* target silent this long: drive it */
-	constexpr uint64_t kDelay = 40000000ULL;  /* output what the sends wrote up to now - 40 ms */
-	std::vector<float> buf[MAX_AUDIO_CHANNELS];
 	while (!g_drive_stop) {
 		os_sleep_ms(5);
-		std::vector<std::shared_ptr<Receiver>> list;
-		{
-			std::lock_guard<std::mutex> g(g_receivers_mutex);
-			for (auto &[k, r] : g_receivers)
-				list.push_back(r);
-		}
-		const uint64_t now = os_gettime_ns();
-		const uint32_t rate = audio_output_get_sample_rate(obs_get_audio());
-		const size_t channels = audio_output_get_channels(obs_get_audio());
-		for (auto &r : list) {
-			const bool silent = now - r->own_audio_ns.load() > kIdle;
-			if (!silent || !r->bus->recentlyActive()) {
-				if (r->driving && !silent)
-					blog(LOG_INFO, "[audio-bus] '%s' has its own audio again", r->uuid.c_str());
-				r->driving = false;
-				continue;
-			}
-			obs_source_t *src = nullptr;
-			{
-				std::lock_guard<std::mutex> g(g_receivers_mutex);
-				if (r->weak)
-					src = obs_weak_source_get_source(r->weak);
-			}
-			if (!src)
-				continue;
-			if (!r->driving)
-				blog(LOG_INFO, "[audio-bus] '%s' outputs no audio of its own: sending the sent audio as its audio",
-				     obs_source_get_name(src));
-			r->driving = true;
-			uint64_t ts = 0;
-			size_t n;
-			while ((n = r->bus->drain(now - kDelay, buf, channels, rate, 2048, &ts)) > 0) {
-				obs_source_audio oa = {};
-				for (size_t c = 0; c < channels; c++)
-					oa.data[c] = reinterpret_cast<const uint8_t *>(buf[c].data());
-				oa.frames = (uint32_t)n;
-				oa.speakers = audio_output_get_info(obs_get_audio())->speakers;
-				oa.format = AUDIO_FORMAT_FLOAT_PLANAR;
-				oa.samples_per_sec = rate;
-				oa.timestamp = ts;
-				t_driving = true;
-				obs_source_output_audio(src, &oa);
-				t_driving = false;
-			}
-			obs_source_release(src);
-		}
+		if (!g_drive_stop)
+			drive_once();
 	}
+}
+
+static void drive_start()
+{
+	g_drive_stop = false;
+	g_drive_thread = std::thread(drive_loop);
+}
+
+static void drive_stop(void * = nullptr)
+{
+	g_drive_stop = true;
+	if (g_drive_thread.joinable())
+		g_drive_thread.join();
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -1373,8 +1415,7 @@ static obs_properties_t *send_properties(void *data)
 
 bool obs_module_load(void)
 {
-	g_drive_stop = false;
-	g_drive_thread = std::thread(drive_loop);
+	drive_start();
 	struct obs_source_info ret = {};
 	ret.id = "audio_bus_return";
 	ret.type = OBS_SOURCE_TYPE_INPUT;
@@ -1402,15 +1443,16 @@ bool obs_module_load(void)
 	send.filter_audio = send_filter_audio;
 	send.filter_add = send_filter_add;
 	send.filter_remove = send_filter_remove;
+	/* obs_shutdown() frees type data first, before it closes the audio output */
+	send.type_data = (void *)&g_drive_thread;
+	send.free_type_data = drive_stop;
 	obs_register_source(&send);
 	return true;
 }
 
 void obs_module_unload(void)
 {
-	g_drive_stop = true;
-	if (g_drive_thread.joinable())
-		g_drive_thread.join();
+	drive_stop();
 	std::lock_guard<std::mutex> g(g_buses_mutex);
 	g_buses.clear();
 }
