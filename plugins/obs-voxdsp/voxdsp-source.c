@@ -30,6 +30,7 @@ OBS_MODULE_USE_DEFAULT_LOCALE("obs-voxdsp", "en-US")
 #define NUM_SEND 8
 #define NUM_LOOPBACK 2
 #define MAGIC 0x53445856u
+#define SEND_BASE 100
 
 /* Written by another process. Aligned 32/64-bit loads are atomic on x86-64 and loads are not
  * reordered with other loads there, so volatile reads are enough on the reader side. */
@@ -55,7 +56,7 @@ struct vx_source {
 	obs_source_t *source;
 	pthread_t thread;
 	volatile bool stop;
-	volatile long loopback; /* 0 or 1 */
+	volatile long loopback; /* 0..1 = VoxDSP loopback, SEND_BASE + 0..7 = "VoxDSP Send" slot */
 	struct vx_layout *map;
 #ifdef _WIN32
 	HANDLE handle;
@@ -247,7 +248,10 @@ static void *vx_thread(void *data)
 			continue;
 		}
 		const long lb = s->loopback;
-		const struct vx_ring *r = &s->map->loopbacks[lb < 0 || lb >= NUM_LOOPBACK ? 0 : lb];
+		/* a "VoxDSP Send" plug-in in a DAW writes its slot directly (no VoxDSP needed) */
+		const struct vx_ring *r = lb >= SEND_BASE && lb < SEND_BASE + NUM_SEND
+						  ? &s->map->sends[lb - SEND_BASE]
+						  : &s->map->loopbacks[lb < 0 || lb >= NUM_LOOPBACK ? 0 : lb];
 		const uint32_t rate = r->rate;
 		if (lb != cur_lb || rate != cur_rate || !rate) {
 			cur_lb = lb;
@@ -327,7 +331,7 @@ static void vx_destroy(void *data)
 
 static void vx_defaults(obs_data_t *settings)
 {
-	obs_data_set_default_int(settings, "loopback", 0);
+	obs_data_set_default_int(settings, "loopback", SEND_BASE);
 }
 
 static obs_properties_t *vx_properties(void *data)
@@ -336,6 +340,11 @@ static obs_properties_t *vx_properties(void *data)
 	obs_properties_t *props = obs_properties_create();
 	obs_property_t *p = obs_properties_add_list(props, "loopback", obs_module_text("Loopback"), OBS_COMBO_TYPE_LIST,
 						    OBS_COMBO_FORMAT_INT);
+	for (int i = 0; i < NUM_SEND; i++) {
+		char label[64];
+		snprintf(label, sizeof(label), obs_module_text("DawSend"), i + 1, i + 1);
+		obs_property_list_add_int(p, label, SEND_BASE + i);
+	}
 	obs_property_list_add_int(p, obs_module_text("Loopback1"), 0);
 	obs_property_list_add_int(p, obs_module_text("Loopback2"), 1);
 	obs_property_t *info = obs_properties_add_text(props, "info", obs_module_text("Info"), OBS_TEXT_INFO);
