@@ -469,11 +469,34 @@ void TapeLabel::paintEvent(QPaintEvent *)
 	p.setBrush(gloss);
 	p.drawRoundedRect(r, 2, 2);
 	/* name */
-	p.setFont(LabelFont(12.5 * Zoom(), 600));
+	/* the whole name: shrink the type to fit one line, then two lines, and only cut it
+	 * (…) when even the smallest two-line size is too small */
 	p.setPen(QColor(0x30, 0x27, 0x1f));
-	const QRectF tr = r.adjusted(5 * Zoom(), 0, -5 * Zoom(), 0);
-	const QString t = p.fontMetrics().elidedText(text(), Qt::ElideRight, int(tr.width()));
-	p.drawText(tr, (alignLeft ? Qt::AlignLeft : Qt::AlignHCenter) | Qt::AlignVCenter, t);
+	const qreal z = Zoom();
+	const QRectF tr = r.adjusted(3 * z, 0, -3 * z, 0);
+	const int halign = alignLeft ? Qt::AlignLeft : Qt::AlignHCenter;
+	const QString name = text();
+	for (qreal px = 12.5 * z; px >= 8.0 * z - 0.01; px -= 0.5 * z) {
+		const QFont f = LabelFont(px, 600);
+		if (QFontMetricsF(f).horizontalAdvance(name) <= tr.width()) {
+			p.setFont(f);
+			p.drawText(tr, halign | Qt::AlignVCenter, name);
+			return;
+		}
+	}
+	for (qreal px = 10.0 * z; px >= 7.0 * z - 0.01; px -= 0.5 * z) {
+		const QFont f = LabelFont(px, 600);
+		const QFontMetricsF fm(f);
+		const QRectF need = fm.boundingRect(tr, halign | Qt::AlignVCenter | Qt::TextWrapAnywhere, name);
+		if (need.height() <= tr.height() + 1 && fm.lineSpacing() * 2 <= tr.height() + 2) {
+			p.setFont(f);
+			p.drawText(tr, halign | Qt::AlignVCenter | Qt::TextWrapAnywhere, name);
+			return;
+		}
+	}
+	p.setFont(LabelFont(7.0 * z, 600));
+	p.drawText(tr, halign | Qt::AlignVCenter,
+		   p.fontMetrics().elidedText(name, Qt::ElideRight, int(tr.width())));
 }
 
 /* ------------------------------------------------------------------------------------------ */
