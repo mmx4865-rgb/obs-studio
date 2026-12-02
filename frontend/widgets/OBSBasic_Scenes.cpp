@@ -522,6 +522,49 @@ void OBSBasic::EditSceneName()
 	item->setFlags(flags);
 }
 
+/* StudioPulse: filters every new scene starts with (a copy of one scene's filters, kept in
+ * the user config so it works in every scene collection) */
+static void ApplyNewSceneFilters(obs_source_t *scene)
+{
+	const char *json = config_get_string(App()->GetUserConfig(), "StudioPulse", "NewSceneFilters");
+	if (!scene || !json || !*json)
+		return;
+	OBSDataAutoRelease d = obs_data_create_from_json(json);
+	OBSDataArrayAutoRelease filters = obs_data_get_array(d, "filters");
+	for (size_t i = 0; filters && i < obs_data_array_count(filters); i++) {
+		OBSDataAutoRelease f = obs_data_array_item(filters, i);
+		obs_data_erase(f, "uuid"); /* also for values saved before this was stripped */
+	}
+	if (filters && obs_data_array_count(filters))
+		obs_source_restore_filters(scene, filters);
+}
+
+static void SetNewSceneFilters(QWidget *parent, obs_source_t *scene)
+{
+	OBSDataArrayAutoRelease filters = obs_source_backup_filters(scene);
+	const size_t n = filters ? obs_data_array_count(filters) : 0;
+	if (!n) {
+		OBSMessageBox::information(parent, QTStr("Basic.Scene.NewSceneFilters.Title"),
+					   QTStr("Basic.Scene.NewSceneFilters.None"));
+		return;
+	}
+	/* no UUIDs: every new scene gets its own filter sources */
+	for (size_t i = 0; i < n; i++) {
+		OBSDataAutoRelease f = obs_data_array_item(filters, i);
+		obs_data_erase(f, "uuid");
+	}
+	OBSDataAutoRelease d = obs_data_create();
+	obs_data_set_array(d, "filters", filters);
+	obs_data_set_string(d, "from", obs_source_get_name(scene));
+	config_set_string(App()->GetUserConfig(), "StudioPulse", "NewSceneFilters", obs_data_get_json(d));
+	config_set_string(App()->GetUserConfig(), "StudioPulse", "NewSceneFiltersFrom", obs_source_get_name(scene));
+	config_save_safe(App()->GetUserConfig(), "tmp", nullptr);
+	OBSMessageBox::information(parent, QTStr("Basic.Scene.NewSceneFilters.Title"),
+				   QTStr("Basic.Scene.NewSceneFilters.Done")
+					   .arg(QString::fromUtf8(obs_source_get_name(scene)))
+					   .arg(n));
+}
+
 void OBSBasic::on_scenes_customContextMenuRequested(const QPoint &pos)
 {
 	QListWidgetItem *item = ui->scenes->itemAt(pos);
@@ -570,6 +613,23 @@ void OBSBasic::on_scenes_customContextMenuRequested(const QPoint &pos)
 		popup.addAction(QTStr("Screenshot.Scene"), this, &OBSBasic::ScreenshotScene);
 		popup.addSeparator();
 		popup.addAction(QTStr("Filters"), this, &OBSBasic::OpenSceneFilters);
+		popup.addAction(QTStr("Basic.Scene.NewSceneFilters.Set"), this,
+				[this] { SetNewSceneFilters(this, GetCurrentSceneSource()); });
+		{
+			const char *from =
+				config_get_string(App()->GetUserConfig(), "StudioPulse", "NewSceneFiltersFrom");
+			const bool set = config_has_user_value(App()->GetUserConfig(), "StudioPulse",
+							       "NewSceneFilters") &&
+					 *config_get_string(App()->GetUserConfig(), "StudioPulse", "NewSceneFilters");
+			QAction *clear = popup.addAction(
+				QTStr("Basic.Scene.NewSceneFilters.Clear").arg(QString::fromUtf8(set && from ? from : "")),
+				this, [] {
+					config_set_string(App()->GetUserConfig(), "StudioPulse", "NewSceneFilters", "");
+					config_set_string(App()->GetUserConfig(), "StudioPulse", "NewSceneFiltersFrom", "");
+					config_save_safe(App()->GetUserConfig(), "tmp", nullptr);
+				});
+			clear->setEnabled(set);
+		}
 
 		popup.addSeparator();
 
@@ -678,12 +738,14 @@ void OBSBasic::on_actionAddScene_triggered()
 		auto redo_fn = [this](const std::string &data) {
 			OBSSceneAutoRelease scene = obs_scene_create(data.c_str());
 			obs_source_t *source = obs_scene_get_source(scene);
+			ApplyNewSceneFilters(source);
 			SetCurrentScene(source, true);
 		};
 		undo_s.add_action(QTStr("Undo.Add").arg(QString(name.c_str())), undo_fn, redo_fn, name, name);
 
 		OBSSceneAutoRelease scene = obs_scene_create(name.c_str());
 		obs_source_t *scene_source = obs_scene_get_source(scene);
+		ApplyNewSceneFilters(scene_source);
 		SetCurrentScene(scene_source);
 	}
 }
