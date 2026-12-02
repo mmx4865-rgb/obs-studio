@@ -33,6 +33,13 @@
 #include <QRandomGenerator>
 #include <QTimer>
 
+#ifdef _WIN32
+/* before "using namespace std": windows.h's byte clashes with std::byte after it */
+#include <QApplication>
+#include <QWidget>
+#include <windows.h>
+#endif
+
 using namespace std;
 
 struct CFParser {
@@ -814,10 +821,6 @@ OBSTheme *OBSApp::GetTheme(const QString &name)
 #ifdef _WIN32
 /* StudioPulse: Windows 11 title bars in the console's aluminium (the menu bar continues
  * the caption without a seam). Windows 10 ignores the colour attributes and keeps its own. */
-#include <QApplication>
-#include <QWidget>
-#include <windows.h>
-
 namespace {
 constexpr DWORD kDwmBorderColor = 34;  /* DWMWA_BORDER_COLOR (Windows 11) */
 constexpr DWORD kDwmCaptionColor = 35; /* DWMWA_CAPTION_COLOR */
