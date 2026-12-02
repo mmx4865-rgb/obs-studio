@@ -27,6 +27,8 @@
 #include <widgets/OBSBasicStatusBar.hpp>
 #include <qt-wrappers.hpp>
 #include <QMessageBox>
+#include <QMenuBar>
+#include <QTimer>
 #include <cstring>
 
 extern bool restart;
@@ -562,6 +564,95 @@ void OBSBasic::MoveVolControl(OBSSource source, VolControl *target, bool after)
 	StoreMixerOrder();
 }
 
+/* menu bar first: when the window is narrow, the corner gives way (title, then the LANG
+ * label, then the LANG switch) so every menu stays visible */
+namespace {
+class MenuFit : public QObject {
+public:
+	MenuFit(QMenuBar *bar, QWidget *corner, QList<QWidget *> dropOrder)
+		: QObject(bar),
+		  bar(bar),
+		  corner(corner),
+		  drop(std::move(dropOrder))
+	{
+		bar->installEventFilter(this);
+	}
+	void Fit()
+	{
+		/* width of all menus as the menu bar lays them out */
+		int menus = 0;
+		const QFontMetrics fm(bar->font());
+		int pad = 20;
+		const QList<QAction *> acts = bar->actions();
+		for (QAction *a : acts) {
+			if (!a->isVisible())
+				continue;
+			QString t = a->text();
+			t.remove('&');
+			const QRect g = bar->actionGeometry(a);
+			if (g.isValid() && g.width() > 0) {
+				pad = std::max(8, g.width() - fm.horizontalAdvance(t));
+				break;
+			}
+		}
+		for (QAction *a : acts) {
+			if (!a->isVisible())
+				continue;
+			QString t = a->text();
+			t.remove('&');
+			menus += fm.horizontalAdvance(t) + pad;
+		}
+		/* still too narrow for the menus alone: tighter menu items (9 px -> 3 px a side) */
+		const int nMenus = (int)std::count_if(acts.begin(), acts.end(), [](QAction *a) { return a->isVisible(); });
+		if (!compact && menus > bar->width() - 12) {
+			compact = true;
+			bar->setStyleSheet("QMenuBar::item { padding: 5px 3px; }");
+			menus -= nMenus * 12;
+		} else if (compact && menus + nMenus * 12 <= bar->width() - 12 - 40) {
+			/* (measured with the compact padding; 40 px hysteresis) */
+			compact = false;
+			bar->setStyleSheet(QString());
+			menus += nMenus * 12;
+		}
+		const int room = bar->width() - menus - 12;
+		for (QWidget *w : drop)
+			w->setVisible(true);
+		auto need = [this] {
+			corner->layout()->invalidate();
+			return corner->layout()->sizeHint().width();
+		};
+		for (QWidget *w : drop) {
+			if (need() <= room)
+				break;
+			w->setVisible(false);
+		}
+		corner->setFixedWidth(std::max(0, std::min(need(), std::max(0, room))));
+		corner->setVisible(corner->width() > 0);
+		bar->adjustSize();
+	}
+
+protected:
+	bool eventFilter(QObject *, QEvent *e) override
+	{
+		if (e->type() == QEvent::Resize && !pending) {
+			pending = true;
+			QTimer::singleShot(0, this, [this] {
+				pending = false;
+				Fit();
+			});
+		}
+		return false;
+	}
+
+private:
+	QMenuBar *bar;
+	QWidget *corner;
+	QList<QWidget *> drop;
+	bool pending = false;
+	bool compact = false;
+};
+} // namespace
+
 void OBSBasic::SetupConsoleChrome()
 {
 	const char *theme = config_get_string(App()->GetUserConfig(), "Appearance", "Theme");
@@ -591,6 +682,9 @@ void OBSBasic::SetupConsoleChrome()
 	corner->show();
 	ui->menubar->adjustSize();
 	UpdateTitleBar();
+	/* title first (with its separator), then the LANG label, then the switch */
+	auto *fit = new MenuFit(ui->menubar, corner, {consoleTitle, sep, langLabel, lang});
+	QTimer::singleShot(0, fit, [fit] { fit->Fit(); });
 
 	connect(lang, &LangSwitch::Picked, this, [this, lang](int i) {
 		static const char *modes[] = {"ko", "en", "mix"};

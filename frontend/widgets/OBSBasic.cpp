@@ -1955,6 +1955,9 @@ void OBSBasic::UpdateTitleBar()
 					      .arg(QTStr("TitleBar.Profile"))
 					      .arg(QT_UTF8(profile))
 					      .toUpper());
+	/* a longer title may no longer fit next to the menus: let the menu bar refit */
+	if (consoleTitle && ui->menubar)
+		QCoreApplication::postEvent(ui->menubar, new QResizeEvent(ui->menubar->size(), ui->menubar->size()));
 }
 
 OBSBasic *OBSBasic::Get()
