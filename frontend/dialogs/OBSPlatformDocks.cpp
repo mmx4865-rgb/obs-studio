@@ -50,8 +50,9 @@ const std::vector<OBSPlatformDocks::Platform> &OBSPlatformDocks::Platforms()
 		 QTStr("PlatformDocks.Cime.IdHint"),
 		 "",
 		 "",
-		 {{QTStr("PlatformDocks.Cime.Studio"), "https://studio.ci.me/", false, true},
-		  {QTStr("PlatformDocks.Cime.Channel"), "https://ci.me/@%1", false, true}}},
+		 {{QTStr("PlatformDocks.Cime.Chat"), "https://studio.ci.me/@%1/chat-popup", false, true},
+		  {QTStr("PlatformDocks.Cime.Studio"), "https://studio.ci.me/", false, true},
+		  {QTStr("PlatformDocks.Cime.Channel"), "https://ci.me/@%1", false, false}}},
 		{QTStr("PlatformDocks.YouTube"),
 		 QTStr("PlatformDocks.YouTube.Id"),
 		 QTStr("PlatformDocks.YouTube.IdHint"),
@@ -103,7 +104,7 @@ QString OBSPlatformDocks::CleanId(int p, const QString &text)
 				if (s.startsWith("UC") && s.size() >= 20)
 					return s;
 			break;
-		case P_CIME: /* ci.me/@<handle> */
+		case P_CIME: /* ci.me/@<handle>, studio.ci.me/@<handle>/chat-popup */
 			for (const QString &s : parts)
 				if (s.startsWith('@') && s.size() > 1)
 					return s.mid(1);
