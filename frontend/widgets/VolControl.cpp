@@ -589,12 +589,11 @@ void VolControl::RefreshBusSends()
 		/* where this "send to input device" filter sends: an input source, a Windows device, or
 		 * (scenes from earlier versions) a bus name */
 		QString bus;
-		const long long kind = obs_data_has_user_value(st, "target_kind") ? obs_data_get_int(st, "target_kind") : 0;
-		if (kind == 1)
-			bus = QT_UTF8(obs_data_get_string(st, "target_name")).trimmed();
-		else if (kind == 2)
+		if (obs_data_get_int(st, "target_kind") == 2)
 			bus = QT_UTF8(obs_data_get_string(st, "device_name")).trimmed();
 		else
+			bus = QT_UTF8(obs_data_get_string(st, "target_name")).trimmed();
+		if (bus.isEmpty())
 			bus = QT_UTF8(obs_data_get_string(st, "bus")).trimmed();
 		if (bus.isEmpty())
 			bus = QTStr("VolControl.BusSend.NoBus");
