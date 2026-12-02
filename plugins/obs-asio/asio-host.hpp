@@ -141,8 +141,11 @@ private:
 	std::condition_variable sched_cv;
 	bool sched_req = false, sched_stop = false;
 	void SchedulerLoop();
-	bool busy = false;  /* UI thread: inside Reconfigure or a driver call */
-	bool again = false; /* UI thread: a request came in while busy */
+	void CheckDriverAlive();
+	std::atomic<uint64_t> start_ns{0}, last_switch_ns{0};
+	uint64_t last_restart_ns = 0; /* scheduler thread */
+	bool busy = false;            /* UI thread: inside Reconfigure or a driver call */
+	bool again = false;           /* UI thread: a request came in while busy */
 	std::atomic<bool> force_restart{false};
 	std::atomic<bool> adopt_driver_size{false}; /* reset came from the driver (its panel) */
 

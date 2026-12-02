@@ -497,9 +497,16 @@ void Host::SchedulerLoop()
 {
 	std::unique_lock<std::mutex> lk(sched_mutex);
 	for (;;) {
-		sched_cv.wait(lk, [this] { return sched_req || sched_stop; });
+		/* wakes for requests, and four times a second to watch the driver */
+		sched_cv.wait_for(lk, std::chrono::milliseconds(250), [this] { return sched_req || sched_stop; });
 		if (sched_stop)
 			return;
+		if (!sched_req) {
+			lk.unlock();
+			CheckDriverAlive();
+			lk.lock();
+			continue;
+		}
 		/* gather a burst of requests (a scene collection loading many sources) into one */
 		sched_cv.wait_for(lk, std::chrono::milliseconds(30), [this] { return sched_stop; });
 		if (sched_stop)
@@ -510,6 +517,26 @@ void Host::SchedulerLoop()
 		obs_queue_task(OBS_TASK_UI, [](void *) { Get().Reconfigure(); }, nullptr, false);
 		lk.lock();
 	}
+}
+
+/* A driver that silently stops calling back (it lost the device, another program took it...)
+ * would leave the ASIO sources without audio - OBS would then raise its audio buffering for
+ * good. Restart it instead. */
+void Host::CheckDriverAlive()
+{
+	if (!running)
+		return;
+	const uint64_t now = os_gettime_ns();
+	const uint64_t last = last_switch_ns.load();
+	const uint64_t since = last ? now - last : now - start_ns.load();
+	if (now - start_ns.load() < 1500000000ULL || since < 500000000ULL)
+		return;
+	if (last_restart_ns && now - last_restart_ns < 5000000000ULL)
+		return;
+	last_restart_ns = now;
+	blog(LOG_WARNING, "[asio] the driver stopped processing audio (nothing for %.0f ms): restarting it",
+	     since / 1e6);
+	ScheduleReconfigure(true);
 }
 
 void Host::ScheduleReconfigure(bool restart)
@@ -673,6 +700,13 @@ void Host::ReconfigureOnce()
 			want_size = best;
 	}
 
+	/* Some drivers (ASIO4ALL) stop calling back when no output buffer exists: with inputs only,
+	 * keep the first output pair open (silent) so the driver keeps running. */
+	if (!want_in.empty() && want_out.empty() && no > 0) {
+		want_out.insert(0);
+		if (no > 1)
+			want_out.insert(1);
+	}
 	std::vector<int> want_in_v(want_in.begin(), want_in.end());
 	std::vector<int> want_out_v(want_out.begin(), want_out.end());
 	if (running && !restart && want_in_v == used_in && want_out_v == used_out && want_size == size) {
@@ -769,6 +803,8 @@ void Host::ReconfigureOnce()
 	for (auto &f : *std::atomic_load(&feeds))
 		f->SetDeviceRate(rate.load());
 
+	start_ns = os_gettime_ns();
+	last_switch_ns = 0;
 	running = true;
 	if (!backend->Start()) {
 		running = false;
@@ -795,6 +831,7 @@ void Host::OnBufferSwitch(long index)
 	std::lock_guard<std::mutex> g(process_mutex);
 	if (!running)
 		return;
+	last_switch_ns = os_gettime_ns();
 	const long n = size;
 	const uint64_t now = os_gettime_ns();
 	index &= 1;

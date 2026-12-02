@@ -29,6 +29,7 @@ class MockBackend : public Backend {
 	bool running = false;
 	uint64_t pos = 0; /* input sample position */
 	FILE *out = nullptr;
+	bool stalled_once = false, stall_logged = false;
 
 	void Run()
 	{
@@ -57,7 +58,18 @@ class MockBackend : public Backend {
 					d[i] = (int32_t)(v * 2147483647.0);
 				}
 			}
-			listener->OnBufferSwitch(index);
+			bool has_out = false;
+			for (auto &sl : slots)
+				has_out = has_out || !sl.input;
+			const bool need_out = getenv("OBS_ASIO_MOCK_NEED_OUTPUT") != nullptr;
+			const char *stall = getenv("OBS_ASIO_MOCK_STALL_AFTER");
+			const bool stalled = stall && !stalled_once && pos >= (uint64_t)(atof(stall) * rate);
+			if (stalled && !stall_logged) {
+				blog(LOG_INFO, "[asio] mock: simulating a driver that stops calling back");
+				stall_logged = true;
+			}
+			if ((!need_out || has_out) && !stalled)
+				listener->OnBufferSwitch(index);
 			/* record outputs of this half */
 			std::fill(rec.begin(), rec.end(), 0.0f);
 			for (auto &s : slots) {
@@ -167,6 +179,8 @@ public:
 		stop = true;
 		thread.join();
 		running = false;
+		if (stall_logged)
+			stalled_once = true; /* the next run works */
 		if (out) {
 			fclose(out);
 			out = nullptr;
