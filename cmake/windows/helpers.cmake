@@ -491,7 +491,10 @@ function(_bundle_dependencies target)
 
     list(APPEND plugin_stems ${plugin_stem})
 
-    if(plugin MATCHES "(.+d)\\.dll$" AND CMAKE_MATCH_COUNT EQUAL 1 AND NOT CMAKE_MATCH_1 IN_LIST debug_dll_exceptions)
+    # StudioPulse: compare the file name (not the whole path) with the exceptions, so release
+    # plug-ins whose name ends in "d" (qschannelbackend.dll, qcertonlybackend.dll) stay release
+    cmake_path(GET plugin STEM plugin_file_stem)
+    if(plugin MATCHES "(.+d)\\.dll$" AND NOT plugin_file_stem IN_LIST debug_dll_exceptions)
       list(APPEND plugin_${plugin_stem}_debug ${plugin})
     else()
       list(APPEND plugin_${plugin_stem} ${plugin})
@@ -503,6 +506,15 @@ function(_bundle_dependencies target)
   foreach(stem IN LISTS plugin_stems)
     set(plugin_list ${plugin_${stem}})
     set(plugin_list_debug ${plugin_${stem}_debug})
+    # StudioPulse: an empty list would make "copy_if_different <dest>" fail the build
+    set(copy_release copy_if_different)
+    set(copy_debug copy_if_different)
+    if(NOT plugin_list)
+      set(copy_release true)
+    endif()
+    if(NOT plugin_list_debug)
+      set(copy_debug true)
+    endif()
     add_custom_command(
       TARGET ${target}
       POST_BUILD
@@ -510,10 +522,10 @@ function(_bundle_dependencies target)
         "${CMAKE_COMMAND}" -E echo "Copy Qt plugins ${stem} to binary directory (${OBS_EXECUTABLE_DESTINATION}/${stem})"
       COMMAND "${CMAKE_COMMAND}" -E make_directory "${OBS_OUTPUT_DIR}/$<CONFIG>/${OBS_EXECUTABLE_DESTINATION}/${stem}"
       COMMAND
-        "${CMAKE_COMMAND}" -E "$<IF:$<CONFIG:Debug>,copy_if_different,true>" "${plugin_list_debug}"
+        "${CMAKE_COMMAND}" -E "$<IF:$<CONFIG:Debug>,${copy_debug},true>" "${plugin_list_debug}"
         "${OBS_OUTPUT_DIR}/$<CONFIG>/${OBS_EXECUTABLE_DESTINATION}/${stem}"
       COMMAND
-        "${CMAKE_COMMAND}" -E "$<IF:$<CONFIG:Debug>,true,copy_if_different>" "${plugin_list}"
+        "${CMAKE_COMMAND}" -E "$<IF:$<CONFIG:Debug>,true,${copy_release}>" "${plugin_list}"
         "${OBS_OUTPUT_DIR}/$<CONFIG>/${OBS_EXECUTABLE_DESTINATION}/${stem}"
       COMMENT ""
       VERBATIM
