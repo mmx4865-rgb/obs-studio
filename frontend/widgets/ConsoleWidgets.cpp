@@ -726,3 +726,82 @@ void MasterStrip::wheelEvent(QWheelEvent *e)
 	Save();
 	update();
 }
+
+/* ------------------------------------------------------------------------------------------ */
+/* monitor header                                                                             */
+
+#include "OBSBasic.hpp"
+
+MonitorHeader::MonitorHeader(QWidget *parent) : QWidget(parent)
+{
+	setFixedHeight(22);
+	setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+	poll.setInterval(400);
+	connect(&poll, &QTimer::timeout, this, [this] {
+		OBSBasic *main = OBSBasic::Get();
+		const bool on = kind == Preview ? true : (main && main->StreamingActive());
+		if (on != lit) {
+			lit = on;
+			update();
+		}
+	});
+	poll.start();
+}
+
+void MonitorHeader::Set(Kind k, const QString &name)
+{
+	if (k == kind && name == scene)
+		return;
+	kind = k;
+	scene = name;
+	lit = kind == Preview ? true : lit;
+	update();
+}
+
+void MonitorHeader::paintEvent(QPaintEvent *)
+{
+	QPainter p(this);
+	p.setRenderHint(QPainter::Antialiasing);
+	p.setRenderHint(QPainter::TextAntialiasing);
+	const QString tag = kind == Preview ? "PREVIEW" : "PROGRAM";
+	QFont tf = LabelFont(13, 700);
+	tf.setLetterSpacing(QFont::PercentageSpacing, 125);
+	p.setFont(tf);
+	p.setPen(QColor(0xa9, 0xa4, 0x9b));
+	const int tw = QFontMetrics(tf).horizontalAdvance(tag);
+	p.drawText(QRect(4, 0, tw + 4, height()), Qt::AlignLeft | Qt::AlignVCenter, tag);
+	p.setFont(MonoFont(11.5));
+	p.setPen(QColor(0x6b, 0x73, 0x78));
+
+	/* tally lamp at the right */
+	const QString lamp = kind == Preview ? "PVW" : "ON AIR";
+	QFont lf = LabelFont(12.5, 700);
+	lf.setLetterSpacing(QFont::PercentageSpacing, 125);
+	const int lw = QFontMetrics(lf).horizontalAdvance(lamp) + 20;
+	const QRectF lr(width() - lw - 4, 2, lw, height() - 4);
+	const QRect sr(tw + 16, 0, std::max(0, int(lr.left()) - tw - 24), height());
+	p.drawText(sr, Qt::AlignLeft | Qt::AlignVCenter,
+		   QFontMetrics(p.font()).elidedText(scene, Qt::ElideRight, sr.width()));
+	if (lit) {
+		const QColor c0 = kind == Preview ? QColor(0x8d, 0xe0, 0x8f) : QColor(0xff, 0x6a, 0x55);
+		const QColor c1 = kind == Preview ? QColor(0x2f, 0x7a, 0x3a) : QColor(0x9e, 0x24, 0x1a);
+		QColor glow = c0;
+		glow.setAlpha(60);
+		p.setPen(Qt::NoPen);
+		p.setBrush(glow);
+		p.drawRoundedRect(lr.adjusted(-2, -2, 2, 2), 3, 3);
+		QRadialGradient g(lr.center(), lr.width() * 0.7);
+		g.setColorAt(0, c0);
+		g.setColorAt(1, c1);
+		p.setBrush(g);
+		p.drawRoundedRect(lr, 2, 2);
+		p.setPen(kind == Preview ? QColor(0x0f, 0x24, 0x14) : QColor(0xff, 0xf4, 0xef));
+	} else {
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(0x1d, 0x14, 0x12));
+		p.drawRoundedRect(lr, 2, 2);
+		p.setPen(QColor(0x4b, 0x2a, 0x26));
+	}
+	p.setFont(lf);
+	p.drawText(lr, Qt::AlignCenter, lamp);
+}

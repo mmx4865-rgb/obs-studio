@@ -176,7 +176,9 @@ QDockWidget {
 }
 
 QDockWidget::title {
-    border-image: url(theme:Vintage/alu.png) 0 0 0 0 stretch stretch;
+    /* aluminium name plate; the 22 px ends (with the screws) are not stretched */
+    border-image: url(theme:Vintage/plate.png) 0 22 0 22 stretch stretch;
+    border-width: 0px 22px 0px 22px;
     border-top: 1px solid rgba(255, 255, 255, 0.6);
     border-bottom: 1px solid #000000;
     padding: 4px 22px;
@@ -547,4 +549,63 @@ QRadioButton {
 
 QLabel:disabled {
     color: var(--text_disabled);
+}
+
+/* ---------- controls dock: status lamps ---------- */
+
+#streamButton,
+#recordButton,
+#broadcastButton,
+#replayBufferButton {
+    qproperty-icon: url(theme:Vintage/lamp-red-off.png);
+    qproperty-iconSize: 12px 12px;
+    text-align: left;
+    padding-left: 12px;
+}
+
+#streamButton.state-active,
+#recordButton.state-active,
+#broadcastButton.state-active,
+#replayBufferButton.state-active {
+    qproperty-icon: url(theme:Vintage/lamp-red-on.png);
+}
+
+#virtualCamButton {
+    qproperty-icon: url(theme:Vintage/lamp-amber-off.png);
+    qproperty-iconSize: 12px 12px;
+    text-align: left;
+    padding-left: 12px;
+}
+
+#virtualCamButton.state-active {
+    qproperty-icon: url(theme:Vintage/lamp-amber-on.png);
+}
+
+#modeSwitch {
+    qproperty-icon: url(theme:Vintage/lamp-green-off.png);
+    qproperty-iconSize: 12px 12px;
+    text-align: left;
+    padding-left: 12px;
+}
+
+#modeSwitch.state-active,
+#modeSwitch:checked {
+    qproperty-icon: url(theme:Vintage/lamp-green-on.png);
+}
+
+#settingsButton,
+#exitButton {
+    color: var(--ink_dim);
+}
+
+/* studio mode transition key: big amber key */
+#transitionButton,
+QPushButton[themeID="transitionButton"] {
+    background-color: qradialgradient(cx:0.5, cy:0.35, radius:0.9, fx:0.5, fy:0.35, stop:0 #ffe0a0, stop:1 #c98a2c);
+    color: #2a1a05;
+    border: 1px solid #3b2606;
+    border-bottom: 3px solid #3b2606;
+    font-family: 'Barlow Condensed', 'IBM Plex Sans KR', sans-serif;
+    font-weight: 700;
+    min-height: 40px;
 }

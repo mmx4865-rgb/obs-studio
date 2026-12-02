@@ -18,6 +18,7 @@
 ******************************************************************************/
 
 #include "OBSBasic.hpp"
+#include "ConsoleWidgets.hpp"
 #include "OBSProjector.hpp"
 
 #include <utility/display-helpers.hpp>
@@ -74,6 +75,7 @@ void OBSBasic::CreateProgramOptions()
 	mainButtonLayout->setSpacing(2);
 
 	transitionButton = new QPushButton(QTStr("Transition"));
+	transitionButton->setObjectName("transitionButton");
 	transitionButton->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
 
 	QHBoxLayout *quickTransitions = new QHBoxLayout();
@@ -227,6 +229,8 @@ void OBSBasic::SetPreviewProgramMode(bool enabled)
 		programLayout->setSpacing(0);
 
 		programLayout->addWidget(programLabel);
+		programHeader = new MonitorHeader();
+		programLayout->addWidget(programHeader);
 		programLayout->addWidget(program);
 
 		programWidget->setLayout(programLayout);
@@ -236,6 +240,7 @@ void OBSBasic::SetPreviewProgramMode(bool enabled)
 		ui->previewLayout->setAlignment(programOptions, Qt::AlignCenter);
 
 		OnEvent(OBS_FRONTEND_EVENT_STUDIO_MODE_ENABLED);
+		UpdatePreviewProgramIndicators();
 
 		blog(LOG_INFO, "Switched to Preview/Program mode");
 		blog(LOG_INFO, "-----------------------------"
@@ -274,6 +279,7 @@ void OBSBasic::SetPreviewProgramMode(bool enabled)
 		tBarActive = false;
 
 		OnEvent(OBS_FRONTEND_EVENT_STUDIO_MODE_DISABLED);
+		UpdatePreviewProgramIndicators();
 
 		blog(LOG_INFO, "Switched to regular Preview mode");
 		blog(LOG_INFO, "-----------------------------"
@@ -330,27 +336,19 @@ void OBSBasic::ResizeProgram(uint32_t cx, uint32_t cy)
 
 void OBSBasic::UpdatePreviewProgramIndicators()
 {
-	bool labels = previewProgramMode ? config_get_bool(App()->GetUserConfig(), "BasicWindow", "StudioModeLabels")
-					 : false;
-
-	ui->previewLabel->setVisible(labels);
-
+	/* console headers replace the text labels: PROGRAM + ON AIR (or PREVIEW + PVW in studio mode) */
+	if (!previewHeader) {
+		previewHeader = new MonitorHeader();
+		const int at = ui->previewTextLayout->indexOf(ui->previewLabel);
+		ui->previewTextLayout->insertWidget(at < 0 ? 0 : at, previewHeader);
+	}
+	previewHeader->Set(previewProgramMode ? MonitorHeader::Preview : MonitorHeader::Program,
+			   QT_UTF8(obs_source_get_name(GetCurrentSceneSource())));
+	if (programHeader)
+		programHeader->Set(MonitorHeader::Program, QT_UTF8(obs_source_get_name(GetProgramSource())));
+	ui->previewLabel->setVisible(false);
 	if (programLabel)
-		programLabel->setVisible(labels);
-
-	if (!labels)
-		return;
-
-	QString preview =
-		QTStr("StudioMode.PreviewSceneName").arg(QT_UTF8(obs_source_get_name(GetCurrentSceneSource())));
-
-	QString program = QTStr("StudioMode.ProgramSceneName").arg(QT_UTF8(obs_source_get_name(GetProgramSource())));
-
-	if (ui->previewLabel->text() != preview)
-		ui->previewLabel->setText(preview);
-
-	if (programLabel && programLabel->text() != program)
-		programLabel->setText(program);
+		programLabel->setVisible(false);
 }
 
 OBSSource OBSBasic::GetProgramSource()

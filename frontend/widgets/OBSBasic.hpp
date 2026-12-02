@@ -1395,6 +1395,8 @@ private:
 	QPointer<QWidget> programWidget;
 	QPointer<QVBoxLayout> programLayout;
 	QPointer<QLabel> programLabel;
+	/* StudioPulse console monitor headers (tag, scene, tally lamp) */
+	QPointer<class MonitorHeader> previewHeader, programHeader;
 	QPointer<QWidget> programOptions;
 	QPointer<OBSQTDisplay> program;
 	OBSWeakSource lastProgramScene;

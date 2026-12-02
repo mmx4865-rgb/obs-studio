@@ -156,3 +156,23 @@ private:
 	void DoLayout();
 	void SetFromPoint(const QPointF &pt);
 };
+
+/* Monitor header: PREVIEW / PROGRAM tag, scene name and a tally lamp (ON AIR red while
+ * streaming, PVW green in studio mode) */
+class MonitorHeader : public QWidget {
+	Q_OBJECT
+public:
+	enum Kind { Program, Preview };
+	explicit MonitorHeader(QWidget *parent = nullptr);
+	void Set(Kind kind, const QString &scene);
+	QSize sizeHint() const override { return QSize(300, 22); }
+
+protected:
+	void paintEvent(QPaintEvent *) override;
+
+private:
+	Kind kind = Program;
+	QString scene;
+	bool lit = false;
+	QTimer poll;
+};
