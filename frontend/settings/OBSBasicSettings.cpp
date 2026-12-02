@@ -5918,7 +5918,7 @@ void OBSBasicSettings::AdvAudioEncodersChanged()
 
 /* Encoder quality settings for the presets (the "preset / tuning / multipass / profile /
  * look-ahead / AQ / B-frames" part of the encoder page).
- * NVENC: NVIDIA's OBS guide for live H.264 - P5, high quality, two passes at quarter
+ * NVENC: P5, ultra low latency tuning for the stream (high quality for recordings), two passes at quarter
  *   resolution, High profile, psycho-visual AQ on, look-ahead off (it costs GPU time and
  *   latency and, at CBR, mostly helps scene cuts), 2 B-frames.
  * QSV: balanced target usage for the stream, one step higher for recordings; High profile.
@@ -5927,7 +5927,8 @@ static void ApplyEncoderTuning(obs_data_t *s, const char *enc, bool recording)
 {
 	if (strcmp(enc, "obs_nvenc_h264_tex") == 0) {
 		obs_data_set_string(s, "preset", "p5");
-		obs_data_set_string(s, "tune", "hq");
+		/* live: ultra low latency; recordings: high quality */
+		obs_data_set_string(s, "tune", recording ? "hq" : "ull");
 		obs_data_set_string(s, "multipass", "qres");
 		obs_data_set_string(s, "profile", "high");
 		obs_data_set_bool(s, "lookahead", false);
