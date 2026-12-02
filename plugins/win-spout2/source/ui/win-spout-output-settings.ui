@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+	<class>win_spout_output_settings</class>
+	<widget class="QDialog" name="win_spout_output_settings">
+		<property name="windowModality">
+			<enum>Qt::WindowModal</enum>
+		</property>
+		<property name="geometry">
+			<rect>
+				<x>0</x>
+				<y>0</y>
+				<width>455</width>
+				<height>227</height>
+			</rect>
+		</property>
+		<property name="windowTitle">
+			<string>Spout 출력 설정</string>
+		</property>
+		<widget class="QPushButton" name="pushButton_start">
+			<property name="geometry">
+				<rect>
+					<x>230</x>
+					<y>180</y>
+					<width>89</width>
+					<height>25</height>
+				</rect>
+			</property>
+			<property name="text">
+				<string>시작</string>
+			</property>
+		</widget>
+		<widget class="QPushButton" name="pushButton_stop">
+			<property name="geometry">
+				<rect>
+					<x>330</x>
+					<y>180</y>
+					<width>89</width>
+					<height>25</height>
+				</rect>
+			</property>
+			<property name="text">
+				<string>중지</string>
+			</property>
+		</widget>
+		<widget class="QWidget" name="">
+			<property name="geometry">
+				<rect>
+					<x>42</x>
+					<y>43</y>
+					<width>381</width>
+					<height>114</height>
+				</rect>
+			</property>
+			<layout class="QVBoxLayout" name="verticalLayout_3">
+				<item>
+					<widget class="QCheckBox" name="checkBox_auto">
+						<property name="text">
+							<string>OBS 시작 시 자동으로 출력</string>
+						</property>
+					</widget>
+				</item>
+				<item>
+					<widget class="QCheckBox" name="checkBox_continuous">
+						<property name="toolTip">
+							<string>켜면 Spout 필터가 걸린 소스가 지금 장면에 없어도 계속 송출합니다.</string>
+						</property>
+						<property name="text">
+							<string>필터 항상 송출</string>
+						</property>
+					</widget>
+				</item>
+				<item>
+					<layout class="QHBoxLayout" name="horizontalLayout">
+						<item>
+							<layout class="QVBoxLayout" name="verticalLayout_2">
+								<item>
+									<widget class="QLabel" name="label_spoutname">
+										<property name="text">
+											<string>Spout 출력 이름</string>
+										</property>
+									</widget>
+								</item>
+							</layout>
+						</item>
+						<item>
+							<layout class="QVBoxLayout" name="verticalLayout">
+								<item>
+									<widget class="QLineEdit" name="lineEdit_spoutname">
+										<property name="placeholderText">
+											<string>OBS_Spout</string>
+										</property>
+									</widget>
+								</item>
+							</layout>
+						</item>
+					</layout>
+				</item>
+			</layout>
+		</widget>
+	</widget>
+	<layoutdefault spacing="6" margin="11" />
+	<resources />
+	<connections />
+</ui>
