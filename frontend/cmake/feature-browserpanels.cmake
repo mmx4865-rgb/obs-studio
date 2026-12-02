@@ -8,6 +8,8 @@ if(TARGET OBS::browser-panels)
     PRIVATE
       dialogs/OBSExtraBrowsers.cpp
       dialogs/OBSExtraBrowsers.hpp
+      dialogs/OBSPlatformDocks.cpp
+      dialogs/OBSPlatformDocks.hpp
       docks/BrowserDock.cpp
       docks/BrowserDock.hpp
       utility/ExtraBrowsersDelegate.cpp

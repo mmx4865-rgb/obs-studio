@@ -1136,6 +1136,10 @@ void OBSBasic::OBSInit()
 					      this);
 		ui->menuDocks->insertAction(ui->scenesDock->toggleViewAction(), action);
 		connect(action, &QAction::triggered, this, &OBSBasic::ManageExtraBrowserDocks);
+		/* StudioPulse: chat / dashboard docks of streaming platforms from a channel ID */
+		QAction *platformAction = new QAction(QTStr("PlatformDocks.Menu"), this);
+		ui->menuDocks->insertAction(action, platformAction);
+		connect(platformAction, &QAction::triggered, this, &OBSBasic::AddPlatformDocks);
 		ui->menuDocks->insertSeparator(ui->scenesDock->toggleViewAction());
 
 		LoadExtraBrowserDocks();

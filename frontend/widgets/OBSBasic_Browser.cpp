@@ -19,6 +19,7 @@
 
 #ifdef BROWSER_AVAILABLE
 #include <dialogs/OBSExtraBrowsers.hpp>
+#include <dialogs/OBSPlatformDocks.hpp>
 #include <docks/BrowserDock.hpp>
 
 #include <json11.hpp>
@@ -98,6 +99,42 @@ void OBSBasic::ManageExtraBrowserDocks()
 
 	extraBrowsers = new OBSExtraBrowsers(this);
 	extraBrowsers->show();
+}
+
+void OBSBasic::AddPlatformDocks()
+{
+	OBSPlatformDocks dlg(this);
+	if (dlg.exec() != QDialog::Accepted)
+		return;
+
+	int added = 0;
+	for (const auto &d : dlg.Result()) {
+		/* the same page again: just show the dock that has it */
+		const int existing = extraBrowserDockTargets.indexOf(d.second);
+		if (existing >= 0) {
+			QDockWidget *dock = extraBrowserDocks[existing].get();
+			dock->setVisible(true);
+			dock->raise();
+			continue;
+		}
+		/* dock names must be unique (they name the dock objects) */
+		QString title = d.first;
+		for (int n = 2; extraBrowserDockNames.contains(title); n++)
+			title = d.first + " " + QString::number(n);
+
+		QString uuid = QUuid::createUuid().toString();
+		uuid.replace(QRegularExpression("[{}-]"), "");
+		AddExtraBrowserDock(title, d.second, uuid, true);
+
+		/* cascade the new floating docks instead of stacking them exactly */
+		QDockWidget *dock = extraBrowserDocks.back().get();
+		dock->move(dock->pos() + QPoint(30 * added, 30 * added));
+		added++;
+	}
+	SaveExtraBrowserDocks();
+	config_save_safe(App()->GetUserConfig(), "tmp", nullptr);
+	if (!extraBrowsers.isNull())
+		QMetaObject::invokeMethod(extraBrowsers, "close"); /* its list would be stale */
 }
 
 void OBSBasic::AddExtraBrowserDock(const QString &title, const QString &url, const QString &uuid, bool firstCreate)
