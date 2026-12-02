@@ -26,7 +26,6 @@ ACTUALLY_DEFINE_GUID(IID_IMMDeviceEnumerator, 0xA95664D2, 0x9614, 0x4F35, 0xA7, 
 ACTUALLY_DEFINE_GUID(IID_IAudioClient, 0x1CB9AD4C, 0xDBFA, 0x4C32, 0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2);
 ACTUALLY_DEFINE_GUID(MON_SUBTYPE_FLOAT, 0x00000003, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71);
 ACTUALLY_DEFINE_GUID(MON_SUBTYPE_PCM, 0x00000001, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71);
-ACTUALLY_DEFINE_GUID(IID_IAudioClient3, 0x7ED4EE07, 0x8E67, 0x4CD4, 0x8C, 0x1A, 0x2B, 0x7A, 0x59, 0x87, 0xAD, 0x42);
 ACTUALLY_DEFINE_GUID(IID_IAudioRenderClient, 0xF294ACFC, 0x3146, 0x4483, 0xA7, 0xBF, 0xAD, 0xDC, 0xA7, 0xC2, 0x60,
 		     0xE2);
 
@@ -53,9 +52,9 @@ struct audio_monitor {
 	DARRAY(float) buf;
 	SRWLOCK playback_mutex;
 
-	/* Low-latency mode (audio buffer size < 1024): the device runs an IAudioClient3 shared
-	 * stream with a short engine period; audio is queued in ll_fifo and written by an
-	 * event-driven render thread. Otherwise audio is written directly, as in stock OBS. */
+	/* Event-driven mode: audio is queued in ll_fifo and written by a render thread driven by
+	 * the device's event (shared mode, or the shared exclusive stream). If that cannot be set
+	 * up, audio is written directly, as in stock OBS. */
 	bool ll;
 	UINT32 ll_period;        /* engine period, frames */
 	UINT32 ll_buffer_frames; /* device buffer size, frames */
@@ -398,7 +397,7 @@ static struct excl_device *excl_open(struct audio_monitor *monitor, IMMDeviceEnu
 		c->lpVtbl->GetDevicePeriod(c, &def, &minp);
 		/* one audio block (at OBS's rate) of time, whatever the device rate */
 		REFERENCE_TIME per =
-			(REFERENCE_TIME)util_mul_div64(audio_output_get_block_frames(), 10000000ULL, obs_rate ? obs_rate : rate);
+			(REFERENCE_TIME)util_mul_div64(AUDIO_OUTPUT_FRAMES, 10000000ULL, obs_rate ? obs_rate : rate);
 		if (per < minp)
 			per = minp;
 		hr = c->lpVtbl->Initialize(c, AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, per, per,
@@ -504,57 +503,6 @@ static bool excl_in_use(void)
 	const bool used = excl_current != NULL;
 	ReleaseSRWLockShared(&excl_global_lock);
 	return used;
-}
-
-/* Tries an IAudioClient3 shared stream whose engine period matches the audio buffer size the
- * user chose. Returns false (client untouched) when the setting is the default 1024, or the
- * device/OS does not offer a shorter period - the caller then uses the standard Initialize. */
-static bool try_init_low_latency(struct audio_monitor *monitor, WAVEFORMATEX *wfex)
-{
-	const uint32_t block = audio_output_get_block_frames();
-	if (block >= AUDIO_OUTPUT_FRAMES_MAX)
-		return false;
-
-	IAudioClient3 *c3 = NULL;
-	HRESULT hr = monitor->client->lpVtbl->QueryInterface(monitor->client, &IID_IAudioClient3, (void **)&c3);
-	if (FAILED(hr) || !c3)
-		return false;
-
-	bool ok = false;
-	UINT32 def = 0, fund = 0, minp = 0, maxp = 0;
-	hr = c3->lpVtbl->GetSharedModeEnginePeriod(c3, wfex, &def, &fund, &minp, &maxp);
-	if (SUCCEEDED(hr) && fund && minp < def) {
-		const uint32_t obs_rate = audio_output_get_sample_rate(obs->audio.audio);
-		uint64_t want = util_mul_div64(block, wfex->nSamplesPerSec, obs_rate ? obs_rate : 48000);
-		UINT32 period = (UINT32)(((want + fund - 1) / fund) * fund);
-		if (period < minp)
-			period = minp;
-		if (period > maxp)
-			period = maxp;
-
-		if (period < def) {
-			HANDLE ev = CreateEvent(NULL, FALSE, FALSE, NULL);
-			hr = ev ? c3->lpVtbl->InitializeSharedAudioStream(c3, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, period,
-									     wfex, NULL)
-				: E_FAIL;
-			if (SUCCEEDED(hr))
-				hr = monitor->client->lpVtbl->SetEventHandle(monitor->client, ev);
-			if (SUCCEEDED(hr)) {
-				monitor->ll_event = ev;
-				monitor->ll_period = period;
-				InitializeSRWLock(&monitor->ll_lock);
-				ok = true;
-				info("low-latency output: period %u frames (%.2f ms, default %.2f ms)", period,
-				     period * 1000.0 / wfex->nSamplesPerSec, def * 1000.0 / wfex->nSamplesPerSec);
-			} else {
-				if (ev)
-					CloseHandle(ev);
-				info("low-latency output not available (%08lX), using default", hr);
-			}
-		}
-	}
-	c3->lpVtbl->Release(c3);
-	return ok;
 }
 
 /* Event-driven writer. Keeps latency minimal and bounded:
@@ -754,12 +702,10 @@ static bool audio_monitor_init_wasapi(struct audio_monitor *monitor)
 		monitor->ll_period = monitor->excl->frames;
 		InitializeSRWLock(&monitor->ll_lock);
 		monitor->ll = true;
-	} else {
-		monitor->ll = try_init_low_latency(monitor, wfex);
 	}
 	if (!monitor->ll) {
-		/* The device has no short engine period: still drive it from its own event with a
-		 * bounded queue (the stock path lets the queue - and the latency - grow). */
+		/* Shared mode: drive the device from its own event with a bounded queue (the stock
+		 * path lets the queue - and the latency - grow). */
 		HANDLE ev = CreateEvent(NULL, FALSE, FALSE, NULL);
 		hr = ev ? monitor->client->lpVtbl->Initialize(monitor->client, AUDCLNT_SHAREMODE_SHARED,
 							      AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 0, 0, wfex, NULL)

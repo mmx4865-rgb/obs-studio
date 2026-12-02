@@ -43,7 +43,6 @@
 
 #include <QCompleter>
 #include <QHBoxLayout>
-#include <QFormLayout>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QStandardItemModel>
@@ -585,7 +584,6 @@ OBSBasicSettings::OBSBasicSettings(QWidget *parent)
 	HookWidget(ui->advRBMegsMax,         SCROLL_CHANGED, OUTPUTS_CHANGED);
 	HookWidget(ui->channelSetup,         COMBO_CHANGED,  AUDIO_RESTART);
 	HookWidget(ui->sampleRate,           COMBO_CHANGED,  AUDIO_RESTART);
-	HookWidget(ui->audioBlockSize,       COMBO_CHANGED,  AUDIO_RESTART);
 	HookWidget(ui->meterDecayRate,       COMBO_CHANGED,  AUDIO_CHANGED);
 	HookWidget(ui->peakMeterType,        COMBO_CHANGED,  AUDIO_CHANGED);
 	HookWidget(ui->desktopAudioDevice1,  COMBO_CHANGED,  AUDIO_CHANGED);
@@ -966,7 +964,6 @@ OBSBasicSettings::OBSBasicSettings(QWidget *parent)
 	channelIndex = ui->channelSetup->currentIndex();
 	sampleRateIndex = ui->sampleRate->currentIndex();
 	llBufferingEnabled = ui->lowLatencyBuffering->isChecked();
-	audioBlockSizeIndex = ui->audioBlockSize->currentIndex();
 
 	QRegularExpression rx("\\d{1,5}x\\d{1,5}");
 	QValidator *validator = new QRegularExpressionValidator(rx, this);
@@ -2546,25 +2543,6 @@ void OBSBasicSettings::LoadAudioSettings()
 	ui->peakMeterType->setCurrentIndex(peakMeterTypeIdx);
 	ui->lowLatencyBuffering->setChecked(enableLLAudioBuffering);
 
-	/* Audio block size: 64..1024 frames in steps of 64 (takes effect after restart). */
-	uint32_t blockSize = (uint32_t)config_get_uint(App()->GetUserConfig(), "Audio", "AudioBlockSize");
-	if (!blockSize)
-		blockSize = AUDIO_OUTPUT_FRAMES_MAX;
-	ui->audioBlockSize->clear();
-	for (uint32_t f = AUDIO_OUTPUT_FRAMES_MIN; f <= AUDIO_OUTPUT_FRAMES_MAX; f += AUDIO_OUTPUT_FRAMES_STEP) {
-		double ms = f * 1000.0 / (sampleRate ? sampleRate : 48000);
-		QString text = QTStr("Basic.Settings.Audio.BlockSize.Entry").arg(f).arg(ms, 0, 'f', 2);
-		if (f == AUDIO_OUTPUT_FRAMES_MAX)
-			text += " " + QTStr("Basic.Settings.Audio.BlockSize.Default");
-		ui->audioBlockSize->addItem(text, f);
-	}
-	int blockIdx = ui->audioBlockSize->findData(blockSize);
-	ui->audioBlockSize->setCurrentIndex(blockIdx != -1 ? blockIdx : ui->audioBlockSize->count() - 1);
-	/* the audio buffer size is fixed at 1024 frames now: the row is not shown */
-	if (auto *form = qobject_cast<QFormLayout *>(ui->audioBlockSize->parentWidget()->layout()))
-		form->setRowVisible(ui->audioBlockSize, false);
-	ui->audioBlockSize->setVisible(false);
-	ui->audioBlockSizeLabel->setVisible(false);
 
 	LoadAudioDevices();
 	LoadAudioSources();
@@ -3635,11 +3613,6 @@ void OBSBasicSettings::SaveAudioSettings()
 		config_set_bool(App()->GetUserConfig(), "Audio", "LowLatencyAudioBuffering", enableLLAudioBuffering);
 	}
 
-	if (WidgetChanged(ui->audioBlockSize)) {
-		uint32_t blockSize = ui->audioBlockSize->currentData().toUInt();
-		config_set_uint(App()->GetUserConfig(), "Audio", "AudioBlockSize", blockSize);
-	}
-
 	for (auto &audioSource : audioSources) {
 		auto source = OBSGetStrongRef(get<0>(audioSource));
 		if (!source)
@@ -3768,8 +3741,7 @@ void OBSBasicSettings::SaveSettings()
 
 	bool langChanged = (ui->language->currentIndex() != prevLangIndex);
 	bool audioRestart =
-		(ui->channelSetup->currentIndex() != channelIndex || ui->sampleRate->currentIndex() != sampleRateIndex ||
-		 ui->audioBlockSize->currentIndex() != audioBlockSizeIndex);
+		(ui->channelSetup->currentIndex() != channelIndex || ui->sampleRate->currentIndex() != sampleRateIndex);
 	bool browserHWAccelChanged = (ui->browserHWAccel && ui->browserHWAccel->isChecked() != prevBrowserAccel);
 
 	if (langChanged || audioRestart || browserHWAccelChanged)
@@ -4238,10 +4210,9 @@ void OBSBasicSettings::AudioChangedRestart()
 		int currentChannelIndex = ui->channelSetup->currentIndex();
 		int currentSampleRateIndex = ui->sampleRate->currentIndex();
 		bool currentLLAudioBufVal = ui->lowLatencyBuffering->isChecked();
-		int currentBlockSizeIndex = ui->audioBlockSize->currentIndex();
 
 		if (currentChannelIndex != channelIndex || currentSampleRateIndex != sampleRateIndex ||
-		    currentLLAudioBufVal != llBufferingEnabled || currentBlockSizeIndex != audioBlockSizeIndex) {
+		    currentLLAudioBufVal != llBufferingEnabled) {
 			ui->audioMsg->setText(QTStr("Basic.Settings.ProgramRestart"));
 			ui->audioMsg->setVisible(true);
 		} else {

@@ -720,9 +720,8 @@ ComPtr<IAudioClient> WASAPISource::InitExclusive(IMMDevice *device, const WAVEFO
 
 			REFERENCE_TIME def = 0, minp = 0;
 			client->GetDevicePeriod(&def, &minp);
-			/* the audio buffer size chosen in OBS, but never below the device minimum */
-			REFERENCE_TIME period = (REFERENCE_TIME)util_mul_div64(audio_output_get_block_frames(), 10000000ULL,
-									       rate);
+			/* one OBS audio block (1024 frames) of time, never below the device minimum */
+			REFERENCE_TIME period = (REFERENCE_TIME)util_mul_div64(AUDIO_OUTPUT_FRAMES, 10000000ULL, rate);
 			period = std::max(period, minp);
 			HRESULT res = client->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
 							 period, period, &wf.Format, nullptr);
@@ -837,11 +836,11 @@ ComPtr<IAudioClient> WASAPISource::InitClient(IMMDevice *device, SourceType type
 	if (type != SourceType::Input)
 		flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
 
-	/* Low-latency capture: when the user picked an audio buffer size below the default, ask
-	 * the Windows audio engine (IAudioClient3, Windows 10+) for a matching shared-mode period.
-	 * Falls back to the standard initialization if unsupported. Loopback cannot use it. */
+	/* Direct monitoring: ask the Windows audio engine (IAudioClient3, Windows 10+) for its
+	 * shortest shared-mode period. Falls back to the standard initialization if unsupported.
+	 * Loopback cannot use it. */
 	bool initialized = false;
-	if (type == SourceType::Input)
+	if (type == SourceType::Input && shortest)
 		initialized = TryInitializeLowLatency(client, flags, pFormat, shortest);
 
 	if (!initialized) {
@@ -856,9 +855,8 @@ ComPtr<IAudioClient> WASAPISource::InitClient(IMMDevice *device, SourceType type
 bool WASAPISource::TryInitializeLowLatency(IAudioClient *client, DWORD flags, const WAVEFORMATEX *pFormat,
 					    bool shortest)
 {
-	const uint32_t block = audio_output_get_block_frames();
-	if (block >= AUDIO_OUTPUT_FRAMES_MAX && !shortest)
-		return false; /* default setting: keep stock behaviour */
+	if (!shortest)
+		return false;
 
 	ComPtr<IAudioClient3> client3;
 	if (FAILED(client->QueryInterface(__uuidof(IAudioClient3), (void **)client3.Assign())))
@@ -869,11 +867,8 @@ bool WASAPISource::TryInitializeLowLatency(IAudioClient *client, DWORD flags, co
 	    !fundPeriod || minPeriod >= defPeriod)
 		return false;
 
-	/* requested block duration, converted to the device rate, rounded up to the
-	 * engine's period granularity and clamped to what it supports */
-	const uint32_t obsRate = audio_output_get_sample_rate(obs_get_audio());
-	/* direct monitoring: the shortest period the engine offers, whatever OBS's block size */
-	uint64_t want = shortest ? minPeriod : util_mul_div64(block, pFormat->nSamplesPerSec, obsRate ? obsRate : 48000);
+	/* the shortest period the engine offers, rounded up to its granularity */
+	const uint64_t want = minPeriod;
 	UINT32 period = (UINT32)(((want + fundPeriod - 1) / fundPeriod) * fundPeriod);
 	period = std::clamp(period, minPeriod, maxPeriod);
 	if (period >= defPeriod)
