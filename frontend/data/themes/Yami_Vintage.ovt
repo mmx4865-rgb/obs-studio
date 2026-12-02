@@ -392,16 +392,25 @@ QTabBar::tab:selected {
     border-bottom-color: var(--amber);
 }
 
+/* sections: an aluminium plate with the title over a hairline, then the rows */
 QGroupBox {
-    border: 1px solid var(--well_border);
-    border-radius: 2px;
-    background-color: rgba(0, 0, 0, 0.12);
+    border: 0px solid transparent;
+    border-top: 1px solid #8e9397;
+    background: transparent;
+    margin-top: 16px;
+    padding-top: 14px;
 }
 
 QGroupBox::title {
-    color: var(--ink_dim);
-    font-family: 'Barlow Condensed', 'IBM Plex Sans KR', sans-serif;
-    font-weight: 700;
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    left: 0px;
+    padding: 3px 12px;
+    color: #1f252a;
+    border-image: url(theme:Vintage/section-plate.png) 0 0 0 0 stretch stretch;
+    border-bottom: 1px solid #000000;
+    font-family: 'IBM Plex Sans KR', 'Barlow Condensed', sans-serif;
+    font-weight: 600;
 }
 
 QHeaderView::section {
@@ -608,4 +617,127 @@ QPushButton[themeID="transitionButton"] {
     font-family: 'Barlow Condensed', 'IBM Plex Sans KR', sans-serif;
     font-weight: 700;
     min-height: 40px;
+}
+
+/* ---------- dialogs (settings, properties, filters, stats, about) ---------- */
+
+/* booleans: OFF / ON slide switches (the source list's eye/lock icons keep their own style) */
+QCheckBox::indicator {
+    width: 52px;
+    height: 20px;
+}
+
+QCheckBox::indicator:unchecked,
+QCheckBox::indicator:unchecked:hover,
+QCheckBox::indicator:unchecked:focus {
+    image: url(theme:Vintage/switch-off.png);
+}
+
+QCheckBox::indicator:checked,
+QCheckBox::indicator:checked:hover,
+QCheckBox::indicator:checked:focus,
+QCheckBox::indicator:indeterminate {
+    image: url(theme:Vintage/switch-on.png);
+}
+
+QCheckBox::indicator:disabled,
+QCheckBox::indicator:unchecked:disabled {
+    image: url(theme:Vintage/switch-off-disabled.png);
+}
+
+QCheckBox::indicator:checked:disabled {
+    image: url(theme:Vintage/switch-on-disabled.png);
+}
+
+QCheckBox {
+    spacing: 8px;
+}
+
+/* values typed in: amber mono in the wells (lists and combos stay ink) */
+QLineEdit,
+QSpinBox,
+QDoubleSpinBox {
+    color: var(--amber);
+    font-family: 'IBM Plex Mono', 'IBM Plex Sans KR', monospace;
+}
+
+QLineEdit:disabled,
+QSpinBox:disabled,
+QDoubleSpinBox:disabled {
+    color: #6b5a3c;
+}
+
+/* bottom row: light aluminium keys; the default one (apply / OK) is the amber key */
+QDialogButtonBox QPushButton {
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #d3d6d8, stop:1 #9fa5a9);
+    color: #232a30;
+    border: 1px solid #1a1d20;
+    border-top-color: rgba(255, 255, 255, 0.6);
+    border-bottom: 3px solid #4c5358;
+    border-radius: 2px;
+    font-weight: 600;
+    min-width: 70px;
+}
+
+QDialogButtonBox QPushButton:hover {
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #e0e3e5, stop:1 #aeb3b7);
+}
+
+QDialogButtonBox QPushButton:pressed {
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #9fa5a9, stop:1 #c4c8cb);
+    border-bottom-width: 2px;
+    padding-top: 1px;
+}
+
+QDialogButtonBox QPushButton:default {
+    background-color: qradialgradient(cx:0.5, cy:0.3, radius:0.9, fx:0.5, fy:0.3, stop:0 #ffd88a, stop:1 #e09a34);
+    color: #2b1a03;
+    border: 1px solid #3b2606;
+    border-bottom: 3px solid #3b2606;
+}
+
+QDialogButtonBox QPushButton:default:hover {
+    background-color: qradialgradient(cx:0.5, cy:0.3, radius:0.9, fx:0.5, fy:0.3, stop:0 #ffe2a6, stop:1 #eaa640);
+}
+
+/* settings page list and filter lists: selected row glows amber */
+QListWidget::item:selected,
+QListView::item:selected {
+    border-left: 3px solid var(--amber);
+}
+
+/* stats: amber mono readouts */
+OBSBasicStats QLabel {
+    font-family: 'IBM Plex Mono', 'IBM Plex Sans KR', monospace;
+}
+
+OBSBasicStats QLabel[class~="text-large"],
+OBSBasicStats QLabel[class~="text-success"],
+OBSBasicStats QLabel[class~="text-warning"],
+OBSBasicStats QLabel[class~="text-danger"] {
+    background: #0b0705;
+    border: 1px solid #000000;
+    border-radius: 2px;
+    padding: 1px 6px;
+}
+
+OBSBasicStats QLabel[class~="text-success"] {
+    color: var(--amber);
+}
+
+/* about: name on ivory tape */
+OBSAbout QLabel#name {
+    color: var(--ivory_ink);
+    background-color: var(--ivory);
+    border: 1px solid rgba(0, 0, 0, 0.5);
+    border-radius: 2px;
+    padding: 4px 20px;
+    font-family: 'Barlow Condensed', 'IBM Plex Sans KR', sans-serif;
+    font-weight: 700;
+}
+
+OBSAbout QLabel#version,
+OBSAbout QLabel#info {
+    color: var(--ink_mute);
+    font-family: 'IBM Plex Mono', monospace;
 }
