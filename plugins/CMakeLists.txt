@@ -58,7 +58,6 @@ add_obs_plugin(nv-filters PLATFORMS WINDOWS)
 
 check_obs_browser()
 
-add_obs_plugin(obs-asio PLATFORMS WINDOWS LINUX)
 add_obs_plugin(obs-audio-bus)
 add_obs_plugin(obs-voxdsp)
 add_obs_plugin(obs-device-output)

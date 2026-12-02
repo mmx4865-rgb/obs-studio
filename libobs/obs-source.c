@@ -195,6 +195,8 @@ static bool obs_source_init(struct obs_source *source)
 		return false;
 	if (pthread_mutex_init(&source->audio_cb_mutex, NULL) != 0)
 		return false;
+	if (pthread_mutex_init(&source->audio_prefilter_mutex, NULL) != 0)
+		return false;
 	if (pthread_mutex_init(&source->audio_mutex, NULL) != 0)
 		return false;
 	if (pthread_mutex_init_recursive(&source->async_mutex) != 0)
@@ -711,6 +713,7 @@ static void obs_source_destroy_defer(struct obs_source *source)
 	da_free(source->audio_actions);
 	da_free(source->send_only_silence);
 	da_free(source->audio_cb_list);
+	da_free(source->audio_prefilter_list);
 	da_free(source->caption_cb_list);
 	da_free(source->async_cache);
 	da_free(source->async_frames);
@@ -720,6 +723,7 @@ static void obs_source_destroy_defer(struct obs_source *source)
 	pthread_mutex_destroy(&source->audio_actions_mutex);
 	pthread_mutex_destroy(&source->audio_buf_mutex);
 	pthread_mutex_destroy(&source->audio_cb_mutex);
+	pthread_mutex_destroy(&source->audio_prefilter_mutex);
 	pthread_mutex_destroy(&source->audio_mutex);
 	pthread_mutex_destroy(&source->caption_cb_mutex);
 	pthread_mutex_destroy(&source->async_mutex);
@@ -3951,6 +3955,14 @@ void obs_source_output_audio(obs_source_t *source, const struct obs_source_audio
 	process_audio(source, &audio);
 
 	pthread_mutex_lock(&source->filter_mutex);
+	if (source->audio_prefilter_list.num) {
+		pthread_mutex_lock(&source->audio_prefilter_mutex);
+		for (size_t i = 0; i < source->audio_prefilter_list.num; i++) {
+			struct audio_prefilter_info *cb = &source->audio_prefilter_list.array[i];
+			cb->callback(cb->param, source, &source->audio_data);
+		}
+		pthread_mutex_unlock(&source->audio_prefilter_mutex);
+	}
 	output = filter_async_audio(source, &source->audio_data);
 
 	if (output) {
@@ -5443,6 +5455,26 @@ void obs_source_remove_audio_pause_callback(obs_source_t *source, signal_callbac
 
 	signal_handler_disconnect(handler, "media_pause", callback, param);
 	signal_handler_disconnect(handler, "media_stopped", callback, param);
+}
+
+void obs_source_add_audio_prefilter(obs_source_t *source, obs_source_audio_prefilter_t callback, void *param)
+{
+	struct audio_prefilter_info info = {callback, param};
+	if (!obs_source_valid(source, "obs_source_add_audio_prefilter"))
+		return;
+	pthread_mutex_lock(&source->audio_prefilter_mutex);
+	da_push_back(source->audio_prefilter_list, &info);
+	pthread_mutex_unlock(&source->audio_prefilter_mutex);
+}
+
+void obs_source_remove_audio_prefilter(obs_source_t *source, obs_source_audio_prefilter_t callback, void *param)
+{
+	struct audio_prefilter_info info = {callback, param};
+	if (!obs_source_valid(source, "obs_source_remove_audio_prefilter"))
+		return;
+	pthread_mutex_lock(&source->audio_prefilter_mutex); /* waits for a block in progress */
+	da_erase_item(source->audio_prefilter_list, &info);
+	pthread_mutex_unlock(&source->audio_prefilter_mutex);
 }
 
 void obs_source_add_audio_capture_callback(obs_source_t *source, obs_source_audio_capture_t callback, void *param)

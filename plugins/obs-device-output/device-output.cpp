@@ -43,6 +43,7 @@ OBS_MODULE_USE_DEFAULT_LOCALE("obs-device-output", "en-US")
 
 struct device_output {
 	obs_source_t *filter = nullptr;
+	std::string name; /* for the log when used through the procs (no filter) */
 	std::atomic<float> gain{1.0f};
 	ClockRing ring;
 
@@ -223,7 +224,8 @@ static void render_device(device_output *d, const std::string &id)
 			UINT32 want = rate / 200;
 			want = (want + fund - 1) / fund * fund;
 			period = want < mn ? mn : (want > mx ? mx : want);
-			if (SUCCEEDED(c3->InitializeSharedAudioStream(AUDCLNT_STREAMFLAGS_EVENTCALLBACK, period, wf, nullptr))) {
+			if (SUCCEEDED(c3->InitializeSharedAudioStream(AUDCLNT_STREAMFLAGS_EVENTCALLBACK, period, wf,
+								      nullptr))) {
 				client = c3.Get();
 				ok = true;
 			}
@@ -246,7 +248,8 @@ static void render_device(device_output *d, const std::string &id)
 	client->GetBufferSize(&frames);
 	client->SetEventHandle(event);
 	ComPtr<IAudioRenderClient> render;
-	if (FAILED(client->GetService(__uuidof(IAudioRenderClient), (void **)render.Assign())) || FAILED(client->Start())) {
+	if (FAILED(client->GetService(__uuidof(IAudioRenderClient), (void **)render.Assign())) ||
+	    FAILED(client->Start())) {
 		CloseHandle(event);
 		set_status(d, obs_module_text("StatusFailed"));
 		return;
@@ -254,8 +257,8 @@ static void render_device(device_output *d, const std::string &id)
 	d->device_rate = rate;
 	d->running = true;
 	set_status(d, std::string(obs_module_text("StatusPlaying")));
-	blog(LOG_INFO, "[device-output] '%s': %u Hz, %u ch, period %u, buffer %u", obs_source_get_name(d->filter),
-	     rate, channels, period, frames);
+	blog(LOG_INFO, "[device-output] '%s': %u Hz, %u ch, period %u, buffer %u",
+	     d->filter ? obs_source_get_name(d->filter) : d->name.c_str(), rate, channels, period, frames);
 
 	ClockReader reader;
 	std::vector<float> buf;
@@ -277,12 +280,14 @@ static void render_device(device_output *d, const std::string &id)
 		const float g = d->gain.load(std::memory_order_relaxed);
 		for (UINT32 i = 0; i < n; i++) {
 			for (UINT32 c = 0; c < channels; c++) {
-				float v = channels == 1 ? (buf[i * 2] + buf[i * 2 + 1]) * 0.5f : (c < 2 ? buf[i * 2 + c] : 0.0f);
+				float v = channels == 1 ? (buf[i * 2] + buf[i * 2 + 1]) * 0.5f
+							: (c < 2 ? buf[i * 2 + c] : 0.0f);
 				put_sample(p + (size_t)i * block + (size_t)c * bytes_per_sample, fmt, v * g);
 			}
 		}
 		render->ReleaseBuffer(n, 0);
-		d->latency_frames = (uint32_t)(reader.fill * rate / std::max<uint32_t>(1, d->ring.src_rate.load()) + keep);
+		d->latency_frames =
+			(uint32_t)(reader.fill * rate / std::max<uint32_t>(1, d->ring.src_rate.load()) + keep);
 	}
 	client->Stop();
 	CloseHandle(event);
@@ -395,7 +400,8 @@ static obs_properties_t *dout_properties(void *data)
 	for (auto &e : list_render_devices())
 		obs_property_list_add_string(list, e.name.c_str(), e.id.c_str());
 #endif
-	obs_property_t *lvl = obs_properties_add_float_slider(props, S_LEVEL, obs_module_text("Level"), -60.0, 12.0, 0.1);
+	obs_property_t *lvl =
+		obs_properties_add_float_slider(props, S_LEVEL, obs_module_text("Level"), -60.0, 12.0, 0.1);
 	obs_property_float_set_suffix(lvl, " dB");
 
 	std::string status;
@@ -417,8 +423,74 @@ static obs_properties_t *dout_properties(void *data)
 	return props;
 }
 
+/* ------------------------------------------------------------------------------------------ */
+/* Procedures for other plug-ins ("Send to input device" with a virtual-cable target):
+ *   device_output_open(string device_id, string name, out ptr handle)
+ *   device_output_write(ptr handle, ptr audio, float gain)   audio = obs_audio_data*, any thread
+ *   device_output_close(ptr handle)
+ *   device_output_devices(out string list)                  "id\tname\n" per render device
+ *   device_output_status(ptr handle, out string status)                                       */
+
+static void proc_open(void *, calldata_t *cd)
+{
+	auto *d = new device_output();
+	const char *name = calldata_string(cd, "name");
+	d->name = name ? name : "";
+	const char *id = calldata_string(cd, "device_id");
+	start_worker(d, id ? id : "");
+	calldata_set_ptr(cd, "handle", d);
+}
+
+static void proc_write(void *, calldata_t *cd)
+{
+	auto *d = static_cast<device_output *>(calldata_ptr(cd, "handle"));
+	auto *audio = static_cast<struct obs_audio_data *>(calldata_ptr(cd, "audio"));
+	if (!d || !audio || !audio->frames)
+		return;
+	d->gain = (float)calldata_float(cd, "gain");
+	dout_filter_audio(d, audio);
+}
+
+static void proc_close(void *, calldata_t *cd)
+{
+	auto *d = static_cast<device_output *>(calldata_ptr(cd, "handle"));
+	if (!d)
+		return;
+	stop_worker(d);
+	delete d;
+}
+
+static void proc_devices(void *, calldata_t *cd)
+{
+	std::string list;
+#ifdef _WIN32
+	for (auto &e : list_render_devices())
+		list += e.id + "\t" + e.name + "\n";
+#endif
+	calldata_set_string(cd, "list", list.c_str());
+}
+
+static void proc_status(void *, calldata_t *cd)
+{
+	auto *d = static_cast<device_output *>(calldata_ptr(cd, "handle"));
+	std::string st;
+	if (d) {
+		std::lock_guard<std::mutex> g(d->mutex);
+		st = d->status;
+	}
+	calldata_set_string(cd, "status", st.c_str());
+}
+
 bool obs_module_load(void)
 {
+	proc_handler_t *ph = obs_get_proc_handler();
+	proc_handler_add(ph, "void device_output_open(string device_id, string name, out ptr handle)", proc_open,
+			 nullptr);
+	proc_handler_add(ph, "void device_output_write(ptr handle, ptr audio, float gain)", proc_write, nullptr);
+	proc_handler_add(ph, "void device_output_close(ptr handle)", proc_close, nullptr);
+	proc_handler_add(ph, "void device_output_devices(out string list)", proc_devices, nullptr);
+	proc_handler_add(ph, "void device_output_status(ptr handle, out string status)", proc_status, nullptr);
+
 	struct obs_source_info info = {};
 	info.id = "audio_device_output";
 	info.type = OBS_SOURCE_TYPE_FILTER;

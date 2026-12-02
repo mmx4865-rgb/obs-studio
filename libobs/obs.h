@@ -1278,6 +1278,18 @@ EXPORT void obs_source_add_audio_capture_callback(obs_source_t *source, obs_sour
 EXPORT void obs_source_remove_audio_capture_callback(obs_source_t *source, obs_source_audio_capture_t callback,
 						     void *param);
 
+/**
+ * Called with a source's audio block (planar float at the output's rate) after the source
+ * produced it and before its filters run, for audio sources that output with
+ * obs_source_output_audio. The callback may change the audio in place (e.g. mix audio from
+ * another source into it), so it goes through the source's filters, fader and tracks.
+ */
+typedef void (*obs_source_audio_prefilter_t)(void *param, obs_source_t *source, struct obs_audio_data *audio);
+
+EXPORT void obs_source_add_audio_prefilter(obs_source_t *source, obs_source_audio_prefilter_t callback, void *param);
+EXPORT void obs_source_remove_audio_prefilter(obs_source_t *source, obs_source_audio_prefilter_t callback,
+					      void *param);
+
 typedef void (*obs_source_caption_t)(void *param, obs_source_t *source, const struct obs_source_cea_708 *captions);
 
 EXPORT void obs_source_add_caption_callback(obs_source_t *source, obs_source_caption_t callback, void *param);

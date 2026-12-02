@@ -721,6 +721,11 @@ struct audio_cb_info {
 	void *param;
 };
 
+struct audio_prefilter_info {
+	obs_source_audio_prefilter_t callback;
+	void *param;
+};
+
 struct caption_cb_info {
 	obs_source_caption_t callback;
 	void *param;
@@ -821,6 +826,9 @@ struct obs_source {
 	pthread_mutex_t audio_mutex;
 	pthread_mutex_t audio_cb_mutex;
 	DARRAY(struct audio_cb_info) audio_cb_list;
+	/* run on the source's audio before its filters (audio mixed in from elsewhere) */
+	pthread_mutex_t audio_prefilter_mutex;
+	DARRAY(struct audio_prefilter_info) audio_prefilter_list;
 	struct obs_audio_data audio_data;
 	size_t audio_storage_size;
 	uint32_t audio_mixers;
