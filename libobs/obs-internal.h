@@ -802,6 +802,10 @@ struct obs_source {
 	bool audio_active;
 	bool user_muted;
 	bool muted;
+	/* set by a filter (a "send only" Bus Send) for the block being filtered: the block still
+	 * reaches monitoring and audio capture callbacks, but is left out of the mix */
+	bool audio_send_only;
+	DARRAY(float) send_only_silence;
 	struct obs_source *next_audio_source;
 	struct obs_source **prev_next_audio_source;
 	uint64_t audio_ts;

@@ -1246,6 +1246,14 @@ EXPORT bool obs_source_enabled(const obs_source_t *source);
 EXPORT void obs_source_set_enabled(obs_source_t *source, bool enabled);
 
 EXPORT bool obs_source_muted(const obs_source_t *source);
+
+/**
+ * From an audio filter of a source that outputs its audio with obs_source_output_audio: the
+ * block being filtered is left out of the audio mix (streams, recordings), while monitoring,
+ * audio capture callbacks and the filters after this one still get it unchanged. Used by
+ * "send only" bus sends.
+ */
+EXPORT void obs_source_set_audio_send_only_block(obs_source_t *source);
 EXPORT void obs_source_set_muted(obs_source_t *source, bool muted);
 
 EXPORT bool obs_source_push_to_mute_enabled(obs_source_t *source);

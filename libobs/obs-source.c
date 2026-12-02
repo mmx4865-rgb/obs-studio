@@ -709,6 +709,7 @@ static void obs_source_destroy_defer(struct obs_source *source)
 		obs_transition_free(source);
 
 	da_free(source->audio_actions);
+	da_free(source->send_only_silence);
 	da_free(source->audio_cb_list);
 	da_free(source->caption_cb_list);
 	da_free(source->async_cache);
@@ -1537,6 +1538,16 @@ static void source_output_audio_data(obs_source_t *source, const struct audio_da
 		if (source->last_sync_offset)
 			push_back = false;
 		source->last_sync_offset = sync_offset;
+	}
+
+	if (source->audio_send_only) {
+		/* keep the timeline, but put silence into the mix */
+		source->audio_send_only = false;
+		da_resize(source->send_only_silence, in.frames);
+		memset(source->send_only_silence.array, 0, in.frames * sizeof(float));
+		for (size_t i = 0; i < MAX_AV_PLANES; i++)
+			if (in.data[i])
+				in.data[i] = (uint8_t *)source->send_only_silence.array;
 	}
 
 	if (source->monitoring_type != OBS_MONITORING_TYPE_MONITOR_ONLY) {
@@ -5801,6 +5812,12 @@ obs_data_array_t *obs_source_backup_filters(obs_source_t *source)
 	pthread_mutex_unlock(&source->filter_mutex);
 
 	return array;
+}
+
+void obs_source_set_audio_send_only_block(obs_source_t *source)
+{
+	if (obs_source_valid(source, "obs_source_set_audio_send_only_block"))
+		source->audio_send_only = true;
 }
 
 void obs_source_restore_filters(obs_source_t *source, obs_data_array_t *array)
