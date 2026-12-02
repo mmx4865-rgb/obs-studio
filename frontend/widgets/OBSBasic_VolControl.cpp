@@ -349,13 +349,13 @@ void OBSBasic::SetupConsoleMixer()
 		return;
 	const int index = parentLayout->indexOf(area);
 
-	/* header: PFL lamp + orientation switch (strips | rows) */
+	/* SOLO lamp + orientation switch (strips | rows), on the right of the mixer's bottom
+	 * toolbar (no header row of their own: no space lost above the strips) */
 	auto *header = new QWidget;
 	header->setObjectName("consoleMixerHeader");
 	auto *hl = new QHBoxLayout(header);
-	hl->setContentsMargins(6, 3, 6, 3);
+	hl->setContentsMargins(6, 0, 6, 0);
 	hl->setSpacing(6);
-	hl->addStretch(1);
 	pflLamp = new QLabel("SOLO");
 	pflLamp->setCursor(Qt::PointingHandCursor);
 	pflLamp->installEventFilter(ConsoleBus::Get()); /* click: release every solo */
@@ -422,8 +422,12 @@ void OBSBasic::SetupConsoleMixer()
 	auto *wl = new QVBoxLayout(wrap);
 	wl->setContentsMargins(0, 0, 0, 0);
 	wl->setSpacing(0);
-	wl->addWidget(header);
 	wl->addWidget(body, 1);
+	auto *gap = new QWidget;
+	gap->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+	gap->setStyleSheet("background: transparent;");
+	ui->mixerToolbar->addWidget(gap);
+	ui->mixerToolbar->addWidget(header);
 	parentLayout->insertWidget(index, wrap, 1);
 }
 
