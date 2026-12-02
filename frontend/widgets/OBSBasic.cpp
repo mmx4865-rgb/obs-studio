@@ -18,6 +18,7 @@
 ******************************************************************************/
 
 #include "OBSBasic.hpp"
+#include "ConsoleWidgets.hpp"
 #include "ui-config.h"
 #include "ColorSelect.hpp"
 #include "OBSBasicControls.hpp"
@@ -1214,6 +1215,7 @@ void OBSBasic::OBSInit()
 	TimedCheckForUpdates();
 
 	SetupConsoleMixer();
+	SetupConsoleChrome();
 	ToggleMixerLayout(config_get_bool(App()->GetUserConfig(), "BasicWindow", "VerticalVolControl"));
 
 	if (config_get_bool(activeConfiguration, "General", "OpenStatsOnStartup"))
@@ -1610,7 +1612,8 @@ bool OBSBasic::ResetAudio()
 	if (!blockSize)
 		blockSize = AUDIO_OUTPUT_FRAMES_MAX;
 	if (!audio_output_set_block_frames(blockSize))
-		blog(LOG_WARNING, "Audio buffer size %u not applied (audio is running); restart OBS to use it", blockSize);
+		blog(LOG_WARNING, "Audio buffer size %u not applied (audio is running); restart OBS to use it",
+		     blockSize);
 
 	return obs_reset_audio2(&ai);
 }
@@ -1944,6 +1947,14 @@ void OBSBasic::UpdateTitleBar()
 	name << " - " << Str("TitleBar.Scenes") << ": " << sceneCollection;
 
 	setWindowTitle(QT_UTF8(name.str().c_str()));
+
+	/* console menu-bar title (right): STUDIOPULSE 31.1.2 · VINTAGE CONSOLE · PROFILE: X */
+	if (consoleTitle)
+		consoleTitle->setText(QString("STUDIOPULSE %1 · VINTAGE CONSOLE · %2: %3")
+					      .arg(QString::fromStdString(App()->GetVersionString(false)))
+					      .arg(QTStr("TitleBar.Profile"))
+					      .arg(QT_UTF8(profile))
+					      .toUpper());
 }
 
 OBSBasic *OBSBasic::Get()

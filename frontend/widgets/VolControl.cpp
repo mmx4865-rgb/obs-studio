@@ -268,9 +268,9 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 	}
 
 	/* console keys: MUTE (red), SOLO (amber, PFL), MON (green, monitoring on/off) */
-	muteKey = new LampKey(LampKey::Mute, QTStr("Console.Mute"), this);
-	soloKey = new LampKey(LampKey::Solo, QTStr("Console.Solo"), this);
-	auto *monKey = new LampKey(LampKey::Mon, QTStr("Console.Mon"), this);
+	muteKey = new LampKey(LampKey::Mute, Console::Engrave("Console.Mute"), this);
+	soloKey = new LampKey(LampKey::Solo, Console::Engrave("Console.Solo"), this);
+	auto *monKey = new LampKey(LampKey::Mon, Console::Engrave("Console.Mon"), this);
 	monitor = monKey;
 	muteKey->setAccessibleName(QTStr("VolControl.Mute").arg(sourceName));
 	soloKey->setAccessibleName(QTStr("Console.SoloTip").arg(sourceName));

@@ -1,4 +1,5 @@
 #include "OBSBasicStatusBar.hpp"
+#include <functional>
 #include "ui_StatusBarWidget.h"
 
 #include <widgets/OBSBasic.hpp>
@@ -587,4 +588,37 @@ void OBSBasicStatusBar::showMessage(const QString &message, int timeout)
 void OBSBasicStatusBar::clearMessage()
 {
 	statusWidget->ui->message->setText("");
+}
+
+void OBSBasicStatusBar::AddConsoleKeys(const QString &live, const QString &rec)
+{
+	auto addKey = [](QLabel *before, const QString &text) {
+		QWidget *parent = before->parentWidget();
+		auto *layout = parent ? parent->layout() : nullptr;
+		QBoxLayout *box = nullptr;
+		/* the timer sits in a nested QHBoxLayout: find it */
+		std::function<QBoxLayout *(QLayout *)> find = [&](QLayout *l) -> QBoxLayout * {
+			if (!l)
+				return nullptr;
+			if (l->indexOf(before) >= 0)
+				return qobject_cast<QBoxLayout *>(l);
+			for (int i = 0; i < l->count(); i++)
+				if (QBoxLayout *b = find(l->itemAt(i)->layout()))
+					return b;
+			return nullptr;
+		};
+		box = find(layout);
+		if (!box)
+			return;
+		auto *key = new QLabel(text);
+		QFont f("Barlow Condensed");
+		f.setPixelSize(12);
+		f.setWeight(QFont::Bold);
+		f.setLetterSpacing(QFont::PercentageSpacing, 114);
+		key->setFont(f);
+		key->setStyleSheet("QLabel { color: #6b7378; background: transparent; padding: 0 2px; }");
+		box->insertWidget(box->indexOf(before), key);
+	};
+	addKey(statusWidget->ui->streamTime, live);
+	addKey(statusWidget->ui->recordTime, rec);
 }

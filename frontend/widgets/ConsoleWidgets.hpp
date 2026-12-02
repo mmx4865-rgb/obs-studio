@@ -34,7 +34,13 @@ void PaintLedMeter(QPainter &p, const QRect &r, int channels, const float *level
 		   Qt::Orientation o, bool dim);
 
 QFont LabelFont(qreal px, int weight = 700); /* Barlow Condensed */
-QFont MonoFont(qreal px, int weight = 400);  /* IBM Plex Mono */
+
+/* LANG switch: "ko" (all Korean), "en" (all English), "mix" (console engravings in English,
+ * menus and lists in Korean; the default) */
+QString LangMode();
+/* console engraving (MUTE, SOLO, ON AIR, ...): Korean in "ko" mode, English otherwise */
+QString Engrave(const char *key);
+QFont MonoFont(qreal px, int weight = 400); /* IBM Plex Mono */
 
 } // namespace Console
 
@@ -175,4 +181,56 @@ private:
 	QString scene;
 	bool lit = false;
 	QTimer poll;
+};
+
+/* LANG 3-position slide switch: 한 / EN / MIX */
+class LangSwitch : public QWidget {
+	Q_OBJECT
+public:
+	explicit LangSwitch(QWidget *parent = nullptr);
+	QSize sizeHint() const override { return QSize(3 * 38, 22); }
+	int Index() const { return index; }
+	void SetIndex(int i)
+	{
+		index = i;
+		update();
+	}
+signals:
+	void Picked(int index);
+
+protected:
+	void paintEvent(QPaintEvent *) override;
+	void mousePressEvent(QMouseEvent *) override;
+
+private:
+	int index = 2;
+};
+
+/* walnut side cheek of the console (left or right edge of the main window) */
+class WoodCheek : public QWidget {
+	Q_OBJECT
+public:
+	WoodCheek(bool right, QWidget *parent);
+
+protected:
+	void paintEvent(QPaintEvent *) override;
+
+private:
+	bool right;
+	QPixmap wood;
+};
+
+/* keeps the two cheeks on the main window's edges (22 px contents margins) */
+class CheekFrame : public QObject {
+	Q_OBJECT
+public:
+	explicit CheekFrame(QWidget *window);
+
+protected:
+	bool eventFilter(QObject *obj, QEvent *event) override;
+
+private:
+	QWidget *window;
+	WoodCheek *left, *right;
+	void Place();
 };

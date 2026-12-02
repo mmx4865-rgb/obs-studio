@@ -24,6 +24,12 @@
 
 #include <widgets/VolControl.hpp>
 #include <widgets/ConsoleWidgets.hpp>
+#include <widgets/OBSBasicStatusBar.hpp>
+#include <qt-wrappers.hpp>
+#include <QMessageBox>
+#include <cstring>
+
+extern bool restart;
 
 using namespace std;
 
@@ -536,4 +542,76 @@ void OBSBasic::MoveVolControl(OBSSource source, VolControl *target, bool after)
 		volumes.insert(after ? to + 1 : to, moving);
 	LayoutVolControls();
 	StoreMixerOrder();
+}
+
+void OBSBasic::SetupConsoleChrome()
+{
+	const char *theme = config_get_string(App()->GetUserConfig(), "Appearance", "Theme");
+	const bool vintage = theme && strcmp(theme, "com.studiopulse.Vintage") == 0;
+	const QString mode = Console::LangMode();
+
+	/* menu bar, right: LANG switch and the console title */
+	auto *corner = new QWidget;
+	auto *cl = new QHBoxLayout(corner);
+	cl->setContentsMargins(6, 0, 10, 0);
+	cl->setSpacing(8);
+	auto *langLabel = new QLabel(mode == "ko" ? QTStr("Console.LangLabel.Ko") : QString("LANG"));
+	langLabel->setFont(Console::LabelFont(12, 700));
+	langLabel->setStyleSheet("QLabel { color: #2a3036; background: transparent; }");
+	auto *lang = new LangSwitch;
+	auto *sep = new QFrame;
+	sep->setFixedSize(2, 18);
+	sep->setStyleSheet("QFrame { background: rgba(0,0,0,0.25); border-right: 1px solid rgba(255,255,255,0.5); }");
+	consoleTitle = new QLabel;
+	consoleTitle->setFont(Console::LabelFont(13, 600));
+	consoleTitle->setStyleSheet("QLabel { color: #4a5056; background: transparent; }");
+	cl->addWidget(langLabel);
+	cl->addWidget(lang);
+	cl->addWidget(sep);
+	cl->addWidget(consoleTitle);
+	ui->menubar->setCornerWidget(corner, Qt::TopRightCorner);
+	corner->show();
+	ui->menubar->adjustSize();
+	UpdateTitleBar();
+
+	connect(lang, &LangSwitch::Picked, this, [this, lang](int i) {
+		static const char *modes[] = {"ko", "en", "mix"};
+		config_t *cfg = App()->GetUserConfig();
+		const QString before = Console::LangMode();
+		config_set_string(cfg, "StudioPulse", "LangMode", modes[i]);
+		config_set_string(cfg, "General", "Language", i == 1 ? "en-US" : "ko-KR");
+		config_save_safe(cfg, "tmp", nullptr);
+		/* OBS loads its texts at start: offer a restart */
+		QMessageBox::StandardButton b =
+			OBSMessageBox::question(this, QTStr("Restart"), QTStr("Console.LangRestart"));
+		if (b == QMessageBox::Yes) {
+			restart = true;
+			close();
+		}
+		UNUSED_PARAMETER(before);
+		UNUSED_PARAMETER(lang);
+	});
+
+	/* panel plates in English for EN and MIX */
+	if (mode != "ko") {
+		struct {
+			QDockWidget *dock;
+			const char *title;
+		} plates[] = {{ui->scenesDock, "SCENES"},
+			      {ui->sourcesDock, "SOURCES"},
+			      {ui->mixerDock, "AUDIO MIXER"},
+			      {ui->transitionsDock, "TRANSITIONS"},
+			      {controlsDock, "CONTROLS"}};
+		for (auto &pl : plates)
+			if (pl.dock)
+				pl.dock->setWindowTitle(pl.title);
+	}
+
+	/* status bar keys: LIVE / REC before the timers */
+	if (auto *sb = qobject_cast<OBSBasicStatusBar *>(statusBar()))
+		sb->AddConsoleKeys(Console::Engrave("Console.Live"), Console::Engrave("Console.Rec"));
+
+	/* walnut cheeks on both sides of the console */
+	if (vintage)
+		new CheekFrame(this);
 }

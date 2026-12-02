@@ -92,6 +92,8 @@ private slots:
 	void UpdateIcons();
 
 public:
+	/* StudioPulse console: "LIVE" / "REC" keys before the timers */
+	void AddConsoleKeys(const QString &live, const QString &rec);
 	OBSBasicStatusBar(QWidget *parent);
 
 	void StreamDelayStarting(int sec);

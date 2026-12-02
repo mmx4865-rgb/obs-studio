@@ -111,6 +111,19 @@ void PaintLedMeter(QPainter &p, const QRect &r, int n, const float *level, const
 	}
 }
 
+QString LangMode()
+{
+	const char *m = config_get_string(App()->GetUserConfig(), "StudioPulse", "LangMode");
+	return m && *m ? QString::fromUtf8(m) : QString("mix");
+}
+
+QString Engrave(const char *key)
+{
+	if (LangMode() == "ko")
+		return QTStr((QString(key) + ".Ko").toUtf8().constData());
+	return QTStr(key);
+}
+
 QFont LabelFont(qreal px, int weight)
 {
 	QFont f("Barlow Condensed");
@@ -474,7 +487,7 @@ MasterStrip::MasterStrip(QWidget *parent) : QWidget(parent)
 {
 	setObjectName("consoleMaster");
 	setAttribute(Qt::WA_OpaquePaintEvent);
-	muteKey = new LampKey(LampKey::Mute, QTStr("Console.Mute"), this);
+	muteKey = new LampKey(LampKey::Mute, Engrave("Console.Mute"), this);
 	connect(muteKey, &QPushButton::toggled, this, [this](bool on) {
 		muted = on;
 		Apply();
@@ -613,7 +626,7 @@ void MasterStrip::paintEvent(QPaintEvent *)
 	p.setFont(LabelFont(12.5, 700));
 	p.drawText(tapeRect.adjusted(6, 0, -6, 0),
 		   orient == Qt::Vertical ? Qt::AlignCenter : Qt::AlignLeft | Qt::AlignVCenter,
-		   QTStr("Console.Master"));
+		   Engrave("Console.Master"));
 	p.restore();
 
 	if (orient == Qt::Vertical) {
@@ -763,7 +776,7 @@ void MonitorHeader::paintEvent(QPaintEvent *)
 	QPainter p(this);
 	p.setRenderHint(QPainter::Antialiasing);
 	p.setRenderHint(QPainter::TextAntialiasing);
-	const QString tag = kind == Preview ? "PREVIEW" : "PROGRAM";
+	const QString tag = Engrave(kind == Preview ? "Console.Preview" : "Console.Program");
 	QFont tf = LabelFont(13, 700);
 	tf.setLetterSpacing(QFont::PercentageSpacing, 125);
 	p.setFont(tf);
@@ -774,7 +787,7 @@ void MonitorHeader::paintEvent(QPaintEvent *)
 	p.setPen(QColor(0x6b, 0x73, 0x78));
 
 	/* tally lamp at the right */
-	const QString lamp = kind == Preview ? "PVW" : "ON AIR";
+	const QString lamp = Engrave(kind == Preview ? "Console.Pvw" : "Console.OnAir");
 	QFont lf = LabelFont(12.5, 700);
 	lf.setLetterSpacing(QFont::PercentageSpacing, 125);
 	const int lw = QFontMetrics(lf).horizontalAdvance(lamp) + 20;
@@ -804,4 +817,115 @@ void MonitorHeader::paintEvent(QPaintEvent *)
 	}
 	p.setFont(lf);
 	p.drawText(lr, Qt::AlignCenter, lamp);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* LANG switch                                                                                */
+
+#include <utility/platform.hpp>
+
+LangSwitch::LangSwitch(QWidget *parent) : QWidget(parent)
+{
+	setFixedSize(3 * 38, 22);
+	setCursor(Qt::PointingHandCursor);
+	const QString m = LangMode();
+	index = m == "ko" ? 0 : m == "en" ? 1 : 2;
+	setToolTip(QTStr("Console.LangTip"));
+}
+
+void LangSwitch::paintEvent(QPaintEvent *)
+{
+	QPainter p(this);
+	p.setRenderHint(QPainter::Antialiasing);
+	const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -1.5);
+	/* track */
+	QLinearGradient tg(r.topLeft(), r.bottomLeft());
+	tg.setColorAt(0, QColor(0x1a, 0x1d, 0x21));
+	tg.setColorAt(1, QColor(0x2b, 0x30, 0x36));
+	p.setPen(QPen(QColor(0, 0, 0), 1));
+	p.setBrush(tg);
+	p.drawRoundedRect(r, 3, 3);
+	p.setPen(QColor(255, 255, 255, 120));
+	p.drawLine(QPointF(r.left() + 2, r.bottom() + 1), QPointF(r.right() - 2, r.bottom() + 1));
+	/* thumb: ivory metal with ribs */
+	const QRectF th(r.left() + 1 + index * 38, r.top() + 1.5, 36, r.height() - 3);
+	QLinearGradient g(th.topLeft(), th.bottomLeft());
+	g.setColorAt(0, QColor(0xf2, 0xef, 0xe6));
+	g.setColorAt(1, QColor(0xbd, 0xb8, 0xab));
+	p.setPen(QPen(QColor(0, 0, 0, 150), 1));
+	p.setBrush(g);
+	p.drawRoundedRect(th, 2, 2);
+	p.setRenderHint(QPainter::Antialiasing, false);
+	p.setPen(QColor(0, 0, 0, 30));
+	for (int x = int(th.left()) + 3; x < th.right() - 2; x += 3)
+		p.drawLine(x, int(th.top()) + 2, x, int(th.bottom()) - 2);
+	/* labels */
+	p.setFont(LabelFont(12, 700));
+	const char *labels[] = {"\xed\x95\x9c", "EN", "MIX"}; /* 한 */
+	for (int i = 0; i < 3; i++) {
+		p.setPen(i == index ? QColor(0x12, 0x14, 0x17) : QColor(0x8c, 0x93, 0x9b));
+		p.drawText(QRectF(r.left() + 1 + i * 38, r.top(), 36, r.height()), Qt::AlignCenter,
+			   QString::fromUtf8(labels[i]));
+	}
+}
+
+void LangSwitch::mousePressEvent(QMouseEvent *e)
+{
+	const int i = std::clamp(int(e->position().x() / 38), 0, 2);
+	if (i == index)
+		return;
+	index = i;
+	update();
+	emit Picked(i);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* wood cheeks                                                                                */
+
+WoodCheek::WoodCheek(bool right_, QWidget *parent) : QWidget(parent), right(right_)
+{
+	setAttribute(Qt::WA_TransparentForMouseEvents);
+	std::string path;
+	if (GetDataFilePath(right ? "themes/Vintage/wood-right.png" : "themes/Vintage/wood.png", path))
+		wood.load(QString::fromStdString(path));
+}
+
+void WoodCheek::paintEvent(QPaintEvent *)
+{
+	QPainter p(this);
+	if (!wood.isNull())
+		p.drawTiledPixmap(rect(), wood);
+	else
+		p.fillRect(rect(), QColor(0x4a, 0x29, 0x15));
+	/* inner bevel facing the console */
+	QLinearGradient g(right ? QPointF(0, 0) : QPointF(width(), 0), right ? QPointF(4, 0) : QPointF(width() - 4, 0));
+	g.setColorAt(0, QColor(0, 0, 0, 130));
+	g.setColorAt(1, QColor(0, 0, 0, 0));
+	p.fillRect(rect(), g);
+}
+
+CheekFrame::CheekFrame(QWidget *w) : QObject(w), window(w)
+{
+	left = new WoodCheek(false, w);
+	right = new WoodCheek(true, w);
+	w->setContentsMargins(22, 0, 22, 0);
+	w->installEventFilter(this);
+	Place();
+	left->show();
+	right->show();
+}
+
+void CheekFrame::Place()
+{
+	left->setGeometry(0, 0, 22, window->height());
+	right->setGeometry(window->width() - 22, 0, 22, window->height());
+	left->raise();
+	right->raise();
+}
+
+bool CheekFrame::eventFilter(QObject *obj, QEvent *event)
+{
+	if (obj == window && (event->type() == QEvent::Resize || event->type() == QEvent::Show))
+		Place();
+	return false;
 }
