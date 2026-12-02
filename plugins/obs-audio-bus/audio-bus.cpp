@@ -675,7 +675,9 @@ struct Receiver {
 	std::shared_ptr<Bus> bus;
 	obs_weak_source_t *weak = nullptr;
 	int users = 0;
+	std::shared_ptr<SendClock> clock;      /* the target's clock (kept: smoothing needs its state) */
 	std::atomic<uint64_t> own_audio_ns{0}; /* when the target last output audio of its own */
+	std::atomic<bool> gone{false};         /* the target source was destroyed (removed) */
 	bool driving = false;                  /* drive thread only */
 	uint64_t drive_ts = 0;                 /* drive thread only: next output timestamp */
 };
@@ -684,7 +686,7 @@ static std::mutex g_receivers_mutex;
 static std::map<std::string, std::shared_ptr<Receiver>> g_receivers;
 static thread_local bool t_driving = false; /* this thread is outputting a silent target's audio */
 
-static void receiver_prefilter(void *param, obs_source_t *source, struct obs_audio_data *audio)
+static void receiver_prefilter(void *param, obs_source_t *, struct obs_audio_data *audio)
 {
 	auto *r = static_cast<Receiver *>(param);
 	if (t_driving)
@@ -693,32 +695,44 @@ static void receiver_prefilter(void *param, obs_source_t *source, struct obs_aud
 	const uint32_t rate = audio_output_get_sample_rate(obs_get_audio());
 	const size_t channels = audio_output_get_channels(obs_get_audio());
 	/* the source's own clock, exactly as its sends map the same block */
-	const uint64_t ts = clock_for(source)->map(audio->timestamp, audio->frames, rate);
+	const uint64_t ts = r->clock->map(audio->timestamp, audio->frames, rate);
 	r->bus->mixInto(ts, audio, channels, rate);
 }
 
-static std::shared_ptr<Bus> receiver_acquire(const std::string &uuid)
+static std::shared_ptr<Receiver> receiver_acquire(const std::string &uuid)
 {
 	std::lock_guard<std::mutex> g(g_receivers_mutex);
 	auto it = g_receivers.find(uuid);
-	if (it != g_receivers.end()) {
+	if (it != g_receivers.end() && !it->second->gone && !obs_weak_source_expired(it->second->weak)) {
 		it->second->users++;
-		return it->second->bus;
+		return it->second;
 	}
 	obs_source_t *src = obs_get_source_by_uuid(uuid.c_str());
 	if (!src)
 		return nullptr;
-	auto r = std::make_shared<Receiver>();
-	r->uuid = uuid;
-	r->bus = get_bus(std::string("\x01src:") + uuid);
-	r->bus->setReceiver(true);
+	std::shared_ptr<Receiver> r;
+	if (it != g_receivers.end()) {
+		/* the target was removed and is back (undo): same UUID, a new source. Its hooks went
+		 * with the old source; hook the new one, keep the users and the bus. */
+		r = it->second;
+		obs_weak_source_release(r->weak);
+		r->users++;
+	} else {
+		r = std::make_shared<Receiver>();
+		r->uuid = uuid;
+		r->bus = get_bus(std::string("\x01src:") + uuid);
+		r->bus->setReceiver(true);
+		r->users = 1;
+		g_receivers[uuid] = r;
+	}
 	r->weak = obs_source_get_weak_source(src);
-	r->users = 1;
+	r->clock = clock_for(src);
+	r->own_audio_ns = os_gettime_ns(); /* not "silent" before it had a chance to output */
+	r->gone = false;
 	obs_source_add_audio_prefilter(src, receiver_prefilter, r.get());
 	blog(LOG_INFO, "[audio-bus] '%s' now receives sent audio", obs_source_get_name(src));
 	obs_source_release(src);
-	g_receivers[uuid] = r;
-	return r->bus;
+	return r;
 }
 
 static void receiver_release(const std::string &uuid)
@@ -788,8 +802,10 @@ static void drive_once()
 			if (r->weak)
 				src = obs_weak_source_get_source(r->weak);
 		}
-		if (!src)
+		if (!src) {
+			r->gone = true; /* sends re-check their target (undo of a removal brings it back) */
 			continue;
+		}
 		uint64_t ts = 0;
 		size_t n;
 		if (!r->driving) {
@@ -866,10 +882,11 @@ struct bus_send {
 	std::mutex bus_mutex; // guards bus / device between update (UI) and filter_audio (audio thread)
 	/* current target (UI thread) */
 	int kind = KIND_BUS;
-	std::string bus_name;   // KIND_BUS, or a Bus Return picked as the target
-	std::string receiver;   // uuid of the receiving source (KIND_SOURCE)
-	std::string device_id;  // KIND_DEVICE
-	void *device = nullptr; // device-output handle (KIND_DEVICE), guarded by bus_mutex
+	std::string bus_name;          // KIND_BUS, or a Bus Return picked as the target
+	std::string receiver;          // uuid of the receiving source (KIND_SOURCE)
+	std::shared_ptr<Receiver> rcv; // its entry (under bus_mutex)
+	std::string device_id;         // KIND_DEVICE
+	void *device = nullptr;        // device-output handle (KIND_DEVICE), guarded by bus_mutex
 	float gain = 1.0f;
 	bool send_only = false;
 	bool post_fader = true;
@@ -889,7 +906,9 @@ struct bus_send {
 	uint64_t next_ts = 0;                           // audio thread: end of the last block written
 	/* the target source was not loaded yet (scene collection loading): retry from the UI */
 	std::atomic<bool> target_pending{false};
-	uint64_t last_retry_ns = 0; // audio thread
+	uint64_t last_retry_ns = 0;            // audio thread
+	int retries = 0;                       // audio thread
+	std::atomic<bool> loop_refused{false}; // the target sends back into this source
 };
 
 static const char *send_name(void *)
@@ -962,6 +981,7 @@ static void send_clear_target(bus_send *s)
 	if (!s->receiver.empty()) {
 		receiver_release(s->receiver);
 		s->receiver.clear();
+		s->rcv.reset();
 	}
 	if (s->device) {
 		device_close(s->device);
@@ -969,6 +989,44 @@ static void send_clear_target(bus_send *s)
 	}
 	s->bus_name.clear();
 	s->device_id.clear();
+}
+
+/* Does `from` (an input source) send, directly or through other sources, into `to`? */
+static bool sends_into(obs_source_t *from, const std::string &to, int depth = 0)
+{
+	if (!from || depth > 8)
+		return depth > 8; /* too deep: treat as a loop */
+	struct ctx_t {
+		const std::string &to;
+		int depth;
+		bool found;
+	} ctx{to, depth, false};
+	obs_source_enum_filters(
+		from,
+		[](obs_source_t *, obs_source_t *f, void *p) {
+			auto *c = static_cast<ctx_t *>(p);
+			if (c->found || strcmp(obs_source_get_id(f), "audio_bus_send") != 0)
+				return;
+			auto *o = static_cast<bus_send *>(obs_obj_get_data(f));
+			if (!o)
+				return;
+			std::string next;
+			{
+				std::lock_guard<std::mutex> g(o->bus_mutex);
+				next = o->receiver;
+			}
+			if (next.empty())
+				return;
+			if (next == c->to) {
+				c->found = true;
+				return;
+			}
+			obs_source_t *n = obs_get_source_by_uuid(next.c_str());
+			c->found = sends_into(n, c->to, c->depth + 1);
+			obs_source_release(n);
+		},
+		&ctx);
+	return ctx.found;
 }
 
 static void send_update(void *data, obs_data_t *settings)
@@ -1006,7 +1064,13 @@ static void send_update(void *data, obs_data_t *settings)
 		if (uuid.empty())
 			obs_data_set_string(settings, S_TARGET_NAME, "");
 		obs_source_t *parent = obs_filter_get_parent(s->filter);
-		if (t && t != parent) {
+		/* A -> B while B -> A (or through others): the sound would go round for ever */
+		const bool loop = t && parent && t != parent && sends_into(t, obs_source_get_uuid(parent));
+		s->loop_refused = loop;
+		if (loop)
+			blog(LOG_WARNING, "[audio-bus] '%s' would send back into its own source: not connected",
+			     obs_source_get_name(s->filter));
+		if (t && t != parent && !loop) {
 			obs_data_set_string(settings, S_TARGET_NAME, obs_source_get_name(t)); /* follows renames */
 			if (is_return(t))
 				bus_name = return_bus_name(t); /* a Bus Return: its bus, as before */
@@ -1019,14 +1083,19 @@ static void send_update(void *data, obs_data_t *settings)
 	}
 
 	std::lock_guard<std::mutex> g(s->bus_mutex);
-	if (bus_name == s->bus_name && receiver == s->receiver && device_id == s->device_id && kind == s->kind)
+	/* a target removed and restored (undo) has the same UUID: connect again */
+	const bool target_back = !receiver.empty() && s->rcv && s->rcv->gone;
+	if (bus_name == s->bus_name && receiver == s->receiver && device_id == s->device_id && kind == s->kind &&
+	    !target_back)
 		return;
 	send_clear_target(s);
 	s->kind = kind;
 	if (!receiver.empty()) {
-		s->bus = receiver_acquire(receiver);
-		if (s->bus)
+		s->rcv = receiver_acquire(receiver);
+		if (s->rcv) {
+			s->bus = s->rcv->bus;
 			s->receiver = receiver;
+		}
 	} else if (!bus_name.empty()) {
 		s->bus = get_bus(bus_name);
 		s->bus_name = bus_name;
@@ -1063,8 +1132,17 @@ static std::shared_ptr<Bus> send_target_bus(bus_send *s, obs_source_t *parent)
 	std::shared_ptr<Bus> bus;
 	{
 		std::unique_lock<std::mutex> g(s->bus_mutex, std::try_to_lock);
-		if (g.owns_lock())
+		if (g.owns_lock()) {
 			bus = s->bus;
+			if (s->rcv) {
+				if (s->rcv->gone)
+					s->target_pending = true; /* removed: reconnect if it comes back (undo) */
+				/* never into its own source (e.g. filters pasted onto the target itself):
+				 * it would feed back on itself */
+				if (parent && s->receiver == obs_source_get_uuid(parent))
+					bus = nullptr;
+			}
+		}
 	}
 	/* a Bus Return sending into its own bus would feed back on itself: ignore it; into another
 	 * bus: that bus is downstream of the Return's */
@@ -1168,7 +1246,20 @@ static void send_attach(bus_send *s, obs_source_t *parent)
 
 static void send_filter_add(void *data, obs_source_t *parent)
 {
-	send_attach(static_cast<bus_send *>(data), parent);
+	auto *s = static_cast<bus_send *>(data);
+	send_attach(s, parent);
+	/* created before it had a parent (scene loading, pasted filters): check the target again
+	 * now that the parent is known (not into itself, no A -> B -> A loop) */
+	bool has_receiver;
+	{
+		std::lock_guard<std::mutex> g(s->bus_mutex);
+		has_receiver = !s->receiver.empty();
+	}
+	if (has_receiver) {
+		obs_data_t *st = obs_source_get_settings(s->filter);
+		send_update(s, st);
+		obs_data_release(st);
+	}
 }
 
 static void send_filter_remove(void *data, obs_source_t *)
@@ -1209,8 +1300,11 @@ static struct obs_audio_data *send_filter_audio(void *data, struct obs_audio_dat
 	/* target not loaded when this filter was: try again (UI thread), at most once a second */
 	if (s->target_pending) {
 		const uint64_t now = os_gettime_ns();
-		if (now - s->last_retry_ns > 1000000000ULL) {
+		/* every second at first (scene loading), then every 10 s (a removed target) */
+		const uint64_t interval = s->retries < 30 ? 1000000000ULL : 10000000000ULL;
+		if (now - s->last_retry_ns > interval) {
 			s->last_retry_ns = now;
+			s->retries++;
 			obs_queue_task(
 				OBS_TASK_UI,
 				[](void *p) {
@@ -1282,6 +1376,8 @@ static std::string send_status(bus_send *s)
 		std::string st = device_status(s->device);
 		return std::string(obs_module_text("StatusDevice")) + (st.empty() ? "" : " - " + st);
 	}
+	if (s->loop_refused)
+		return obs_module_text("StatusLoop");
 	if (!s->bus)
 		return obs_module_text("StatusNoTarget");
 	std::string text = obs_module_text("StatusConnected");

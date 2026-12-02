@@ -617,6 +617,10 @@ void obs_source_destroy(struct obs_source *source)
 		pthread_mutex_lock(&source->audio_cb_mutex);
 		da_free(source->audio_cb_list);
 		pthread_mutex_unlock(&source->audio_cb_mutex);
+		/* also waits for a prefilter call in progress; owners may free their data after this */
+		pthread_mutex_lock(&source->audio_prefilter_mutex);
+		da_free(source->audio_prefilter_list);
+		pthread_mutex_unlock(&source->audio_prefilter_mutex);
 	}
 
 	pthread_mutex_lock(&source->caption_cb_mutex);
@@ -3952,10 +3956,13 @@ void obs_source_output_audio(obs_source_t *source, const struct obs_source_audio
 	for (size_t i = channels; i < MAX_AUDIO_CHANNELS; i++)
 		audio.data[i] = NULL;
 
+	/* VOX: process_audio() writes the source's resampler and audio_data without a lock of its
+	 * own; under filter_mutex a second producer (audio sent into this source while it is
+	 * otherwise silent) can never run it at the same time as the source's own thread */
+	pthread_mutex_lock(&source->filter_mutex);
 	process_audio(source, &audio);
 
-	pthread_mutex_lock(&source->filter_mutex);
-	if (source->audio_prefilter_list.num) {
+	{
 		pthread_mutex_lock(&source->audio_prefilter_mutex);
 		for (size_t i = 0; i < source->audio_prefilter_list.num; i++) {
 			struct audio_prefilter_info *cb = &source->audio_prefilter_list.array[i];
