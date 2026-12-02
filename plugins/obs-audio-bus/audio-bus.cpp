@@ -755,8 +755,8 @@ static std::atomic<bool> g_drive_stop{false};
 
 static void drive_once()
 {
-	constexpr uint64_t kIdle = 150000000ULL; /* target silent this long: drive it */
-	constexpr uint64_t kDelay = 30000000ULL; /* output what the sends wrote up to now - 30 ms */
+	constexpr uint64_t kIdle = 150000000ULL;           /* target silent this long: drive it */
+	constexpr uint64_t kDelay = 30000000ULL;           /* output what the sends wrote up to now - 30 ms */
 	static std::vector<float> buf[MAX_AUDIO_CHANNELS]; /* drive thread only */
 
 	audio_t *audio = obs_get_audio();
@@ -793,7 +793,8 @@ static void drive_once()
 		uint64_t ts = 0;
 		size_t n;
 		if (!r->driving) {
-			blog(LOG_INFO, "[audio-bus] '%s' outputs no audio of its own: sending the sent audio as its audio",
+			blog(LOG_INFO,
+			     "[audio-bus] '%s' outputs no audio of its own: sending the sent audio as its audio",
 			     obs_source_get_name(src));
 			/* what piled up while the target was silent is in the past now: drop it */
 			while (r->bus->drain(now - kDelay, buf, channels, rate, 65536, &ts) > 0) {

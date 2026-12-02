@@ -52,16 +52,16 @@ const std::vector<OBSPlatformDocks::Platform> &OBSPlatformDocks::Platforms()
 		 QTStr("PlatformDocks.YouTube.Id2Hint"),
 		 {{QTStr("PlatformDocks.YouTube.Console"), "https://studio.youtube.com/live/channel/%1/console", false,
 		   true},
-		  {QTStr("PlatformDocks.YouTube.Chat"), "https://www.youtube.com/live_chat?is_popout=1&dark_theme=1&v=%2",
-		   true, true}}},
+		  {QTStr("PlatformDocks.YouTube.Chat"),
+		   "https://www.youtube.com/live_chat?is_popout=1&dark_theme=1&v=%2", true, true}}},
 		{QTStr("PlatformDocks.Twitch"),
 		 QTStr("PlatformDocks.Twitch.Id"),
 		 QTStr("PlatformDocks.Twitch.IdHint"),
 		 "",
 		 "",
 		 {{QTStr("PlatformDocks.Twitch.Chat"), "https://www.twitch.tv/popout/%1/chat", false, true},
-		  {QTStr("PlatformDocks.Twitch.Feed"), "https://dashboard.twitch.tv/popout/u/%1/stream-manager/activity-feed",
-		   false, true},
+		  {QTStr("PlatformDocks.Twitch.Feed"),
+		   "https://dashboard.twitch.tv/popout/u/%1/stream-manager/activity-feed", false, true},
 		  {QTStr("PlatformDocks.Twitch.Info"),
 		   "https://dashboard.twitch.tv/popout/u/%1/stream-manager/edit-stream-info", false, false},
 		  {QTStr("PlatformDocks.Twitch.Stats"), "https://www.twitch.tv/popout/%1/dashboard/live/stats", false,
@@ -141,7 +141,12 @@ static QString YouTubeVideoId(const QString &text)
 	return parts.isEmpty() ? t : parts.last();
 }
 
-OBSPlatformDocks::OBSPlatformDocks(QWidget *parent) : QDialog(parent)
+int OBSPlatformDocks::PlatformIndex() const
+{
+	return platform->currentIndex();
+}
+
+OBSPlatformDocks::OBSPlatformDocks(QWidget *parent, int startPlatform) : QDialog(parent)
 {
 	setWindowTitle(QTStr("PlatformDocks.Title"));
 	setAttribute(Qt::WA_DeleteOnClose, false);
@@ -196,6 +201,14 @@ OBSPlatformDocks::OBSPlatformDocks(QWidget *parent) : QDialog(parent)
 
 	QDialogButtonBox *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
 	buttons->button(QDialogButtonBox::Ok)->setText(QTStr("PlatformDocks.Add"));
+	/* multi-output: one platform after another without reopening the menu */
+	QPushButton *more = buttons->addButton(QTStr("PlatformDocks.AddMore"), QDialogButtonBox::ActionRole);
+	connect(more, &QPushButton::clicked, this, [this] {
+		continueAfter = true;
+		Accept();
+		if (result.isEmpty())
+			continueAfter = false;
+	});
 	main->addWidget(buttons);
 
 	connect(buttons, &QDialogButtonBox::accepted, this, &OBSPlatformDocks::Accept);
@@ -205,7 +218,10 @@ OBSPlatformDocks::OBSPlatformDocks(QWidget *parent) : QDialog(parent)
 	connect(id2, &QLineEdit::textChanged, this, [this](const QString &) { UpdateUrls(); });
 
 	rowsBox = docks;
-	BuildRows();
+	if (startPlatform > 0 && startPlatform < platform->count())
+		platform->setCurrentIndex(startPlatform); /* builds the rows */
+	else
+		BuildRows();
 }
 
 void OBSPlatformDocks::BuildRows()

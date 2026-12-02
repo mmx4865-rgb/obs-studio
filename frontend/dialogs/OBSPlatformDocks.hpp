@@ -26,10 +26,10 @@ class OBSPlatformDocks : public QDialog {
 
 public:
 	struct Preset {
-		QString title;  /* dock name */
-		QString url;    /* %1 = main ID, %2 = second ID */
-		bool needs2;    /* needs the second ID */
-		bool checked;   /* checked by default */
+		QString title; /* dock name */
+		QString url;   /* %1 = main ID, %2 = second ID */
+		bool needs2;   /* needs the second ID */
+		bool checked;  /* checked by default */
 	};
 	struct Platform {
 		QString name;
@@ -38,7 +38,11 @@ public:
 		std::vector<Preset> presets;
 	};
 
-	explicit OBSPlatformDocks(QWidget *parent = nullptr);
+	explicit OBSPlatformDocks(QWidget *parent = nullptr, int startPlatform = 0);
+
+	/* "add and continue": the caller opens the dialog again for the next platform */
+	bool ContinueAfter() const { return continueAfter; }
+	int PlatformIndex() const;
 
 	/* chosen docks: (title, url) */
 	QList<QPair<QString, QString>> Result() const { return result; }
@@ -63,6 +67,7 @@ private:
 	std::vector<Row> rows;
 	QLineEdit *customTitle, *customUrl;
 	QList<QPair<QString, QString>> result;
+	bool continueAfter = false;
 
 	void BuildRows();
 	void UpdateUrls();
