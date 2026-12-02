@@ -1326,8 +1326,8 @@ enum obs_monitoring_type {
 EXPORT void obs_source_set_monitoring_type(obs_source_t *source, enum obs_monitoring_type type);
 
 /* StudioPulse console mixer -------------------------------------------------------------- */
-/** Solo (PFL): while any source is soloed, audio monitoring plays only soloed sources.
- * Streaming and recording are not affected. */
+/** Solo (DAW style, solo in place): while any source is soloed, only soloed sources (and
+ * scenes/groups, so their soloed children pass) are mixed into the outputs and monitored. */
 EXPORT void obs_source_set_monitor_solo(obs_source_t *source, bool solo);
 EXPORT bool obs_source_get_monitor_solo(const obs_source_t *source);
 EXPORT bool obs_source_monitor_silenced(const obs_source_t *source);

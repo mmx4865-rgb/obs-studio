@@ -342,7 +342,7 @@ void OBSBasic::SetupConsoleMixer()
 	hl->setContentsMargins(6, 3, 6, 3);
 	hl->setSpacing(6);
 	hl->addStretch(1);
-	pflLamp = new QLabel("PFL");
+	pflLamp = new QLabel("SOLO");
 	pflLamp->setFont(Console::LabelFont(10, 700));
 	pflLamp->setToolTip(QTStr("Console.PflTip"));
 	hl->addWidget(pflLamp);

@@ -768,13 +768,25 @@ void VolControl::MuteKeyClicked(bool checked)
 
 void VolControl::SoloKeyClicked(bool checked)
 {
-	/* PFL: while any channel is soloed, monitoring plays only the soloed ones; a soloed channel
-	 * that is not monitored yet gets MON so it can be heard */
-	obs_source_set_monitor_solo(source, checked);
-	if (checked && obs_source_get_monitoring_type(source) == OBS_MONITORING_TYPE_NONE) {
-		monitor->setChecked(true);
-		MonitorClicked(true);
+	/* DAW-style solo: while any channel is soloed, only soloed channels reach the master
+	 * (streaming, recording and monitoring). On air, ask once per session before the first solo. */
+	static bool confirmedOnAir = false;
+	if (checked && !obs_monitor_solo_active() && !confirmedOnAir) {
+		OBSBasic *main = OBSBasic::Get();
+		const bool onAir = main && (main->StreamingActive() || main->RecordingActive());
+		if (onAir) {
+			QMessageBox::StandardButton b = QMessageBox::question(this, QTStr("Console.SoloOnAir.Title"),
+									      QTStr("Console.SoloOnAir.Text"),
+									      QMessageBox::Yes | QMessageBox::No,
+									      QMessageBox::No);
+			if (b != QMessageBox::Yes) {
+				soloKey->setChecked(false);
+				return;
+			}
+			confirmedOnAir = true;
+		}
 	}
+	obs_source_set_monitor_solo(source, checked);
 	emit ConsoleBus::Get() -> SoloChanged();
 }
 

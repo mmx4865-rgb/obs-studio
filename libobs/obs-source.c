@@ -5130,6 +5130,11 @@ static float get_source_volume(obs_source_t *source, uint64_t os_time)
 	bool muted = !source->enabled || source->muted || (source->push_to_mute_enabled && push_to_mute_active) ||
 		     (source->push_to_talk_enabled && !push_to_talk_active);
 
+	/* StudioPulse SOLO (DAW style, solo in place): while any source is soloed, the others leave
+	 * the output mixes. Scenes/groups are not muted: their soloed children still pass. */
+	if (!muted && obs_source_monitor_silenced(source) && !(source->info.output_flags & OBS_SOURCE_COMPOSITE))
+		muted = true;
+
 	if (muted || close_float(source->volume, 0.0f, 0.0001f))
 		return 0.0f;
 	if (close_float(source->volume, 1.0f, 0.0001f))
