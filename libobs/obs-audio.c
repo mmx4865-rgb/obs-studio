@@ -632,7 +632,7 @@ bool audio_callback(void *param, uint64_t start_ts_in, uint64_t end_ts_in, uint6
 				if (mix_idx == 0 && ch < 2)
 					for (size_t i = 0; i < AUDIO_OUTPUT_FRAMES; i++) {
 						const float v = fabsf(d[i]);
-						if (v > peak[ch])
+						if (v > peak[ch] && isfinite(v))
 							peak[ch] = v;
 					}
 			}

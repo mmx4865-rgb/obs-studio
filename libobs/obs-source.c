@@ -613,14 +613,16 @@ void obs_source_destroy(struct obs_source *source)
 		return;
 	}
 
+	/* a soloed source going away must not keep everything else muted */
+	if (source->monitor_solo) {
+		source->monitor_solo = false;
+		os_atomic_dec_long(&obs->audio.monitor_solo_count);
+	}
+
 	if (is_audio_source(source)) {
 		pthread_mutex_lock(&source->audio_cb_mutex);
 		da_free(source->audio_cb_list);
 		pthread_mutex_unlock(&source->audio_cb_mutex);
-		if (source->monitor_solo) {
-			source->monitor_solo = false;
-			os_atomic_dec_long(&obs->audio.monitor_solo_count);
-		}
 		/* also waits for a prefilter call in progress; owners may free their data after this */
 		pthread_mutex_lock(&source->audio_prefilter_mutex);
 		da_free(source->audio_prefilter_list);

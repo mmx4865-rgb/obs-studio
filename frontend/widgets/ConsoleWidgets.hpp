@@ -49,6 +49,12 @@ class ConsoleBus : public QObject {
 	Q_OBJECT
 public:
 	static ConsoleBus *Get();
+	/* release every solo (the SOLO lamp above the mixer) */
+	static void ClearAllSolos();
+
+protected:
+	bool eventFilter(QObject *obj, QEvent *event) override;
+
 signals:
 	void SoloChanged();
 };

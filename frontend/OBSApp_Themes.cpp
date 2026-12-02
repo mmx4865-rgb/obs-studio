@@ -811,6 +811,80 @@ OBSTheme *OBSApp::GetTheme(const QString &name)
 	return &themes[name];
 }
 
+#ifdef _WIN32
+/* StudioPulse: Windows 11 title bars in the console's aluminium (the menu bar continues
+ * the caption without a seam). Windows 10 ignores the colour attributes and keeps its own. */
+#include <QApplication>
+#include <QWidget>
+#include <windows.h>
+
+namespace {
+constexpr DWORD kDwmBorderColor = 34;  /* DWMWA_BORDER_COLOR (Windows 11) */
+constexpr DWORD kDwmCaptionColor = 35; /* DWMWA_CAPTION_COLOR */
+constexpr DWORD kDwmTextColor = 36;    /* DWMWA_TEXT_COLOR */
+constexpr DWORD kDwmColorDefault = 0xFFFFFFFF;
+
+using DwmSetWindowAttributeFn = HRESULT(WINAPI *)(HWND, DWORD, LPCVOID, DWORD);
+
+DwmSetWindowAttributeFn DwmSet()
+{
+	static DwmSetWindowAttributeFn fn = [] {
+		HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+		return dwm ? reinterpret_cast<DwmSetWindowAttributeFn>(GetProcAddress(dwm, "DwmSetWindowAttribute"))
+			   : nullptr;
+	}();
+	return fn;
+}
+
+bool vintageCaptions = false;
+
+void ApplyCaption(QWidget *w)
+{
+	auto set = DwmSet();
+	if (!set || !w || !w->isWindow() || !w->testAttribute(Qt::WA_WState_Created))
+		return;
+	HWND hwnd = reinterpret_cast<HWND>(w->winId());
+	/* COLORREF is 0x00BBGGRR: caption = top of the aluminium plate, text = engraving ink */
+	const DWORD caption = vintageCaptions ? RGB(0xcd, 0xd1, 0xd4) : kDwmColorDefault;
+	const DWORD text = vintageCaptions ? RGB(0x2a, 0x30, 0x36) : kDwmColorDefault;
+	const DWORD border = vintageCaptions ? RGB(0x10, 0x14, 0x17) : kDwmColorDefault;
+	set(hwnd, kDwmCaptionColor, &caption, sizeof(caption));
+	set(hwnd, kDwmTextColor, &text, sizeof(text));
+	set(hwnd, kDwmBorderColor, &border, sizeof(border));
+}
+
+/* colours every top-level window (main window, docks floated out, dialogs) as it is shown */
+class CaptionPainter : public QObject {
+public:
+	bool eventFilter(QObject *obj, QEvent *event) override
+	{
+		if (event->type() == QEvent::Show || event->type() == QEvent::WinIdChange) {
+			if (obj->isWidgetType()) {
+				QWidget *w = static_cast<QWidget *>(obj);
+				if (w->isWindow())
+					ApplyCaption(w);
+			}
+		}
+		return false;
+	}
+};
+} // namespace
+
+static void SetVintageCaptions(bool on)
+{
+	static CaptionPainter *painter = nullptr;
+	if (!on && !vintageCaptions)
+		return;
+	vintageCaptions = on;
+	if (on && !painter) {
+		painter = new CaptionPainter;
+		qApp->installEventFilter(painter);
+	}
+	for (QWidget *w : QApplication::topLevelWidgets())
+		ApplyCaption(w);
+}
+#endif
+
 bool OBSApp::SetTheme(const QString &name)
 {
 	OBSTheme *theme = GetTheme(name);
@@ -936,6 +1010,9 @@ bool OBSApp::SetTheme(const QString &name)
 
 #ifdef __APPLE__
 	SetMacOSDarkMode(theme->isDark);
+#endif
+#ifdef _WIN32
+	SetVintageCaptions(themeIds.contains("com.studiopulse.Vintage"));
 #endif
 
 	emit StyleChanged();

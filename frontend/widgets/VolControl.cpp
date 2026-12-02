@@ -18,6 +18,8 @@
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QLinearGradient>
+#include <QPointer>
 #include <QSvgRenderer>
 
 static const char *VOL_MIME = "application/x-obs-volcontrol";
@@ -268,16 +270,19 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 	}
 
 	/* console keys: MUTE (red), SOLO (amber, PFL), MON (green, monitoring on/off) */
-	muteKey = new LampKey(LampKey::Mute, Console::Engrave("Console.Mute"), this);
-	soloKey = new LampKey(LampKey::Solo, Console::Engrave("Console.Solo"), this);
+	muteKey = new LampKey(LampKey::Mute, "M", this);
+	soloKey = new LampKey(LampKey::Solo, "S", this);
 	auto *monKey = new LampKey(LampKey::Mon, Console::Engrave("Console.Mon"), this);
 	monitor = monKey;
 	muteKey->setAccessibleName(QTStr("VolControl.Mute").arg(sourceName));
+	muteKey->setToolTip(QTStr("VolControl.Mute").arg(sourceName));
 	soloKey->setAccessibleName(QTStr("Console.SoloTip").arg(sourceName));
 	soloKey->setToolTip(QTStr("Console.SoloTip").arg(sourceName));
 	monitor->setAccessibleName(QTStr("VolControl.Monitor").arg(sourceName));
 	connect(muteKey, &QPushButton::clicked, this, &VolControl::MuteKeyClicked);
 	connect(soloKey, &QPushButton::clicked, this, &VolControl::SoloKeyClicked);
+	connect(ConsoleBus::Get(), &ConsoleBus::SoloChanged, this,
+		[this] { soloKey->setChecked(obs_source_get_monitor_solo(source)); });
 	connect(monitor, &QPushButton::clicked, this, &VolControl::MonitorClicked);
 	monitor->setEnabled(obs_audio_monitoring_available());
 	soloKey->setEnabled(obs_audio_monitoring_available());
@@ -357,7 +362,7 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 		busLayout->setContentsMargins(2, 0, 2, 0);
 		busLayout->setSpacing(2);
 		mainLayout->addWidget(busBox);
-		mainLayout->addWidget(numberLabel, 0, Qt::AlignHCenter);
+		numberLabel->setVisible(false); /* channel numbers left out on request */
 
 		volMeter->setFocusProxy(slider);
 		setFixedWidth(68);
@@ -383,7 +388,7 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 		auto *row = new QHBoxLayout;
 		row->setContentsMargins(10, 2, 10, 2);
 		row->setSpacing(10);
-		row->addWidget(numberLabel);
+		numberLabel->setVisible(false);
 		auto *nameCol = new QVBoxLayout;
 		nameCol->setContentsMargins(0, 0, 0, 0);
 		nameCol->setSpacing(0);
@@ -445,6 +450,18 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 	sigs.emplace_back(obs_source_get_signal_handler(source), "audio_mixers", OBSMixersOrMonitoringChanged, this);
 	sigs.emplace_back(obs_source_get_signal_handler(source), "audio_monitoring", OBSMixersOrMonitoringChanged,
 			  this);
+	/* a soloed source that leaves the mix (scene switch, removal) drops its solo, so it can never
+	 * keep the stream muted with no SOLO key left to release it */
+	auto dropSolo = [](void *, calldata_t *cd) {
+		obs_source_t *s = (obs_source_t *)calldata_ptr(cd, "source");
+		if (s && obs_source_get_monitor_solo(s)) {
+			blog(LOG_INFO, "[console] '%s' left the mix: solo released", obs_source_get_name(s));
+			obs_source_set_monitor_solo(s, false);
+			QMetaObject::invokeMethod(ConsoleBus::Get(), "SoloChanged", Qt::QueuedConnection);
+		}
+	};
+	sigs.emplace_back(obs_source_get_signal_handler(source), "deactivate", dropSolo, this);
+	sigs.emplace_back(obs_source_get_signal_handler(source), "remove", dropSolo, this);
 	sigs.emplace_back(obs_source_get_signal_handler(source), "filter_add", OBSFiltersChanged, this);
 	sigs.emplace_back(obs_source_get_signal_handler(source), "filter_remove", OBSFiltersChanged, this);
 	sigs.emplace_back(obs_source_get_signal_handler(source), "reorder_filters", OBSFiltersChanged, this);
@@ -592,6 +609,8 @@ void VolControl::RebuildBusSends()
 
 	busBox->setVisible(!busSends.empty());
 	RefreshBusSends();
+	if (vertical) /* the bus-send buttons add height: never squeeze the strip parts together */
+		setMinimumHeight(QWidget::layout()->minimumSize().height());
 }
 
 void VolControl::RefreshBusSends()
@@ -739,8 +758,16 @@ void VolControl::dropEvent(QDropEvent *event)
 
 void VolControl::paintEvent(QPaintEvent *event)
 {
-	QFrame::paintEvent(event);
 	QPainter p(this);
+	/* the strip paints its own well (design: #232d33 -> #182026): the mixer scroll area is
+	 * transparent, and without a background a moving fader cap left a smeared trail */
+	QLinearGradient well(0, 0, vertical ? 0 : width(), vertical ? height() : 0);
+	well.setColorAt(0, QColor(0x23, 0x2d, 0x33));
+	well.setColorAt(1, QColor(0x18, 0x20, 0x26));
+	p.fillRect(rect(), well);
+	p.end();
+	QFrame::paintEvent(event);
+	p.begin(this);
 	/* console strip separators: dark line + faint highlight */
 	if (vertical) {
 		p.fillRect(width() - 2, 0, 1, height(), QColor(0, 0, 0, 140));
@@ -770,29 +797,35 @@ void VolControl::SoloKeyClicked(bool checked)
 {
 	/* DAW-style solo: while any channel is soloed, only soloed channels reach the master
 	 * (streaming, recording and monitoring). On air, ask once per session before the first solo. */
-	static bool confirmedOnAir = false;
+		static bool confirmedOnAir = false;
+	/* the dialog runs an event loop: a scene switch may delete this strip meanwhile */
+	QPointer<VolControl> self(this);
+	OBSSource src = source;
 	if (checked && !obs_monitor_solo_active() && !confirmedOnAir) {
 		OBSBasic *main = OBSBasic::Get();
 		const bool onAir = main && (main->StreamingActive() || main->RecordingActive());
 		if (onAir) {
-			QMessageBox::StandardButton b = QMessageBox::question(this, QTStr("Console.SoloOnAir.Title"),
-									      QTStr("Console.SoloOnAir.Text"),
-									      QMessageBox::Yes | QMessageBox::No,
-									      QMessageBox::No);
+			QMessageBox::StandardButton b =
+				QMessageBox::question(main, QTStr("Console.SoloOnAir.Title"),
+						      QTStr("Console.SoloOnAir.Text"), QMessageBox::Yes | QMessageBox::No,
+						      QMessageBox::No);
 			if (b != QMessageBox::Yes) {
-				soloKey->setChecked(false);
+				if (self)
+					soloKey->setChecked(false);
 				return;
 			}
 			confirmedOnAir = true;
+			if (!self)
+				return;
 		}
 	}
-	obs_source_set_monitor_solo(source, checked);
+	obs_source_set_monitor_solo(src, checked);
 	emit ConsoleBus::Get() -> SoloChanged();
 }
 
 void VolControl::SetChannelNumber(int number)
 {
-	numberLabel->setText(QString("%1").arg(number, 2, 10, QChar('0')));
+	numberLabel->setText(QString("%1").arg(number, 2, 10, QChar('0'))); /* (hidden) */
 	nameLabel->SetChannel(number - 1);
 }
 

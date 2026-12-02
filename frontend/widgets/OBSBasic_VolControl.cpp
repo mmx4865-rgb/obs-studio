@@ -86,6 +86,10 @@ void OBSBasic::HideAudioControl()
 	obs_source_t *source = vol->GetSource();
 
 	if (!SourceMixerHidden(source)) {
+		if (obs_source_get_monitor_solo(source)) { /* a hidden strip could not be un-soloed */
+			obs_source_set_monitor_solo(source, false);
+			emit ConsoleBus::Get()->SoloChanged();
+		}
 		SetSourceMixerHidden(source, true);
 		DeactivateAudioSource(source);
 	}
@@ -349,6 +353,8 @@ void OBSBasic::SetupConsoleMixer()
 	hl->setSpacing(6);
 	hl->addStretch(1);
 	pflLamp = new QLabel("SOLO");
+	pflLamp->setCursor(Qt::PointingHandCursor);
+	pflLamp->installEventFilter(ConsoleBus::Get()); /* click: release every solo */
 	pflLamp->setFont(Console::LabelFont(10, 700));
 	pflLamp->setToolTip(QTStr("Console.PflTip"));
 	hl->addWidget(pflLamp);
@@ -576,20 +582,20 @@ void OBSBasic::SetupConsoleChrome()
 
 	connect(lang, &LangSwitch::Picked, this, [this, lang](int i) {
 		static const char *modes[] = {"ko", "en", "mix"};
+		/* OBS loads its texts at start: the choice is saved only when restarting now */
+		QMessageBox::StandardButton b =
+			OBSMessageBox::question(this, QTStr("Restart"), QTStr("Console.LangRestart"));
+		if (b != QMessageBox::Yes) {
+			const QString m = Console::LangMode();
+			lang->SetIndex(m == "ko" ? 0 : m == "en" ? 1 : 2);
+			return;
+		}
 		config_t *cfg = App()->GetUserConfig();
-		const QString before = Console::LangMode();
 		config_set_string(cfg, "StudioPulse", "LangMode", modes[i]);
 		config_set_string(cfg, "General", "Language", i == 1 ? "en-US" : "ko-KR");
 		config_save_safe(cfg, "tmp", nullptr);
-		/* OBS loads its texts at start: offer a restart */
-		QMessageBox::StandardButton b =
-			OBSMessageBox::question(this, QTStr("Restart"), QTStr("Console.LangRestart"));
-		if (b == QMessageBox::Yes) {
-			restart = true;
-			close();
-		}
-		UNUSED_PARAMETER(before);
-		UNUSED_PARAMETER(lang);
+		restart = true;
+		close();
 	});
 
 	/* panel plates in English for EN and MIX */

@@ -219,6 +219,7 @@ static void PaintFader(QPainter &p, const QRect &r, Qt::Orientation o, double po
 		p.fillRect(cl.adjusted(horiz ? -2 : 0, horiz ? 0 : -2, horiz ? 2 : 0, horiz ? 0 : 2), glow);
 	}
 	p.fillRect(cl, line);
+	p.setBrush(Qt::NoBrush);
 }
 
 } // namespace Console
@@ -229,6 +230,27 @@ ConsoleBus *ConsoleBus::Get()
 {
 	static ConsoleBus bus;
 	return &bus;
+}
+
+void ConsoleBus::ClearAllSolos()
+{
+	obs_enum_all_sources(
+		[](void *, obs_source_t *s) {
+			if (obs_source_get_monitor_solo(s))
+				obs_source_set_monitor_solo(s, false);
+			return true;
+		},
+		nullptr);
+	emit Get()->SoloChanged();
+}
+
+bool ConsoleBus::eventFilter(QObject *, QEvent *event)
+{
+	if (event->type() == QEvent::MouseButtonPress && obs_monitor_solo_active()) {
+		ClearAllSolos();
+		return true;
+	}
+	return false;
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -279,7 +301,8 @@ ConsoleFader::ConsoleFader(obs_fader_t *fader, Qt::Orientation o, bool master_, 
 	setMaximum(int(FADER_PRECISION));
 	setToolTip(QTStr("Console.FaderTip"));
 	setFocusPolicy(Qt::StrongFocus);
-	setAttribute(Qt::WA_OpaquePaintEvent, false);
+	/* paints its own background (the strip's well gradient), so nothing is left behind */
+	setAttribute(Qt::WA_OpaquePaintEvent, true);
 	if (o == Qt::Vertical)
 		setFixedWidth(master ? 40 : 34);
 	else
@@ -299,10 +322,26 @@ QSize ConsoleFader::minimumSizeHint() const
 void ConsoleFader::paintEvent(QPaintEvent *)
 {
 	QPainter p(this);
+	/* background: the strip's well gradient, continued through this widget */
+	QWidget *strip = parentWidget();
+	while (strip && !strip->inherits("VolControl"))
+		strip = strip->parentWidget();
+	const bool vert = orientation() == Qt::Vertical;
+	if (strip) {
+		const QPoint o = mapTo(strip, QPoint(0, 0));
+		QLinearGradient well(vert ? QPointF(0, -o.y()) : QPointF(-o.x(), 0),
+				     vert ? QPointF(0, strip->height() - o.y()) : QPointF(strip->width() - o.x(), 0));
+		well.setColorAt(0, QColor(0x23, 0x2d, 0x33));
+		well.setColorAt(1, QColor(0x18, 0x20, 0x26));
+		p.fillRect(rect(), well);
+	} else {
+		p.fillRect(rect(), QColor(0x1e, 0x27, 0x2d));
+	}
 	PaintFader(p, rect(), orientation(), double(value()) / FADER_PRECISION, master, dragging);
 	if (hasFocus()) {
 		p.setRenderHint(QPainter::Antialiasing, false);
 		p.setPen(QColor(0xf8, 0xac, 0x3d, 70));
+		p.setBrush(Qt::NoBrush); /* PaintFader leaves the cap gradient as the brush */
 		p.drawRect(rect().adjusted(0, 0, -1, -1));
 	}
 }
@@ -487,7 +526,8 @@ MasterStrip::MasterStrip(QWidget *parent) : QWidget(parent)
 {
 	setObjectName("consoleMaster");
 	setAttribute(Qt::WA_OpaquePaintEvent);
-	muteKey = new LampKey(LampKey::Mute, Engrave("Console.Mute"), this);
+	muteKey = new LampKey(LampKey::Mute, "M", this);
+	muteKey->setToolTip(QTStr("Mute"));
 	connect(muteKey, &QPushButton::toggled, this, [this](bool on) {
 		muted = on;
 		Apply();
@@ -551,7 +591,13 @@ void MasterStrip::Tick()
 	obs_get_master_peak(pk);
 	const qint64 now = QDateTime::currentMSecsSinceEpoch();
 	for (int c = 0; c < 2; c++) {
-		const float db = pk[c] > 0.0f ? 20.0f * std::log10(pk[c]) : -120.0f;
+		/* a filter emitting inf/NaN must not freeze the meter (NaN would stick for good) */
+		float db = std::isfinite(pk[c]) && pk[c] > 0.0f ? 20.0f * std::log10(pk[c]) : -120.0f;
+		db = std::clamp(db, -120.0f, 6.0f);
+		if (!std::isfinite(level[c]))
+			level[c] = -120.0f;
+		if (!std::isfinite(peak[c]) || peak[c] < -120.0f)
+			peak[c] = -120.0f;
 		/* attack fast, release slow (per ~16 ms frame), like the strips */
 		const float k = db > level[c] ? 0.45f : 0.08f;
 		level[c] += (db - level[c]) * k;
@@ -571,7 +617,7 @@ void MasterStrip::DoLayout()
 	if (orient == Qt::Vertical) {
 		tapeRect = QRect((W - 92) / 2, 8, 92, 24);
 		const int zoneTop = tapeRect.bottom() + 7 + 11 + 4;
-		const int zoneBottom = H - 8 - 12 - 7 - 26 - 7 - 20 - 7 - 4;
+		const int zoneBottom = H - 8 - 26 - 7 - 20 - 7 - 4; /* (no "MST" label) */
 		const int zw = 20 + 2 + 12 + 2 + 12 + 2 + 40;
 		int x = (W - zw) / 2;
 		scaleRect = QRect(x, zoneTop, 20, zoneBottom - zoneTop);
@@ -587,8 +633,8 @@ void MasterStrip::DoLayout()
 	} else {
 		/* number · tape · [L R meters / fader / scale] · readout · MUTE */
 		const int cy = H / 2;
-		numberRect = QRect(10, 0, 22, H);
-		tapeRect = QRect(42, cy - 11, 118, 22);
+		numberRect = QRect();
+		tapeRect = QRect(10, cy - 11, 118, 22);
 		const int x0 = tapeRect.right() + 10;
 		const int x1 = W - 10 - 58 - 10 - 58 - 10;
 		meterRect[0] = QRect(x0 + kPad, 7, std::max(10, x1 - x0 - 2 * kPad), 7);
@@ -678,10 +724,7 @@ void MasterStrip::paintEvent(QPaintEvent *)
 		p.drawText(readoutRect, Qt::AlignCenter, FormatDb(volDb) + (orient == Qt::Vertical ? " dB" : ""));
 	}
 
-	/* number */
-	p.setPen(QColor(0x6b, 0x73, 0x78));
-	p.setFont(LabelFont(12, 700));
-	p.drawText(numberRect, Qt::AlignCenter, "MST");
+
 }
 
 void MasterStrip::SetFromPoint(const QPointF &pt)

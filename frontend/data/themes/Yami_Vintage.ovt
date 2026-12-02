@@ -741,3 +741,30 @@ OBSAbout QLabel#info {
     color: var(--ink_mute);
     font-family: 'IBM Plex Mono', monospace;
 }
+
+/* the source list's / filter list's eye, lock and expand icons are checkboxes too: keep their
+ * icons in the focus and disabled states the slide-switch rules above would otherwise take */
+.indicator-lock::indicator:checked:focus,
+.indicator-lock::indicator:checked:disabled {
+    image: url(theme:Dark/locked.svg);
+}
+.indicator-lock::indicator:unchecked:focus,
+.indicator-lock::indicator:unchecked:disabled {
+    image: url(:res/images/unlocked.svg);
+}
+.indicator-visibility::indicator:checked:focus,
+.indicator-visibility::indicator:checked:disabled {
+    image: url(theme:Dark/visible.svg);
+}
+.indicator-visibility::indicator:unchecked:focus,
+.indicator-visibility::indicator:unchecked:disabled {
+    image: url(:res/images/invisible.svg);
+}
+.indicator-expand::indicator:checked:focus,
+.indicator-expand::indicator:checked:disabled {
+    image: url(theme:Dark/expand.svg);
+}
+.indicator-expand::indicator:unchecked:focus,
+.indicator-expand::indicator:unchecked:disabled {
+    image: url(theme:Dark/collapse.svg);
+}

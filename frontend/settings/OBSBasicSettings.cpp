@@ -5916,6 +5916,38 @@ void OBSBasicSettings::AdvAudioEncodersChanged()
 			      320);
 }
 
+/* Encoder quality settings for the presets (the "preset / tuning / multipass / profile /
+ * look-ahead / AQ / B-frames" part of the encoder page).
+ * NVENC: NVIDIA's OBS guide for live H.264 - P5, high quality, two passes at quarter
+ *   resolution, High profile, psycho-visual AQ on, look-ahead off (it costs GPU time and
+ *   latency and, at CBR, mostly helps scene cuts), 2 B-frames.
+ * QSV: balanced target usage for the stream, one step higher for recordings; High profile.
+ * AMF: quality preset, High profile. x264: veryfast, High profile, no tune. */
+static void ApplyEncoderTuning(obs_data_t *s, const char *enc, bool recording)
+{
+	if (strcmp(enc, "obs_nvenc_h264_tex") == 0) {
+		obs_data_set_string(s, "preset", "p5");
+		obs_data_set_string(s, "tune", "hq");
+		obs_data_set_string(s, "multipass", "qres");
+		obs_data_set_string(s, "profile", "high");
+		obs_data_set_bool(s, "lookahead", false);
+		obs_data_set_bool(s, "adaptive_quantization", true);
+		obs_data_set_int(s, "bf", 2);
+	} else if (strcmp(enc, "obs_qsv11_v2") == 0) {
+		obs_data_set_string(s, "target_usage", recording ? "TU3" : "TU4");
+		obs_data_set_string(s, "profile", "high");
+		obs_data_set_string(s, "latency", "normal");
+		obs_data_set_int(s, "bframes", 3);
+	} else if (strcmp(enc, "h264_texture_amf") == 0) {
+		obs_data_set_string(s, "preset", "quality");
+		obs_data_set_string(s, "profile", "high");
+	} else if (strcmp(enc, "obs_x264") == 0) {
+		obs_data_set_string(s, "preset", "veryfast");
+		obs_data_set_string(s, "profile", "high");
+		obs_data_set_string(s, "tune", "");
+	}
+}
+
 void OBSBasicSettings::ApplyPlatformPreset()
 {
 	const int idx = platformPreset ? platformPreset->currentIndex() : -1;
@@ -5967,8 +5999,7 @@ void OBSBasicSettings::ApplyPlatformPreset()
 		obs_data_set_string(s, "rate_control", "CBR");
 		obs_data_set_int(s, "bitrate", kPresetBitrate);
 		obs_data_set_int(s, "keyint_sec", p.keyint_sec);
-		if (strcmp(enc, "obs_x264") == 0)
-			obs_data_set_string(s, "preset", "veryfast");
+		ApplyEncoderTuning(s, enc, false);
 		streamEncoderProps->ReloadProperties();
 		/* saved only when marked as changed */
 		streamEncoderProps->setProperty("changed", QVariant(true));
@@ -6031,8 +6062,7 @@ void OBSBasicSettings::ApplyRecordPreset()
 		obs_data_set_string(s, "rate_control", "CBR");
 		obs_data_set_int(s, "bitrate", kbps);
 		obs_data_set_int(s, "keyint_sec", 2);
-		if (strcmp(enc, "obs_x264") == 0)
-			obs_data_set_string(s, "preset", "veryfast");
+		ApplyEncoderTuning(s, enc, true);
 		recordEncoderProps->ReloadProperties();
 		recordEncoderProps->setProperty("changed", QVariant(true));
 	}

@@ -832,13 +832,15 @@ void ChzzkChatDock::Login()
 			StopLoginServer();
 	});
 
-	QUrl u(pf.authUrl);
-	QUrlQuery q;
-	q.addQueryItem("clientId", cfg.clientId);
-	q.addQueryItem("redirectUri", RedirectUri());
-	q.addQueryItem("state", loginState);
-	u.setQuery(q);
+	/* every value fully percent-encoded (the redirect URI's ':' and '/' included): the
+	 * account-interlock page is a script page that shows nothing when it cannot read them */
+	auto enc = [](const QString &v) { return QString::fromLatin1(QUrl::toPercentEncoding(v)); };
+	QUrl u = QUrl::fromEncoded((pf.authUrl + "?clientId=" + enc(cfg.clientId.trimmed()) +
+				    "&redirectUri=" + enc(RedirectUri()) + "&state=" + enc(loginState))
+					   .toUtf8());
 	SetState(LoggedOut, T("Status.LoginInBrowser"));
+	/* a blank page means the app registration does not match (redirect URL, client ID) */
+	System(T("Login.BlankHint").arg(RedirectUri()));
 	const QByteArray testCmd = qgetenv("CHZZK_TEST_OPEN_CMD");
 	if (!testCmd.isEmpty())
 		QProcess::startDetached(QString::fromUtf8(testCmd), {u.toString(QUrl::FullyEncoded)});
