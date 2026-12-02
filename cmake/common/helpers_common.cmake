@@ -236,6 +236,8 @@ function(find_qt_plugins)
     iconengines
   )
   list(APPEND qt_plugins_Gui platforminputcontexts)
+  # StudioPulse: TLS backends (schannel/openssl) for Qt Network https (CHZZK chat dock)
+  list(APPEND qt_plugins_Network tls)
   list(APPEND qt_plugins_Sql sqldrivers)
   list(APPEND qt_plugins_3dRender sceneparsers geometryloaders)
   list(APPEND qt_plugins_3dQuickRender renderplugins)
