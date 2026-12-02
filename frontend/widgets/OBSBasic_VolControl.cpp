@@ -320,7 +320,9 @@ void OBSBasic::ToggleMixerLayout(bool vertical)
 {
 	/* the console mixer has a minimum size: 3 strips (+ the master) or 2 rows (+ the master row) */
 	if (vertical) {
-		ui->stackedMixerArea->setMinimumSize(3 * 68, MasterStrip::kMinStripHeight);
+		/* down to 2/3 of the full height: the strips and the master zoom out as a whole */
+		ui->stackedMixerArea->setMinimumSize(3 * (int)std::ceil(68 * Console::kMinZoom),
+						     (int)std::ceil(MasterStrip::kMinStripHeight * Console::kMinZoom));
 		ui->stackedMixerArea->setCurrentIndex(1);
 	} else {
 		ui->stackedMixerArea->setMinimumSize(560, 2 * 46);
@@ -329,6 +331,8 @@ void OBSBasic::ToggleMixerLayout(bool vertical)
 	/* master pinned at the right (strips) or at the bottom (rows) */
 	if (mixerBodyLayout)
 		mixerBodyLayout->setDirection(vertical ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+	if (mixerBodyLayout)
+		Console::UpdateZoom(mixerBodyLayout->parentWidget(), vertical);
 	if (masterStrip)
 		masterStrip->SetOrientation(vertical ? Qt::Vertical : Qt::Horizontal);
 	if (orientVert && orientHorz) {
@@ -409,6 +413,10 @@ void OBSBasic::SetupConsoleMixer()
 	masterStrip = new MasterStrip;
 	bl->addWidget(masterStrip);
 	mixerBodyLayout = bl;
+	/* the mixer zoom follows the body's height (ConsoleBus watches its resizes) */
+	body->setProperty("consoleVertical",
+			  config_get_bool(App()->GetUserConfig(), "BasicWindow", "VerticalVolControl"));
+	body->installEventFilter(ConsoleBus::Get());
 
 	auto *wrap = new QWidget;
 	auto *wl = new QVBoxLayout(wrap);

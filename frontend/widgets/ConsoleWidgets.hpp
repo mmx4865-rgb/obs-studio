@@ -16,6 +16,8 @@
 #include <QTimer>
 #include <QWidget>
 
+#include <cmath>
+
 class QLabel;
 
 namespace Console {
@@ -42,6 +44,18 @@ QString LangMode();
 QString Engrave(const char *key);
 QFont MonoFont(qreal px, int weight = 400); /* IBM Plex Mono */
 
+/* Mixer zoom: the vertical console scales as a whole (sizes, fonts, keys, master) when the mixer
+ * is lower than its full height, down to 2/3, so it keeps its look instead of squeezing parts. */
+constexpr int kFullMixerHeight = 330;
+constexpr double kMinZoom = 2.0 / 3.0;
+double Zoom();
+inline int Zi(double v)
+{
+	return (int)std::lround(v * Zoom());
+}
+/* recompute from the mixer body's height (vertical) or reset to 1 (rows) */
+void UpdateZoom(QWidget *mixerBody, bool vertical);
+
 } // namespace Console
 
 /* console-wide notifications (solo / PFL lamp) */
@@ -57,6 +71,7 @@ protected:
 
 signals:
 	void SoloChanged();
+	void ZoomChanged();
 };
 
 /* dB labels 0 5 10 20 30 40 ∞ placed with the fader law */
@@ -136,7 +151,7 @@ class MasterStrip : public QWidget {
 	Q_OBJECT
 public:
 	/* smallest mixer area: strips never squeeze below the design's 120 px fader zone */
-	static constexpr int kMinStripHeight = 330;
+	static constexpr int kMinStripHeight = 330; /* at zoom 1 */
 	static constexpr int kMinRowsHeight = 2 * 46 + 54;
 	explicit MasterStrip(QWidget *parent = nullptr);
 	void SetOrientation(Qt::Orientation o);
@@ -163,6 +178,9 @@ private:
 	QRect tapeRect, scaleRect, meterRect[2], faderRect, readoutRect, numberRect;
 
 	void Tick();
+	void ApplyZoom();
+	double z = 1.0; /* painter scale (vertical); layout runs in unscaled coordinates */
+	QRect ToDevice(const QRect &r) const;
 	void Apply();
 	void Save();
 	void DoLayout();

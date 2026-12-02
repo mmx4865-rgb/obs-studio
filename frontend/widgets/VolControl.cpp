@@ -295,6 +295,7 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 	typeLabel->setFont(Console::MonoFont(9.5));
 	typeLabel->setStyleSheet("QLabel { color: #6b7378; background: transparent; }");
 	typeLabel->setAlignment(Qt::AlignCenter);
+	typeText = typeId;
 	typeLabel->setText(QFontMetrics(typeLabel->font()).elidedText(typeId, Qt::ElideRight, 64));
 	typeLabel->setToolTip(QString::fromUtf8(obs_source_get_id(source)));
 	numberLabel = new QLabel("--");
@@ -316,21 +317,13 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 		volMeter->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
 		slider = new ConsoleFader(obs_fader, Qt::Vertical);
 		auto *scale = new ConsoleScale(Qt::Vertical);
+		scaleWidget = scale;
 
-		nameLabel->setFixedSize(60, 24);
-		typeLabel->setFixedHeight(11);
-		volLabel->setFixedSize(56, 20);
-		muteKey->setFixedSize(27, 24);
-		soloKey->setFixedSize(27, 24);
-		monitor->setFixedSize(58, 24);
-
-		mainLayout->setContentsMargins(0, 8, 0, 8);
-		mainLayout->setSpacing(7);
 		mainLayout->addWidget(nameLabel, 0, Qt::AlignHCenter);
 		mainLayout->addWidget(typeLabel, 0, Qt::AlignHCenter);
 
 		auto *zone = new QHBoxLayout;
-		zone->setContentsMargins(0, 4, 0, 4);
+		zoneLayout = zone;
 		zone->setSpacing(2);
 		zone->addStretch(1);
 		zone->addWidget(scale);
@@ -341,15 +334,14 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 		zone->addLayout(meterBox);
 		zone->addWidget(slider);
 		zone->addStretch(1);
-		auto *zoneWidget = new QWidget;
+		zoneWidget = new QWidget;
 		zoneWidget->setLayout(zone);
-		zoneWidget->setMinimumHeight(120 + 8); /* design: fader zone at least 120 px (+ margins) */
 		mainLayout->addWidget(zoneWidget, 1);
 
 		mainLayout->addWidget(volLabel, 0, Qt::AlignHCenter);
 		auto *keys = new QHBoxLayout;
+		keysLayout = keys;
 		keys->setContentsMargins(0, 0, 0, 0);
-		keys->setSpacing(4);
 		keys->addStretch(1);
 		keys->addWidget(muteKey);
 		keys->addWidget(soloKey);
@@ -365,9 +357,9 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 		numberLabel->setVisible(false); /* channel numbers left out on request */
 
 		volMeter->setFocusProxy(slider);
-		setFixedWidth(68);
-		/* never squeeze the parts on top of each other: below this the mixer area scrolls */
-		setMinimumHeight(mainLayout->minimumSize().height());
+		stripLayout = mainLayout;
+		ApplyZoom();
+		connect(ConsoleBus::Get(), &ConsoleBus::ZoomChanged, this, &VolControl::ApplyZoom);
 	} else {
 		/* 46 px row: number · tape · [meter / fader / scale] · readout · MUTE SOLO MON · sends */
 		volMeter = new VolumeMeter(nullptr, obs_volmeter, false);
@@ -611,6 +603,44 @@ void VolControl::RebuildBusSends()
 	RefreshBusSends();
 	if (vertical) /* the bus-send buttons add height: never squeeze the strip parts together */
 		setMinimumHeight(QWidget::layout()->minimumSize().height());
+}
+
+/* vertical strip at the mixer zoom: every size, gap and font scaled alike (the look stays) */
+void VolControl::ApplyZoom()
+{
+	if (!vertical || !zoneWidget)
+		return;
+	using Console::Zi;
+	const double z = Console::Zoom();
+	nameLabel->setFixedSize(Zi(60), Zi(24));
+	/* the theme's style sheet sets label fonts: the size goes in the label's own sheet */
+	typeLabel->setFont(Console::MonoFont(9.5 * z));
+	typeLabel->setStyleSheet(QString("QLabel { color: #6b7378; background: transparent; font-size: %1px; }")
+					 .arg(std::max(1, Zi(9.5))));
+	typeLabel->setFixedHeight(std::max(Zi(11), QFontMetrics(typeLabel->font()).height()));
+	typeLabel->setText(QFontMetrics(typeLabel->font()).elidedText(typeText, Qt::ElideRight, Zi(64)));
+	volLabel->setFixedSize(Zi(56), Zi(20));
+	volLabel->setFont(Console::MonoFont(11.5 * z, 500));
+	volLabel->setStyleSheet(QString("QLabel#volLabel { font-size: %1px; padding: 0 %2px; }")
+					.arg(std::max(1, Zi(11.5)))
+					.arg(Zi(4)));
+	muteKey->setFixedSize(Zi(27), Zi(24));
+	soloKey->setFixedSize(Zi(27), Zi(24));
+	monitor->setFixedSize(Zi(58), Zi(24));
+	volMeter->setFixedWidth(Zi(12));
+	slider->setFixedWidth(Zi(34));
+	scaleWidget->setFixedWidth(Zi(20));
+	zoneLayout->setContentsMargins(0, Zi(4), 0, Zi(4));
+	zoneLayout->setSpacing(std::max(1, Zi(2)));
+	zoneWidget->setMinimumHeight(Zi(120 + 8)); /* design: fader zone at least 120 px (+ margins) */
+	keysLayout->setSpacing(Zi(4));
+	stripLayout->setContentsMargins(0, Zi(8), 0, Zi(8));
+	stripLayout->setSpacing(Zi(7));
+	setFixedWidth(Zi(68));
+	/* never squeeze the parts on top of each other: below this the mixer area scrolls */
+	stripLayout->invalidate();
+	setMinimumHeight(stripLayout->minimumSize().height());
+	update();
 }
 
 void VolControl::RefreshBusSends()

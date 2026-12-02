@@ -142,7 +142,8 @@ QFont MonoFont(qreal px, int weight)
 }
 
 /* fader slot + ticks + metal cap */
-static void PaintFader(QPainter &p, const QRect &r, Qt::Orientation o, double pos, bool master, bool drag)
+static void PaintFader(QPainter &p, const QRect &r, Qt::Orientation o, double pos, bool master, bool drag,
+		       double zoom = 1.0)
 {
 	p.setRenderHint(QPainter::Antialiasing, true);
 	const bool horiz = o == Qt::Horizontal;
@@ -168,8 +169,9 @@ static void PaintFader(QPainter &p, const QRect &r, Qt::Orientation o, double po
 		}
 	}
 	/* cap */
-	const int cw = horiz ? 18 : std::min(r.width() - 4, master ? 34 : 28);
-	const int ch = horiz ? std::min(r.height() - 2, 36) : std::clamp(r.height() / 3, 18, 42);
+	const int cw = horiz ? 18 : std::min(r.width() - 4, (int)std::lround((master ? 34 : 28) * zoom));
+	const int ch = horiz ? std::min(r.height() - 2, 36)
+			     : std::clamp(r.height() / 3, (int)std::lround(18 * zoom), (int)std::lround(42 * zoom));
 	QRectF cap;
 	if (horiz) {
 		const double x = r.left() + kPad + pos * (r.width() - 2 * kPad);
@@ -244,9 +246,39 @@ void ConsoleBus::ClearAllSolos()
 	emit Get()->SoloChanged();
 }
 
-bool ConsoleBus::eventFilter(QObject *, QEvent *event)
+static double g_zoom = 1.0;
+
+double Console::Zoom()
 {
-	if (event->type() == QEvent::MouseButtonPress && obs_monitor_solo_active()) {
+	return g_zoom;
+}
+
+void Console::UpdateZoom(QWidget *body, bool vertical)
+{
+	double z = 1.0;
+	if (vertical && body) {
+		body->setProperty("consoleVertical", true);
+		z = std::clamp(body->height() / double(kFullMixerHeight), kMinZoom, 1.0);
+		z = std::round(z * 60.0) / 60.0; /* steps: no relayout for every pixel */
+	} else if (body) {
+		body->setProperty("consoleVertical", false);
+	}
+	if (std::abs(z - g_zoom) < 1e-6)
+		return;
+	g_zoom = z;
+	emit ConsoleBus::Get()->ZoomChanged();
+}
+
+bool ConsoleBus::eventFilter(QObject *obj, QEvent *event)
+{
+	if (event->type() == QEvent::Resize) {
+		/* the mixer body: zoom follows its height */
+		if (obj->isWidgetType() && obj->property("consoleVertical").isValid())
+			UpdateZoom(static_cast<QWidget *>(obj), obj->property("consoleVertical").toBool());
+		return false;
+	}
+	if (event->type() == QEvent::MouseButtonPress && obs_monitor_solo_active() &&
+	    !obj->property("consoleVertical").isValid()) { /* the SOLO lamp, not the mixer body */
 		ClearAllSolos();
 		return true;
 	}
@@ -274,7 +306,8 @@ void ConsoleScale::paintEvent(QPaintEvent *)
 {
 	QPainter p(this);
 	p.setRenderHint(QPainter::TextAntialiasing);
-	p.setFont(LabelFont(orient == Qt::Vertical ? 10 : 9.5, 600));
+	p.setFont(LabelFont(orient == Qt::Vertical ? 10 * Zoom() : 9.5, 600));
+	const int lh = orient == Qt::Vertical ? Zi(14) : 14;
 	p.setPen(QColor(0xa9, 0xa4, 0x9b));
 	const double marks[] = {0, -5, -10, -20, -30, -40, -INFINITY};
 	for (double d : marks) {
@@ -282,7 +315,7 @@ void ConsoleScale::paintEvent(QPaintEvent *)
 		const QString s = std::isinf(d) ? QString::fromUtf8("∞") : QString::number((int)std::abs(d));
 		if (orient == Qt::Vertical) {
 			const int y = kPad + (int)std::round((1.0 - t) * (height() - 2 * kPad));
-			p.drawText(QRect(0, y - 7, width() - 2, 14), Qt::AlignRight | Qt::AlignVCenter, s);
+			p.drawText(QRect(0, y - lh / 2, width() - 2, lh), Qt::AlignRight | Qt::AlignVCenter, s);
 		} else {
 			const int x = kPad + (int)std::round(t * (width() - 2 * kPad));
 			p.drawText(QRect(x - 12, 0, 24, height()), Qt::AlignCenter, s);
@@ -337,7 +370,8 @@ void ConsoleFader::paintEvent(QPaintEvent *)
 	} else {
 		p.fillRect(rect(), QColor(0x1e, 0x27, 0x2d));
 	}
-	PaintFader(p, rect(), orientation(), double(value()) / FADER_PRECISION, master, dragging);
+	PaintFader(p, rect(), orientation(), double(value()) / FADER_PRECISION, master, dragging,
+		   orientation() == Qt::Vertical ? Zoom() : 1.0);
 	if (hasFocus()) {
 		p.setRenderHint(QPainter::Antialiasing, false);
 		p.setPen(QColor(0xf8, 0xac, 0x3d, 70));
@@ -435,9 +469,9 @@ void TapeLabel::paintEvent(QPaintEvent *)
 	p.setBrush(gloss);
 	p.drawRoundedRect(r, 2, 2);
 	/* name */
-	p.setFont(LabelFont(12.5, 600));
+	p.setFont(LabelFont(12.5 * Zoom(), 600));
 	p.setPen(QColor(0x30, 0x27, 0x1f));
-	const QRectF tr = r.adjusted(5, 0, -5, 0);
+	const QRectF tr = r.adjusted(5 * Zoom(), 0, -5 * Zoom(), 0);
 	const QString t = p.fontMetrics().elidedText(text(), Qt::ElideRight, int(tr.width()));
 	p.drawText(tr, (alignLeft ? Qt::AlignLeft : Qt::AlignHCenter) | Qt::AlignVCenter, t);
 }
@@ -510,7 +544,7 @@ void LampKey::paintEvent(QPaintEvent *)
 		text = isEnabled() ? QColor(0x9a, 0xa0, 0xa6) : QColor(0x5d, 0x64, 0x69);
 	}
 	p.setPen(text);
-	p.setFont(LabelFont(10.5, 700));
+	p.setFont(LabelFont(10.5 * Zoom(), 700));
 	p.drawText(r, Qt::AlignCenter, this->text());
 	if (hasFocus()) {
 		p.setPen(QPen(QColor(0xf8, 0xac, 0x3d, 120), 1));
@@ -549,18 +583,40 @@ MasterStrip::MasterStrip(QWidget *parent) : QWidget(parent)
 	timer.setInterval(16);
 	connect(&timer, &QTimer::timeout, this, &MasterStrip::Tick);
 	timer.start();
+	connect(ConsoleBus::Get(), &ConsoleBus::ZoomChanged, this, &MasterStrip::ApplyZoom);
 	SetOrientation(Qt::Vertical);
+}
+
+void MasterStrip::ApplyZoom()
+{
+	z = orient == Qt::Vertical ? Zoom() : 1.0;
+	if (orient == Qt::Vertical) {
+		setFixedWidth(Zi(112));
+		/* constant minimum (the 2/3 size): the height decides the zoom, not the other way round */
+		setMinimumHeight((int)std::ceil(kMinStripHeight * kMinZoom));
+		muteKey->setFixedSize(Zi(92), Zi(24));
+	}
+	DoLayout();
+	update();
+}
+
+QRect MasterStrip::ToDevice(const QRect &r) const
+{
+	if (z == 1.0)
+		return r;
+	return QRect((int)std::floor(r.left() * z) - 1, (int)std::floor(r.top() * z) - 1,
+		     (int)std::ceil(r.width() * z) + 3, (int)std::ceil(r.height() * z) + 3);
 }
 
 void MasterStrip::SetOrientation(Qt::Orientation o)
 {
 	orient = o;
 	if (o == Qt::Vertical) {
-		setFixedWidth(112);
-		setMinimumHeight(kMinStripHeight);
 		setMaximumHeight(QWIDGETSIZE_MAX);
-		muteKey->setFixedSize(92, 24);
+		ApplyZoom();
+		return;
 	} else {
+		z = 1.0;
 		setFixedHeight(54);
 		setMinimumWidth(0);
 		setMaximumWidth(QWIDGETSIZE_MAX);
@@ -608,12 +664,14 @@ void MasterStrip::Tick()
 			peak[c] -= 0.9f;
 		}
 	}
-	update(meterRect[0].united(meterRect[1]));
+	update(ToDevice(meterRect[0].united(meterRect[1])));
 }
 
 void MasterStrip::DoLayout()
 {
-	const int W = width(), H = height();
+	/* vertical: laid out at full size and painted scaled by z */
+	const int W = (int)std::lround(width() / z), H = (int)std::lround(height() / z);
+	auto placeKey = [this](int x, int y) { muteKey->move((int)std::lround(x * z), (int)std::lround(y * z)); };
 	if (orient == Qt::Vertical) {
 		tapeRect = QRect((W - 92) / 2, 8, 92, 24);
 		const int zoneTop = tapeRect.bottom() + 7 + 11 + 4;
@@ -628,7 +686,7 @@ void MasterStrip::DoLayout()
 		x += 14;
 		faderRect = QRect(x, zoneTop, 40, zoneBottom - zoneTop);
 		readoutRect = QRect((W - 92) / 2, zoneBottom + 4 + 7, 92, 20);
-		muteKey->move((W - 92) / 2, readoutRect.bottom() + 8);
+		placeKey((W - 92) / 2, readoutRect.bottom() + 8);
 		numberRect = QRect(0, H - 8 - 12, W, 12);
 	} else {
 		/* number · tape · [L R meters / fader / scale] · readout · MUTE */
@@ -642,7 +700,7 @@ void MasterStrip::DoLayout()
 		faderRect = QRect(x0, 22, std::max(20, x1 - x0), 20);
 		scaleRect = QRect(x0, 42, std::max(20, x1 - x0), 11);
 		readoutRect = QRect(x1 + 10, cy - 10, 58, 20);
-		muteKey->move(readoutRect.right() + 11, cy - 11);
+		placeKey(readoutRect.right() + 11, cy - 11);
 	}
 }
 
@@ -661,6 +719,7 @@ void MasterStrip::paintEvent(QPaintEvent *)
 	p.fillRect(rect(), bg);
 	p.fillRect(orient == Qt::Vertical ? QRect(0, 0, 2, height()) : QRect(0, 0, width(), 2),
 		   QColor(0x07, 0x08, 0x0a));
+	p.scale(z, z);
 
 	/* tape */
 	p.save();
@@ -741,16 +800,16 @@ void MasterStrip::SetFromPoint(const QPointF &pt)
 
 void MasterStrip::mousePressEvent(QMouseEvent *e)
 {
-	if (e->button() == Qt::LeftButton && faderRect.adjusted(-4, 0, 4, 0).contains(e->position().toPoint())) {
+	if (e->button() == Qt::LeftButton && faderRect.adjusted(-4, 0, 4, 0).contains((e->position() / z).toPoint())) {
 		dragging = true;
-		SetFromPoint(e->position());
+		SetFromPoint(e->position() / z);
 	}
 }
 
 void MasterStrip::mouseMoveEvent(QMouseEvent *e)
 {
 	if (dragging)
-		SetFromPoint(e->position());
+		SetFromPoint(e->position() / z);
 }
 
 void MasterStrip::mouseReleaseEvent(QMouseEvent *)
@@ -764,7 +823,7 @@ void MasterStrip::mouseReleaseEvent(QMouseEvent *)
 
 void MasterStrip::mouseDoubleClickEvent(QMouseEvent *e)
 {
-	if (faderRect.adjusted(-4, 0, 4, 0).contains(e->position().toPoint())) {
+	if (faderRect.adjusted(-4, 0, 4, 0).contains((e->position() / z).toPoint())) {
 		volDb = 0.0;
 		Apply();
 		Save();

@@ -42,6 +42,14 @@ private:
 		std::vector<OBSSignal> sigs; /* declared after `filter`, so disconnected first */
 	};
 	QWidget *busBox = nullptr;
+	/* vertical console strip parts resized by the mixer zoom */
+	QWidget *zoneWidget = nullptr;
+	QWidget *scaleWidget = nullptr;
+	class QBoxLayout *zoneLayout = nullptr;
+	class QBoxLayout *keysLayout = nullptr;
+	class QBoxLayout *stripLayout = nullptr;
+	QString typeText;
+	void ApplyZoom();
 	std::vector<std::unique_ptr<BusSendToggle>> busSends;
 	QPoint dragStart;
 	bool dragArmed = false;
