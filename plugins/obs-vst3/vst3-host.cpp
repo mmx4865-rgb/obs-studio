@@ -71,6 +71,35 @@ void Vst3ComponentHandler::drain(ParameterChanges &out)
 }
 
 /* ------------------------------------------------------------------------------------------ */
+/* Plug-in modules stay loaded                                                                 */
+
+/* A plug-in module (DLL) is loaded once and stays loaded until OBS exits. Unloading it again
+ * (ExitDll / FreeLibrary) is where plug-ins most often hang or crash - e.g. JUCE plug-ins whose
+ * interface was open - and it froze the UI thread (deleting a filter, closing OBS). The map is
+ * never freed on purpose: at exit the process ends without running the plug-ins' unload code. */
+static std::mutex g_modules_mutex;
+static auto *g_modules = new std::map<std::string, VST3::Hosting::Module::Ptr>();
+
+static VST3::Hosting::Module::Ptr loaded_module(const std::string &path)
+{
+	std::lock_guard<std::mutex> g(g_modules_mutex);
+	auto it = g_modules->find(path);
+	return it != g_modules->end() ? it->second : nullptr;
+}
+
+static VST3::Hosting::Module::Ptr keep_module(const std::string &path, std::string &error)
+{
+	std::lock_guard<std::mutex> g(g_modules_mutex);
+	auto it = g_modules->find(path);
+	if (it != g_modules->end())
+		return it->second;
+	auto mod = VST3::Hosting::Module::create(path, error);
+	if (mod)
+		g_modules->emplace(path, mod);
+	return mod;
+}
+
+/* ------------------------------------------------------------------------------------------ */
 /* Global host context                                                                         */
 
 static HostApplication *g_hostApp = nullptr;
@@ -184,7 +213,7 @@ bool Vst3Host::load(const std::string &path, const std::string &classUid, double
 	unload();
 	std::lock_guard<std::mutex> g(lock);
 
-	module = VST3::Hosting::Module::create(path, error);
+	module = keep_module(path, error);
 	if (!module) {
 		if (error.empty())
 			error = "Err.LoadModule";
@@ -273,7 +302,7 @@ void Vst3Host::shutdownLocked()
 	/* logged so a shutdown that stops inside a plug-in can be traced to it */
 	const std::string name = provider ? provider->getClassInfo().name() : std::string();
 	if (module)
-		blog(LOG_INFO, "[VST3] unloading '%s'", name.c_str());
+		blog(LOG_INFO, "[VST3] releasing '%s'", name.c_str());
 	const bool hadModule = module != nullptr;
 	isLoaded = false;
 	if (processor)
@@ -296,7 +325,7 @@ void Vst3Host::shutdownLocked()
 	extraChannels.clear();
 	outNames.clear();
 	if (hadModule)
-		blog(LOG_INFO, "[VST3] unloaded '%s'", name.c_str());
+		blog(LOG_INFO, "[VST3] released '%s'", name.c_str());
 }
 
 void Vst3Host::unload()
@@ -512,7 +541,11 @@ std::vector<Vst3PluginEntry> vst3_scan_plugins()
 			ModuleCacheEntry entry{mtime, {}};
 			std::string err;
 			const std::string stem = std::filesystem::path(p).stem().string();
-			if (auto mod = VST3::Hosting::Module::create(p, err)) {
+			/* a module already in use is inspected as it is (not loaded a second time) */
+			auto mod = loaded_module(p);
+			if (!mod)
+				mod = VST3::Hosting::Module::create(p, err);
+			if (mod) {
 				for (auto &ci : mod->getFactory().classInfos()) {
 					if (ci.category() == kVstAudioEffectClass)
 						entry.classes.push_back({ci.name(), stem, p, ci.ID().toString()});

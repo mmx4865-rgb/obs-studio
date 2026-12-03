@@ -221,9 +221,12 @@ int Vst3EditorWindow::toPixels(int logical) const
 void Vst3EditorWindow::detach()
 {
 	if (view) {
+		/* logged around the plug-in's call: a plug-in that never returns shows in the log */
+		blog(LOG_INFO, "[VST3] closing editor");
 		view->removed();
 		view->setFrame(nullptr);
 		view = nullptr;
+		blog(LOG_INFO, "[VST3] editor closed");
 	}
 	/* the window itself is deleted later (WA_DeleteOnClose), possibly after the plug-in module
 	 * was unloaded: drop our reference to the plug-in now */
