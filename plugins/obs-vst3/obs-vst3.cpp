@@ -48,8 +48,30 @@ MODULE_EXPORT const char *obs_module_description(void)
 #define P_CLOSE "close_editor"
 #define P_STATUS "status"
 
+/* Plug-ins shipped with StudioPulse (data/obs-plugins/obs-vst3/vst3/...): each is a filter of its
+ * own in the filter list, with the plug-in fixed (no plug-in list, no routing options). */
+struct bundled_plugin {
+	const char *id;       /* source id */
+	const char *name_key; /* locale key of the filter name */
+	const char *file;     /* module file under the data folder */
+};
+static const bundled_plugin k_bundled[] = {
+	{"pulse_ns1_filter", "PulseNS1", "vst3/PulseNS1.vst3"},
+	{"pulse_deq_filter", "PulesDEQ", "vst3/PulesDEQ.vst3"},
+};
+
+static const bundled_plugin *find_bundled(const char *id)
+{
+	for (auto &b : k_bundled)
+		if (id && strcmp(b.id, id) == 0)
+			return &b;
+	return nullptr;
+}
+
 struct vst3_filter {
 	obs_source_t *source = nullptr;
+	const bundled_plugin *bundled = nullptr; /* a StudioPulse plug-in filter */
+	std::string bundled_path;                /* its module in the install ("" = file missing) */
 	Vst3Host host;
 	QPointer<Vst3EditorWindow> editor;
 	std::string error;
@@ -188,9 +210,22 @@ static std::string selected_id(obs_data_t *settings)
 	return id;
 }
 
+/* The plug-in this filter runs: the bundled one, or the one chosen in the settings. */
+static std::string plugin_id(const vst3_filter *f, obs_data_t *settings)
+{
+	if (f->bundled)
+		return f->bundled_path;
+	return selected_id(settings);
+}
+
 static const char *vst3_name(void *)
 {
 	return obs_module_text("Vst3Plugin");
+}
+
+static const char *bundled_name(void *type_data)
+{
+	return obs_module_text(static_cast<const bundled_plugin *>(type_data)->name_key);
 }
 
 static void vst3_update_ui(vst3_filter *f, obs_data_t *settings);
@@ -222,14 +257,14 @@ static void vst3_update_ui(vst3_filter *f, obs_data_t *settings)
 	f->async = want_async;
 	if (!want_async)
 		stop_worker(f);
-	const std::string id = selected_id(settings);
+	const std::string id = plugin_id(f, settings);
 	std::string path, uid;
 	split_id(id, path, uid);
 
 	if (path.empty()) {
 		close_editor(f);
 		f->host.unload();
-		f->error.clear();
+		f->error = f->bundled ? "Err.BundledMissing" : "";
 		return;
 	}
 	int out_bus = (int)obs_data_get_int(settings, S_OUTPUT_BUS);
@@ -277,7 +312,11 @@ static void vst3_update_ui(vst3_filter *f, obs_data_t *settings)
 
 	/* Restore the saved state only if it belongs to this plug-in (same module and class). */
 	const std::string state_id = obs_data_get_string(settings, S_STATE_PATH);
-	if (state_id == id || state_id == make_id(path, f->host.classUid())) {
+	std::string state_path, state_uid;
+	split_id(state_id, state_path, state_uid);
+	/* a bundled plug-in moves with the install folder: its state is matched by class only */
+	const bool bundled_match = f->bundled && !state_uid.empty() && state_uid == f->host.classUid();
+	if (state_id == id || state_id == make_id(path, f->host.classUid()) || bundled_match) {
 		auto comp = from_b64(obs_data_get_string(settings, S_STATE_COMPONENT));
 		auto ctrl = from_b64(obs_data_get_string(settings, S_STATE_CONTROLLER));
 		if (!comp.empty())
@@ -289,6 +328,15 @@ static void *vst3_create(obs_data_t *settings, obs_source_t *source)
 {
 	auto *f = new vst3_filter();
 	f->source = source;
+	f->bundled = find_bundled(obs_source_get_unversioned_id(source));
+	if (f->bundled) {
+		char *p = obs_module_file(f->bundled->file);
+		if (p)
+			f->bundled_path = p;
+		else
+			blog(LOG_WARNING, "[VST3] bundled plug-in '%s' is missing from the install", f->bundled->file);
+		bfree(p);
+	}
 	run_on_ui([&]() { vst3_update_ui(f, settings); }, true);
 	return f;
 }
@@ -494,6 +542,18 @@ static obs_properties_t *vst3_properties(void *data)
 	return props;
 }
 
+static obs_properties_t *bundled_properties(void *data)
+{
+	auto *f = static_cast<vst3_filter *>(data);
+	obs_properties_t *props = obs_properties_create();
+	obs_properties_add_button(props, P_OPEN, obs_module_text("OpenEditor"), open_clicked);
+	obs_properties_add_button(props, P_CLOSE, obs_module_text("CloseEditor"), close_clicked);
+	obs_property_t *status = obs_properties_add_text(props, P_STATUS, "", OBS_TEXT_INFO);
+	obs_property_text_set_info_word_wrap(status, true);
+	refresh_buttons(props, f);
+	return props;
+}
+
 bool obs_module_load(void)
 {
 	vst3_host_global_init();
@@ -510,6 +570,15 @@ bool obs_module_load(void)
 	info.filter_audio = vst3_filter_audio;
 	info.get_properties = vst3_properties;
 	obs_register_source(&info);
+
+	for (auto &b : k_bundled) {
+		struct obs_source_info bi = info;
+		bi.id = b.id;
+		bi.type_data = const_cast<bundled_plugin *>(&b);
+		bi.get_name = bundled_name;
+		bi.get_properties = bundled_properties;
+		obs_register_source(&bi);
+	}
 	return true;
 }
 

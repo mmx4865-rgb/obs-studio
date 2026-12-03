@@ -656,7 +656,8 @@ struct obs_source_info noise_suppress_filter_v2 = {
 	.id = "noise_suppress_filter",
 	.version = 2,
 	.type = OBS_SOURCE_TYPE_FILTER,
-	.output_flags = OBS_SOURCE_AUDIO,
+	/* StudioPulse: replaced by "Noise Suppression (PulseNS1)"; filters already in a scene keep working */
+	.output_flags = OBS_SOURCE_AUDIO | OBS_SOURCE_DEPRECATED,
 	.get_name = noise_suppress_name,
 	.create = noise_suppress_create,
 	.destroy = noise_suppress_destroy,

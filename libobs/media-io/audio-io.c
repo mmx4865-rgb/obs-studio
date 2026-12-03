@@ -302,8 +302,8 @@ static void *audio_thread(void *param)
 	const char *audio_thread_name =
 		profile_store_name(obs_get_profiler_name_store(), "audio_thread(%s)", audio->info.name);
 
-	/* how often this thread starts a tick late (slow PC / small audio buffer size): reported
-	 * once a minute so the log tells when the buffer size is too small for this machine */
+	/* how often this thread starts a tick late (an overloaded PC): reported once a minute, so the
+	 * log shows when the machine cannot keep up */
 	uint64_t late_ticks = 0, late_report = start_time, worst_late = 0;
 	const uint64_t tick_ns = audio_frames_to_ns(rate, AUDIO_OUTPUT_FRAMES);
 
@@ -327,7 +327,8 @@ static void *audio_thread(void *param)
 			if (late_ticks)
 				blog(LOG_WARNING,
 				     "audio thread fell behind %llu times in the last minute (worst %.1f ms, "
-				     "audio buffer %u frames). If the sound crackles, raise the audio buffer size.",
+				     "audio block %u frames). If the sound crackles, the PC is overloaded "
+				     "(heavy filters or plug-ins, encoder, games).",
 				     (unsigned long long)late_ticks, worst_late / 1000000.0, (unsigned)AUDIO_OUTPUT_FRAMES);
 			late_ticks = 0;
 			worst_late = 0;
