@@ -3493,13 +3493,14 @@ float obs_get_master_volume(void)
 
 void obs_get_master_peak(float peak[2])
 {
-	peak[0] = peak[1] = 0.0f;
+	peak[0] = peak[1] = -1.0f;
 	if (!obs)
 		return;
-	/* max since the previous read; a peak landing between the two lines is kept for the next */
+	/* max since the previous read; a peak landing between the two lines is kept for the next.
+	 * -1 = nothing mixed since (the audio runs in blocks of ~21 ms, the meter redraws faster). */
 	for (int ch = 0; ch < 2; ch++) {
 		peak[ch] = obs->audio.master_peak[ch];
-		obs->audio.master_peak[ch] = 0.0f;
+		obs->audio.master_peak[ch] = -1.0f;
 	}
 }
 

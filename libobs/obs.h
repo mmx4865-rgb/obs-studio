@@ -1335,7 +1335,8 @@ EXPORT bool obs_monitor_solo_active(void);
 /** Master fader: gain (linear, 0..1) applied to every audio mix sent to the outputs. */
 EXPORT void obs_set_master_volume(float volume);
 EXPORT float obs_get_master_volume(void);
-/** Peak (linear) of mix 1 left/right since the previous call, after the master gain. */
+/** Peak (linear) of mix 1 left/right since the previous call, after the master gain.
+ *  Negative when no audio was mixed since the previous call. */
 EXPORT void obs_get_master_peak(float peak[2]);
 EXPORT enum obs_monitoring_type obs_source_get_monitoring_type(const obs_source_t *source);
 

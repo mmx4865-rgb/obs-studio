@@ -8,6 +8,7 @@
 ******************************************************************************/
 #include "ConsoleWidgets.hpp"
 #include "VolumeMeter.hpp" /* FADER_PRECISION */
+#include "OBSBasic.hpp"
 
 #include <OBSApp.hpp>
 
@@ -688,27 +689,40 @@ void MasterStrip::Save()
 	config_set_bool(cfg, "StudioPulse", "MasterMuted", muted);
 }
 
+static constexpr double kMeterDecayFast = 23.53; /* dB/s, OBS "Fast" meter decay */
+
 void MasterStrip::Tick()
 {
 	float pk[2];
 	obs_get_master_peak(pk);
 	const qint64 now = QDateTime::currentMSecsSinceEpoch();
+	const double dt = lastTick ? std::clamp((now - lastTick) / 1000.0, 0.0, 0.25) : 0.0;
+	lastTick = now;
+	/* same ballistics as the channel meters: rise at once, fall at the decay rate set in
+	 * Settings > Audio (Fast by default) */
+	OBSBasic *main = OBSBasic::Get();
+	const double rate = main && main->Config() ? config_get_double(main->Config(), "Audio", "MeterDecayRate")
+						   : kMeterDecayFast;
+	const float decay = float((rate > 0.0 ? rate : kMeterDecayFast) * dt);
 	for (int c = 0; c < 2; c++) {
-		/* a filter emitting inf/NaN must not freeze the meter (NaN would stick for good) */
-		float db = std::isfinite(pk[c]) && pk[c] > 0.0f ? 20.0f * std::log10(pk[c]) : -120.0f;
-		db = std::clamp(db, -120.0f, 6.0f);
 		if (!std::isfinite(level[c]))
 			level[c] = -120.0f;
 		if (!std::isfinite(peak[c]) || peak[c] < -120.0f)
 			peak[c] = -120.0f;
-		/* attack fast, release slow (per ~16 ms frame), like the strips */
-		const float k = db > level[c] ? 0.45f : 0.08f;
-		level[c] += (db - level[c]) * k;
-		if (db >= peak[c]) {
+		/* no new audio since the last redraw (negative): only the fall continues */
+		const bool fresh = !(pk[c] < 0.0f);
+		/* a filter emitting inf/NaN must not freeze the meter (NaN would stick for good) */
+		float db = std::isfinite(pk[c]) && pk[c] > 0.0f ? 20.0f * std::log10(pk[c]) : -120.0f;
+		db = std::clamp(db, -120.0f, 6.0f);
+		if (fresh && db >= level[c])
+			level[c] = db;
+		else
+			level[c] = std::max(level[c] - decay, fresh ? db : -120.0f);
+		if (fresh && db >= peak[c]) {
 			peak[c] = db;
 			peakTime[c] = now;
 		} else if (now - peakTime[c] > 1400) {
-			peak[c] -= 0.9f;
+			peak[c] = std::max(peak[c] - decay, level[c]);
 		}
 	}
 	update(ToDevice(meterRect[0].united(meterRect[1])));
@@ -892,7 +906,6 @@ void MasterStrip::wheelEvent(QWheelEvent *e)
 /* ------------------------------------------------------------------------------------------ */
 /* monitor header                                                                             */
 
-#include "OBSBasic.hpp"
 
 MonitorHeader::MonitorHeader(QWidget *parent) : QWidget(parent)
 {

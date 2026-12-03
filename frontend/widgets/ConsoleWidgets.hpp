@@ -180,6 +180,7 @@ private:
 	bool dragging = false;
 	float level[2] = {-120.0f, -120.0f}, peak[2] = {-120.0f, -120.0f};
 	qint64 peakTime[2] = {0, 0};
+	qint64 lastTick = 0;
 	QTimer timer;
 	LampKey *muteKey;
 	QRect tapeRect, scaleRect, meterRect[2], faderRect, readoutRect, numberRect;
