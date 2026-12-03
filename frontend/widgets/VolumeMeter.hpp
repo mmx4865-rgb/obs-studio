@@ -158,6 +158,14 @@ public:
 	void setConsoleStyle(bool on)
 	{
 		console = on;
+		/* StudioPulse strips size the meter themselves (fixed thickness, length = the fader's
+		 * track): the stock 100 px minimum made it run past the scale when the mixer is small */
+		if (on) {
+			if (vertical)
+				setMinimumHeight(20);
+			else
+				setMinimumWidth(20);
+		}
 		update();
 	}
 	bool needLayoutChange();

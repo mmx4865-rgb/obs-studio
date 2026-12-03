@@ -147,9 +147,10 @@ static void PaintFader(QPainter &p, const QRect &r, Qt::Orientation o, double po
 {
 	p.setRenderHint(QPainter::Antialiasing, true);
 	const bool horiz = o == Qt::Horizontal;
+	const int kp = TrackPad(o, zoom);
 	/* slot */
-	QRect slot = horiz ? QRect(r.left() + kPad, r.center().y() - 2, r.width() - 2 * kPad, 4)
-			   : QRect(r.center().x() - 2, r.top() + kPad, 4, r.height() - 2 * kPad);
+	QRect slot = horiz ? QRect(r.left() + kp, r.center().y() - 2, r.width() - 2 * kp, 4)
+			   : QRect(r.center().x() - 2, r.top() + kp, 4, r.height() - 2 * kp);
 	p.fillRect(slot, QColor(0x05, 0x05, 0x06));
 	p.setPen(QColor(255, 255, 255, 30));
 	if (horiz)
@@ -161,10 +162,10 @@ static void PaintFader(QPainter &p, const QRect &r, Qt::Orientation o, double po
 		const double t = DbToPos(d);
 		p.setPen(QColor(255, 255, 255, d == 0.0 ? 90 : 31));
 		if (horiz) {
-			const int x = r.left() + kPad + (int)std::round(t * (r.width() - 2 * kPad));
+			const int x = r.left() + kp + (int)std::round(t * (r.width() - 2 * kp));
 			p.drawLine(x, r.top() + 2, x, r.bottom() - 2);
 		} else {
-			const int y = r.top() + kPad + (int)std::round((1.0 - t) * (r.height() - 2 * kPad));
+			const int y = r.top() + kp + (int)std::round((1.0 - t) * (r.height() - 2 * kp));
 			p.drawLine(r.left() + 3, y, r.right() - 3, y);
 		}
 	}
@@ -174,10 +175,10 @@ static void PaintFader(QPainter &p, const QRect &r, Qt::Orientation o, double po
 			     : std::clamp(r.height() / 3, (int)std::lround(18 * zoom), (int)std::lround(42 * zoom));
 	QRectF cap;
 	if (horiz) {
-		const double x = r.left() + kPad + pos * (r.width() - 2 * kPad);
+		const double x = r.left() + kp + pos * (r.width() - 2 * kp);
 		cap = QRectF(x - ch / 2.0, r.center().y() - cw / 2.0 + 0.5, ch, cw);
 	} else {
-		const double y = r.top() + kPad + (1.0 - pos) * (r.height() - 2 * kPad);
+		const double y = r.top() + kp + (1.0 - pos) * (r.height() - 2 * kp);
 		cap = QRectF(r.center().x() - cw / 2.0 + 0.5, y - ch / 2.0, cw, ch);
 	}
 	/* drop shadow */
@@ -309,15 +310,16 @@ void ConsoleScale::paintEvent(QPaintEvent *)
 	p.setFont(LabelFont(orient == Qt::Vertical ? 10 * Zoom() : 9.5, 600));
 	const int lh = orient == Qt::Vertical ? Zi(14) : 14;
 	p.setPen(QColor(0xa9, 0xa4, 0x9b));
+	const int kp = TrackPad(orient, orient == Qt::Vertical ? Zoom() : 1.0);
 	const double marks[] = {0, -5, -10, -20, -30, -40, -INFINITY};
 	for (double d : marks) {
 		const double t = DbToPos(d);
 		const QString s = std::isinf(d) ? QString::fromUtf8("∞") : QString::number((int)std::abs(d));
 		if (orient == Qt::Vertical) {
-			const int y = kPad + (int)std::round((1.0 - t) * (height() - 2 * kPad));
+			const int y = kp + (int)std::round((1.0 - t) * (height() - 2 * kp));
 			p.drawText(QRect(0, y - lh / 2, width() - 2, lh), Qt::AlignRight | Qt::AlignVCenter, s);
 		} else {
-			const int x = kPad + (int)std::round(t * (width() - 2 * kPad));
+			const int x = kp + (int)std::round(t * (width() - 2 * kp));
 			p.drawText(QRect(x - 12, 0, 24, height()), Qt::AlignCenter, s);
 		}
 	}
@@ -383,10 +385,11 @@ void ConsoleFader::paintEvent(QPaintEvent *)
 int ConsoleFader::PosFromPoint(const QPointF &pt) const
 {
 	double t;
+	const int kp = TrackPad(orientation(), orientation() == Qt::Vertical ? Zoom() : 1.0);
 	if (orientation() == Qt::Horizontal)
-		t = (pt.x() - kPad) / double(std::max(1, width() - 2 * kPad));
+		t = (pt.x() - kp) / double(std::max(1, width() - 2 * kp));
 	else
-		t = 1.0 - (pt.y() - kPad) / double(std::max(1, height() - 2 * kPad));
+		t = 1.0 - (pt.y() - kp) / double(std::max(1, height() - 2 * kp));
 	t = std::clamp(t, 0.0, 1.0);
 	return int(std::round(t * FADER_PRECISION));
 }
@@ -692,20 +695,23 @@ void MasterStrip::Tick()
 
 void MasterStrip::DoLayout()
 {
+	const int kp = TrackPad(orient);
 	/* vertical: laid out at full size and painted scaled by z */
 	const int W = (int)std::lround(width() / z), H = (int)std::lround(height() / z);
 	auto placeKey = [this](int x, int y) { muteKey->move((int)std::lround(x * z), (int)std::lround(y * z)); };
 	if (orient == Qt::Vertical) {
 		tapeRect = QRect((W - 92) / 2, 8, 92, 24);
-		const int zoneTop = tapeRect.bottom() + 7 + 11 + 4;
+		/* same top as the channel strips: tape, 7 px gap, 4 px zone margin (no "L · R" line,
+		 * as the strips have no source type line) */
+		const int zoneTop = tapeRect.top() + tapeRect.height() + 7 + 4;
 		const int zoneBottom = H - 8 - 26 - 7 - 20 - 7 - 4; /* (no "MST" label) */
 		const int zw = 20 + 2 + 12 + 2 + 12 + 2 + 40;
 		int x = (W - zw) / 2;
 		scaleRect = QRect(x, zoneTop, 20, zoneBottom - zoneTop);
 		x += 22;
-		meterRect[0] = QRect(x, zoneTop + kPad, 12, zoneBottom - zoneTop - 2 * kPad);
+		meterRect[0] = QRect(x, zoneTop + kp, 12, zoneBottom - zoneTop - 2 * kp);
 		x += 14;
-		meterRect[1] = QRect(x, zoneTop + kPad, 12, zoneBottom - zoneTop - 2 * kPad);
+		meterRect[1] = QRect(x, zoneTop + kp, 12, zoneBottom - zoneTop - 2 * kp);
 		x += 14;
 		faderRect = QRect(x, zoneTop, 40, zoneBottom - zoneTop);
 		readoutRect = QRect((W - 92) / 2, zoneBottom + 4 + 7, 92, 20);
@@ -718,8 +724,8 @@ void MasterStrip::DoLayout()
 		tapeRect = QRect(10, cy - 11, 118, 22);
 		const int x0 = tapeRect.right() + 10;
 		const int x1 = W - 10 - 58 - 10 - 58 - 10;
-		meterRect[0] = QRect(x0 + kPad, 7, std::max(10, x1 - x0 - 2 * kPad), 7);
-		meterRect[1] = QRect(x0 + kPad, 15, std::max(10, x1 - x0 - 2 * kPad), 7);
+		meterRect[0] = QRect(x0 + kp, 7, std::max(10, x1 - x0 - 2 * kp), 7);
+		meterRect[1] = QRect(x0 + kp, 15, std::max(10, x1 - x0 - 2 * kp), 7);
 		faderRect = QRect(x0, 22, std::max(20, x1 - x0), 20);
 		scaleRect = QRect(x0, 42, std::max(20, x1 - x0), 11);
 		readoutRect = QRect(x1 + 10, cy - 10, 58, 20);
@@ -734,6 +740,7 @@ void MasterStrip::resizeEvent(QResizeEvent *)
 
 void MasterStrip::paintEvent(QPaintEvent *)
 {
+	const int kp = TrackPad(orient);
 	QPainter p(this);
 	/* panel */
 	QLinearGradient bg(0, 0, orient == Qt::Vertical ? 0 : width(), orient == Qt::Vertical ? height() : 0);
@@ -758,17 +765,12 @@ void MasterStrip::paintEvent(QPaintEvent *)
 	p.restore();
 
 	if (orient == Qt::Vertical) {
-		p.setPen(QColor(0x6b, 0x73, 0x78));
-		p.setFont(MonoFont(9.5));
-		const QRect lr = meterRect[0].united(meterRect[1]);
-		p.drawText(QRect(lr.left() - 10, tapeRect.bottom() + 7, lr.width() + 20, 11), Qt::AlignCenter,
-			   QString::fromUtf8("L · R"));
 		/* scale */
 		p.setFont(LabelFont(10, 600));
 		p.setPen(QColor(0xa9, 0xa4, 0x9b));
 		for (double d : {0.0, -5.0, -10.0, -20.0, -30.0, -40.0, (double)-INFINITY}) {
-			const int y = scaleRect.top() + kPad +
-				      (int)std::round((1.0 - DbToPos(d)) * (scaleRect.height() - 2 * kPad));
+			const int y = scaleRect.top() + kp +
+				      (int)std::round((1.0 - DbToPos(d)) * (scaleRect.height() - 2 * kp));
 			p.drawText(QRect(scaleRect.left(), y - 7, scaleRect.width() - 2, 14),
 				   Qt::AlignRight | Qt::AlignVCenter,
 				   std::isinf(d) ? QString::fromUtf8("∞") : QString::number((int)std::abs(d)));
@@ -778,7 +780,7 @@ void MasterStrip::paintEvent(QPaintEvent *)
 		p.setPen(QColor(0xa9, 0xa4, 0x9b));
 		for (double d : {0.0, -5.0, -10.0, -20.0, -30.0, -40.0, (double)-INFINITY}) {
 			const int x =
-				scaleRect.left() + kPad + (int)std::round(DbToPos(d) * (scaleRect.width() - 2 * kPad));
+				scaleRect.left() + kp + (int)std::round(DbToPos(d) * (scaleRect.width() - 2 * kp));
 			p.drawText(QRect(x - 12, scaleRect.top(), 24, scaleRect.height()), Qt::AlignCenter,
 				   std::isinf(d) ? QString::fromUtf8("∞") : QString::number((int)std::abs(d)));
 		}
@@ -811,11 +813,12 @@ void MasterStrip::paintEvent(QPaintEvent *)
 
 void MasterStrip::SetFromPoint(const QPointF &pt)
 {
+	const int kp = TrackPad(orient);
 	double t;
 	if (orient == Qt::Horizontal)
-		t = (pt.x() - faderRect.left() - kPad) / double(std::max(1, faderRect.width() - 2 * kPad));
+		t = (pt.x() - faderRect.left() - kp) / double(std::max(1, faderRect.width() - 2 * kp));
 	else
-		t = 1.0 - (pt.y() - faderRect.top() - kPad) / double(std::max(1, faderRect.height() - 2 * kPad));
+		t = 1.0 - (pt.y() - faderRect.top() - kp) / double(std::max(1, faderRect.height() - 2 * kp));
 	volDb = PosToDb(std::clamp(t, 0.0, 1.0));
 	Apply();
 	update();

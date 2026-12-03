@@ -323,7 +323,7 @@ void OBSBasic::ToggleMixerLayout(bool vertical)
 	/* the console mixer has a minimum size: 3 strips (+ the master) or 2 rows (+ the master row) */
 	if (vertical) {
 		/* down to 2/3 of the full height: the strips and the master zoom out as a whole */
-		ui->stackedMixerArea->setMinimumSize(3 * (int)std::ceil(68 * Console::kMinZoom),
+		ui->stackedMixerArea->setMinimumSize(3 * (int)std::ceil(Console::kStripWidth * Console::kMinZoom),
 						     (int)std::ceil(MasterStrip::kMinStripHeight * Console::kMinZoom));
 		ui->stackedMixerArea->setCurrentIndex(1);
 	} else {

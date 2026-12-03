@@ -288,16 +288,6 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 	soloKey->setEnabled(obs_audio_monitoring_available());
 	soloKey->setChecked(obs_source_get_monitor_solo(source));
 
-	/* source type id under the tape (wasapi_input_capture -> wasapi_in ...) */
-	QString typeId = QString::fromUtf8(obs_source_get_unversioned_id(source));
-	typeId.replace("_capture", "").replace("_source", "").replace("_input", "_in").replace("_output", "_out");
-	typeLabel = new QLabel();
-	typeLabel->setFont(Console::MonoFont(9.5));
-	typeLabel->setStyleSheet("QLabel { color: #6b7378; background: transparent; }");
-	typeLabel->setAlignment(Qt::AlignCenter);
-	typeText = typeId;
-	typeLabel->setText(QFontMetrics(typeLabel->font()).elidedText(typeId, Qt::ElideRight, 64));
-	typeLabel->setToolTip(QString::fromUtf8(obs_source_get_id(source)));
 	numberLabel = new QLabel("--");
 	numberLabel->setFont(Console::LabelFont(12, 700));
 	numberLabel->setStyleSheet("QLabel { color: #6b7378; background: transparent; }");
@@ -310,7 +300,7 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 	mainLayout->setSpacing(0);
 
 	if (vertical) {
-		/* 68 px strip: tape, type, [scale | meter | fader], readout, MUTE SOLO, MON, sends, number */
+		/* kStripWidth strip: tape, [scale | meter | fader], readout, MUTE SOLO, MON, sends, number */
 		volMeter = new VolumeMeter(nullptr, obs_volmeter, true);
 		volMeter->setConsoleStyle(true);
 		volMeter->setFixedWidth(12);
@@ -320,7 +310,6 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 		scaleWidget = scale;
 
 		mainLayout->addWidget(nameLabel, 0, Qt::AlignHCenter);
-		mainLayout->addWidget(typeLabel, 0, Qt::AlignHCenter);
 
 		auto *zone = new QHBoxLayout;
 		zoneLayout = zone;
@@ -329,7 +318,7 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 		zone->addWidget(scale);
 		/* the meter runs between the fader's track insets so levels line up with the scale */
 		auto *meterBox = new QVBoxLayout;
-		meterBox->setContentsMargins(0, Console::kPad, 0, Console::kPad);
+		meterBoxLayout = meterBox; /* inset set in ApplyZoom (TrackPad) */
 		meterBox->addWidget(volMeter);
 		zone->addLayout(meterBox);
 		zone->addWidget(slider);
@@ -385,15 +374,14 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 		nameCol->setContentsMargins(0, 0, 0, 0);
 		nameCol->setSpacing(0);
 		nameCol->addWidget(nameLabel);
-		nameCol->addWidget(typeLabel, 0, Qt::AlignLeft);
-		typeLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
 		row->addLayout(nameCol);
 
 		auto *track = new QVBoxLayout;
 		track->setContentsMargins(0, 0, 0, 0);
 		track->setSpacing(0);
 		auto *meterBox = new QHBoxLayout;
-		meterBox->setContentsMargins(Console::kPad, 0, Console::kPad, 0);
+		const int kp = Console::TrackPad(Qt::Horizontal);
+		meterBox->setContentsMargins(kp, 0, kp, 0);
 		meterBox->addWidget(volMeter);
 		track->addLayout(meterBox);
 		track->addWidget(slider);
@@ -614,11 +602,6 @@ void VolControl::ApplyZoom()
 	const double z = Console::Zoom();
 	nameLabel->setFixedSize(Zi(60), Zi(24));
 	/* the theme's style sheet sets label fonts: the size goes in the label's own sheet */
-	typeLabel->setFont(Console::MonoFont(9.5 * z));
-	typeLabel->setStyleSheet(QString("QLabel { color: #6b7378; background: transparent; font-size: %1px; }")
-					 .arg(std::max(1, Zi(9.5))));
-	typeLabel->setFixedHeight(std::max(Zi(11), QFontMetrics(typeLabel->font()).height()));
-	typeLabel->setText(QFontMetrics(typeLabel->font()).elidedText(typeText, Qt::ElideRight, Zi(64)));
 	volLabel->setFixedSize(Zi(56), Zi(20));
 	volLabel->setFont(Console::MonoFont(11.5 * z, 500));
 	volLabel->setStyleSheet(QString("QLabel#volLabel { font-size: %1px; padding: 0 %2px; }")
@@ -630,13 +613,15 @@ void VolControl::ApplyZoom()
 	volMeter->setFixedWidth(Zi(12));
 	slider->setFixedWidth(Zi(34));
 	scaleWidget->setFixedWidth(Zi(20));
+	const int kp = Console::TrackPad(Qt::Vertical, z);
+	meterBoxLayout->setContentsMargins(0, kp, 0, kp);
 	zoneLayout->setContentsMargins(0, Zi(4), 0, Zi(4));
 	zoneLayout->setSpacing(std::max(1, Zi(2)));
 	zoneWidget->setMinimumHeight(Zi(120 + 8)); /* design: fader zone at least 120 px (+ margins) */
 	keysLayout->setSpacing(Zi(4));
 	stripLayout->setContentsMargins(0, Zi(8), 0, Zi(8));
 	stripLayout->setSpacing(Zi(7));
-	setFixedWidth(Zi(68));
+	setFixedWidth(Zi(Console::kStripWidth));
 	/* never squeeze the parts on top of each other: below this the mixer area scrolls */
 	stripLayout->invalidate();
 	setMinimumHeight(stripLayout->minimumSize().height());

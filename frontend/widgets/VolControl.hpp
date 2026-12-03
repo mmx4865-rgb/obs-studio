@@ -24,7 +24,6 @@ private:
 	OBSSource source;
 	std::vector<OBSSignal> sigs;
 	TapeLabel *nameLabel;
-	QLabel *typeLabel = nullptr;   /* source type id under the tape */
 	QLabel *numberLabel = nullptr; /* channel number 01, 02, ... */
 	LampKey *muteKey = nullptr;
 	LampKey *soloKey = nullptr;
@@ -44,11 +43,11 @@ private:
 	QWidget *busBox = nullptr;
 	/* vertical console strip parts resized by the mixer zoom */
 	QWidget *zoneWidget = nullptr;
+	class QBoxLayout *meterBoxLayout = nullptr;
 	QWidget *scaleWidget = nullptr;
 	class QBoxLayout *zoneLayout = nullptr;
 	class QBoxLayout *keysLayout = nullptr;
 	class QBoxLayout *stripLayout = nullptr;
-	QString typeText;
 	void ApplyZoom();
 	std::vector<std::unique_ptr<BusSendToggle>> busSends;
 	QPoint dragStart;

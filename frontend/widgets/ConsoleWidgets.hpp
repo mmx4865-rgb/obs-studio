@@ -28,8 +28,13 @@ double DbToPos(double db);
 double PosToDb(double pos);  /* -INFINITY at the bottom */
 QString FormatDb(double db); /* "-3.0", "0.0", "-∞" */
 
-/* Track inset: positions run from `kPad` to length - `kPad` (matches the design). */
-constexpr int kPad = 6;
+/* Track inset: positions run from TrackPad() to length - TrackPad(), so the fader cap (42 px
+ * tall standing, 18 px wide lying down, at full size) stays whole at 0 dB and at -inf.
+ * Fader, scale and meter all use it, so levels line up with the marks. */
+inline int TrackPad(Qt::Orientation o, double zoom = 1.0)
+{
+	return o == Qt::Horizontal ? 10 : (int)(21.0 * zoom + 0.5) + 2;
+}
 
 /* Stereo LED bar: 3 px segment pitch (2 lit + 1 gap); levels / peaks in dBFS. */
 void PaintLedMeter(QPainter &p, const QRect &r, int channels, const float *levelDb, const float *peakDb,
@@ -47,6 +52,8 @@ QFont MonoFont(qreal px, int weight = 400); /* IBM Plex Mono */
 /* Mixer zoom: the vertical console scales as a whole (sizes, fonts, keys, master) when the mixer
  * is lower than its full height, down to 2/3, so it keeps its look instead of squeezing parts. */
 constexpr int kFullMixerHeight = 330;
+/* vertical channel strip width: scale 20 + 2 + meter 12 + 2 + fader 34 = 70, plus 4 px each side */
+constexpr int kStripWidth = 78;
 constexpr double kMinZoom = 2.0 / 3.0;
 double Zoom();
 inline int Zi(double v)
