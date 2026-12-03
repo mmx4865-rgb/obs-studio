@@ -42,6 +42,7 @@ private:
 	void ShowPluginPane(obs_source_t *filter);
 	void FitPluginPane();
 	bool fitPending = false;
+	bool paneHeightFitted = false; /* room for the settings below the plug-in: added once per dialog */
 
 	OBSSignal addSignal;
 	OBSSignal removeSignal;

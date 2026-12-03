@@ -331,8 +331,9 @@ void OBSBasicFilters::FitPluginPane()
 		int dw = std::max(0, need.width() - have.width());
 		int dh = std::max(0, need.height() - have.height());
 		/* the settings below it (buttons, status) need some room too */
-		if (view)
+		if (view && !paneHeightFitted)
 			dh += std::max(0, 120 - view->height());
+		paneHeightFitted = true;
 		if (!dw && !dh)
 			return;
 		QSize target = size() + QSize(dw, dh);

@@ -182,7 +182,7 @@ bool Vst3EditorWindow::open()
 		view = nullptr;
 		return false;
 	}
-	blog(LOG_INFO, "[VST3] editor opened: %dx%d px, screen scale %.2f%s", r.getWidth(), r.getHeight(), scale,
+	blog(embedded ? LOG_DEBUG : LOG_INFO, "[VST3] editor opened: %dx%d px, screen scale %.2f%s", r.getWidth(), r.getHeight(), scale,
 	     legacyScaling ? " (scaled by Windows: plug-in has no scale support)" : "");
 
 	/* moved to a monitor with another scale: tell the plug-in again */

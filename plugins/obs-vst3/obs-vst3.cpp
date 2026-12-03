@@ -549,6 +549,8 @@ static bool open_clicked(obs_properties_t *props, obs_property_t *, void *data)
 				return;
 			f->editor = nullptr;
 			open_embedded(f);
+			/* the buttons still say "Close Separate Window": show the right one */
+			obs_source_update_properties(f->source);
 		});
 	}
 	refresh_buttons(props, f);
