@@ -586,8 +586,11 @@ void free_module(struct obs_module *mod)
 		if (mod->free_locale)
 			mod->free_locale();
 
-		if (mod->loaded && mod->unload)
+		/* StudioPulse: logged so a shutdown that stops in a module's unload shows where */
+		if (mod->loaded && mod->unload) {
+			blog(LOG_INFO, "Unloading module: %s", mod->file ? mod->file : "?");
 			mod->unload();
+		}
 
 		/* there is no real reason to close the dynamic libraries,
 		 * and sometimes this can cause issues. */

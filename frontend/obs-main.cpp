@@ -44,6 +44,8 @@
 #include <shellapi.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <tlhelp32.h>
+#include <vector>
 #else
 #include <signal.h>
 #endif
@@ -496,6 +498,147 @@ QAccessibleInterface *accessibleFactory(const QString &classname, QObject *objec
 }
 
 static const char *run_program_init = "run_program_init";
+#ifdef _WIN32
+/* The browser's helper processes (obs-browser-page.exe) normally end together with OBS. When OBS
+ * ends early (a crash, or ended from the Task Manager) they stay behind and keep the browser
+ * cache locked: the next start then cannot use the browser at all ("CEF failed to initialize.
+ * Exit code: 24", blank chat docks). These clean them up: at start the ones left behind by an
+ * OBS that is gone, at exit (and on a crash) our own. Other OBS installs and other running
+ * instances are never touched. */
+static std::wstring browser_helper_path()
+{
+	wchar_t exe[MAX_PATH];
+	const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+	if (!n || n >= MAX_PATH)
+		return {};
+	std::wstring dir(exe, n);
+	dir = dir.substr(0, dir.find_last_of(L"\\/"));
+	const std::wstring rel = dir + L"\\..\\..\\obs-plugins\\64bit\\obs-browser-page.exe";
+	wchar_t full[MAX_PATH];
+	const DWORD m = GetFullPathNameW(rel.c_str(), MAX_PATH, full, nullptr);
+	if (!m || m >= MAX_PATH)
+		return {};
+	return full;
+}
+
+static std::wstring own_exe_name()
+{
+	wchar_t exe[MAX_PATH];
+	const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+	if (!n || n >= MAX_PATH)
+		return {};
+	std::wstring p(exe, n);
+	return p.substr(p.find_last_of(L"\\/") + 1);
+}
+
+static ULONGLONG process_start_time(HANDLE h)
+{
+	FILETIME c, e, k, u;
+	if (!h || !GetProcessTimes(h, &c, &e, &k, &u))
+		return 0;
+	return ((ULONGLONG)c.dwHighDateTime << 32) | c.dwLowDateTime;
+}
+
+/* own_only: end the helpers started by this process (waiting up to `wait_ms` for them to end
+ * by themselves first); otherwise: end the helpers whose OBS is no longer running. */
+static int end_browser_helpers(bool own_only, DWORD wait_ms)
+{
+	const std::wstring helper = browser_helper_path();
+	if (helper.empty())
+		return 0;
+	const std::wstring self_name = own_exe_name();
+	const DWORD self = GetCurrentProcessId();
+
+	struct proc {
+		DWORD pid, parent;
+		bool is_helper;
+	};
+	std::vector<proc> procs;
+	HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+	if (snap == INVALID_HANDLE_VALUE)
+		return 0;
+	PROCESSENTRY32W pe = {};
+	pe.dwSize = sizeof(pe);
+	std::vector<std::pair<DWORD, std::wstring>> names;
+	for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) {
+		procs.push_back({pe.th32ProcessID, pe.th32ParentProcessID,
+				 _wcsicmp(pe.szExeFile, L"obs-browser-page.exe") == 0});
+		names.emplace_back(pe.th32ProcessID, pe.szExeFile);
+	}
+	CloseHandle(snap);
+
+	auto find = [&](DWORD pid) -> const proc * {
+		for (auto &p : procs)
+			if (p.pid == pid)
+				return &p;
+		return nullptr;
+	};
+	auto name_of = [&](DWORD pid) -> std::wstring {
+		for (auto &n : names)
+			if (n.first == pid)
+				return n.second;
+		return {};
+	};
+
+	std::vector<HANDLE> targets;
+	for (const proc &p : procs) {
+		if (!p.is_helper)
+			continue;
+		HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, FALSE,
+				       p.pid);
+		if (!h)
+			continue;
+		wchar_t img[MAX_PATH];
+		DWORD len = MAX_PATH;
+		if (!QueryFullProcessImageNameW(h, 0, img, &len) || _wcsicmp(img, helper.c_str()) != 0) {
+			CloseHandle(h); /* another OBS install: not ours */
+			continue;
+		}
+		/* the OBS that started it: up the chain of helpers */
+		const proc *top = &p;
+		for (int i = 0; i < 16; i++) {
+			const proc *up = find(top->parent);
+			if (!up || !up->is_helper)
+				break;
+			top = up;
+		}
+		const DWORD owner = top->parent;
+		bool end;
+		if (own_only) {
+			end = owner == self;
+		} else if (owner == self) {
+			end = false;
+		} else {
+			/* still owned by a running OBS (the same program, started before the helper)? */
+			bool owner_running = false;
+			if (find(owner) && _wcsicmp(name_of(owner).c_str(), self_name.c_str()) == 0) {
+				HANDLE oh = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, owner);
+				const ULONGLONG ot = process_start_time(oh), ht = process_start_time(h);
+				owner_running = oh && ot && ht && ot <= ht;
+				if (oh)
+					CloseHandle(oh);
+			}
+			end = !owner_running;
+		}
+		if (end)
+			targets.push_back(h);
+		else
+			CloseHandle(h);
+	}
+
+	int ended = 0;
+	const ULONGLONG deadline = GetTickCount64() + wait_ms;
+	for (HANDLE h : targets) {
+		const ULONGLONG now = GetTickCount64();
+		const DWORD left = now < deadline ? (DWORD)(deadline - now) : 0;
+		if (WaitForSingleObject(h, left) != WAIT_OBJECT_0 && TerminateProcess(h, 1))
+			ended++;
+		CloseHandle(h);
+	}
+	return ended;
+}
+#endif
+
 static int run_program(fstream &logFile, int argc, char *argv[])
 {
 	int ret = -1;
@@ -718,6 +861,11 @@ static int run_program(fstream &logFile, int argc, char *argv[])
 			blog(LOG_INFO, "Command Line Arguments: %s", stor.str().c_str());
 		}
 
+#ifdef _WIN32
+		if (int n = end_browser_helpers(false, 0))
+			blog(LOG_WARNING, "Ended %d browser helper process(es) left behind by an earlier OBS session", n);
+#endif
+
 		if (!program.OBSInit())
 			return 0;
 
@@ -747,6 +895,7 @@ static int run_program(fstream &logFile, int argc, char *argv[])
 
 #ifdef _WIN32
 
+
 #define CRASH_MESSAGE                                                      \
 	"Woops, OBS has crashed!\n\nWould you like to copy the crash log " \
 	"to the clipboard? The crash log will still be saved to:\n\n%s"
@@ -757,6 +906,11 @@ static void main_crash_handler(const char *format, va_list args, void * /* param
 
 	vsnprintf(text, MAX_CRASH_REPORT_SIZE, format, args);
 	text[MAX_CRASH_REPORT_SIZE - 1] = 0;
+
+#ifdef _WIN32
+	/* the browser helpers would otherwise stay and block the browser at the next start */
+	end_browser_helpers(true, 0);
+#endif
 
 	string crashFilePath = "obs-studio/crashes";
 
@@ -1117,6 +1271,10 @@ int main(int argc, char *argv[])
 	}
 
 	log_blocked_dlls();
+
+	/* normally gone already: the browser ends them when it shuts down */
+	if (int n = end_browser_helpers(true, 3000))
+		blog(LOG_WARNING, "Ended %d browser helper process(es) still running at exit", n);
 #endif
 
 	delete_safe_mode_sentinel();
