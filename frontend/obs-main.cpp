@@ -28,6 +28,7 @@
 #include <qt-wrappers.hpp>
 #include <util/platform.h>
 #include <util/profiler.h>
+#include <util/threading.h>
 #include <util/util.hpp>
 #ifdef _WIN32
 #include <util/windows/win-version.h>
@@ -45,6 +46,8 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <tlhelp32.h>
+#include <atomic>
+#include <thread>
 #include <vector>
 #else
 #include <signal.h>
@@ -639,6 +642,30 @@ static int end_browser_helpers(bool own_only, DWORD wait_ms)
 }
 #endif
 
+#ifdef _WIN32
+/* Shutdown watchdog: a shutdown that never finishes leaves OBS running invisibly (and the
+ * browser's helper processes with it). If it has not finished 30 s after it started, a report of
+ * where every thread is waiting is written to the crashes folder (through the crash handler, no
+ * message box) and the process is ended. */
+static std::atomic<bool> shutdown_hang{false};
+static constexpr DWORD kShutdownTimeoutMs = 30000;
+
+void StartShutdownWatchdog()
+{
+	static std::atomic<bool> started{false};
+	if (started.exchange(true))
+		return;
+	std::thread([]() {
+		os_set_thread_name("shutdown-watchdog");
+		Sleep(kShutdownTimeoutMs);
+		blog(LOG_ERROR, "Shutdown did not finish within %lu s: writing a report of where it is stuck",
+		     (unsigned long)(kShutdownTimeoutMs / 1000));
+		shutdown_hang = true;
+		RaiseException(0xE0000D0D, EXCEPTION_NONCONTINUABLE, 0, nullptr);
+	}).detach();
+}
+#endif
+
 static int run_program(fstream &logFile, int argc, char *argv[])
 {
 	int ret = -1;
@@ -904,7 +931,17 @@ static void main_crash_handler(const char *format, va_list args, void * /* param
 {
 	char *text = new char[MAX_CRASH_REPORT_SIZE];
 
+#ifdef _WIN32
+	size_t off = 0;
+	if (shutdown_hang)
+		off = (size_t)snprintf(text, MAX_CRASH_REPORT_SIZE,
+				       "Not a crash: OBS did not finish shutting down within %lu s and was ended.\n"
+				       "The thread traces below show where it was stuck.\n\n",
+				       (unsigned long)(kShutdownTimeoutMs / 1000));
+	vsnprintf(text + off, MAX_CRASH_REPORT_SIZE - off, format, args);
+#else
 	vsnprintf(text, MAX_CRASH_REPORT_SIZE, format, args);
+#endif
 	text[MAX_CRASH_REPORT_SIZE - 1] = 0;
 
 #ifdef _WIN32
@@ -949,6 +986,14 @@ static void main_crash_handler(const char *format, va_list args, void * /* param
 
 	string finalMessage = string(message_buffer.get(), message_buffer.get() + size);
 
+#ifdef _WIN32
+	if (shutdown_hang) {
+		blog(LOG_ERROR, "Shutdown report saved to %s", absolutePath.c_str());
+		/* plain exit() would run the DLL shutdown code that may be what is stuck */
+		TerminateProcess(GetCurrentProcess(), 1);
+	}
+#endif
+
 	int ret = MessageBoxA(NULL, finalMessage.c_str(), "OBS has crashed!", MB_YESNO | MB_ICONERROR | MB_TASKMODAL);
 
 	if (ret == IDYES) {
@@ -964,6 +1009,10 @@ static void main_crash_handler(const char *format, va_list args, void * /* param
 		CloseClipboard();
 	}
 
+#ifdef _WIN32
+	/* exit() runs every DLL's shutdown code, which can hang after a crash: end right here */
+	TerminateProcess(GetCurrentProcess(), (UINT)-1);
+#endif
 	exit(-1);
 }
 
@@ -1286,5 +1335,12 @@ int main(int argc, char *argv[])
 		QProcess::startDetached(executable, arguments);
 	}
 
+#ifdef _WIN32
+	/* Everything is saved and shut down. Returning would also run every loaded DLL's own
+	 * shutdown code (plug-ins included), which can hang and leave OBS running invisibly. */
+	logFile.close();
+	fflush(nullptr);
+	TerminateProcess(GetCurrentProcess(), (UINT)ret);
+#endif
 	return ret;
 }

@@ -871,6 +871,9 @@ void OBSBasic::InitOBSCallbacks()
 }
 
 #define STARTUP_SEPARATOR "==== Startup complete ==============================================="
+#ifdef _WIN32
+void StartShutdownWatchdog(); /* obs-main.cpp */
+#endif
 #define SHUTDOWN_SEPARATOR "==== Shutting down =================================================="
 
 #define UNSUPPORTED_ERROR                                                     \
@@ -1674,6 +1677,9 @@ void OBSBasic::closeEvent(QCloseEvent *event)
 		return;
 
 	blog(LOG_INFO, SHUTDOWN_SEPARATOR);
+#ifdef _WIN32
+	StartShutdownWatchdog(); /* ends OBS with a report if the shutdown gets stuck */
+#endif
 
 	closing = true;
 
