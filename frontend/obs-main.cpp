@@ -647,6 +647,7 @@ static int end_browser_helpers(bool own_only, DWORD wait_ms)
  * browser's helper processes with it). If it has not finished 30 s after it started, a report of
  * where every thread is waiting is written to the crashes folder (through the crash handler, no
  * message box) and the process is ended. */
+static void delete_safe_mode_sentinel(void);
 static std::atomic<bool> shutdown_hang{false};
 static constexpr DWORD kShutdownTimeoutMs = 30000;
 
@@ -989,6 +990,8 @@ static void main_crash_handler(const char *format, va_list args, void * /* param
 #ifdef _WIN32
 	if (shutdown_hang) {
 		blog(LOG_ERROR, "Shutdown report saved to %s", absolutePath.c_str());
+		/* everything was saved before shutdown started: no "start in safe mode?" next time */
+		delete_safe_mode_sentinel();
 		/* plain exit() would run the DLL shutdown code that may be what is stuck */
 		TerminateProcess(GetCurrentProcess(), 1);
 	}
