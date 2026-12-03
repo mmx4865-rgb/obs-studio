@@ -87,15 +87,35 @@ static QColor Seg(double db, bool lit)
 void PaintLedMeter(QPainter &p, const QRect &r, int n, const float *level, const float *peak, Qt::Orientation o,
 		   bool dim)
 {
-	p.fillRect(r, QColor(0x07, 0x08, 0x0a));
-	if (n < 1)
+	/* Drawn in device pixels: with display scaling (125 %, 150 % ...) or the mixer zoom, a 3 px
+	 * pitch in logical pixels lands on fractions of a pixel and the segments come out uneven
+	 * (thick and thin stripes). Here every segment gets the same whole number of pixels. */
+	const qreal dpr = p.device() ? p.device()->devicePixelRatioF() : 1.0;
+	const QTransform wt = p.worldTransform();
+	const qreal sc = std::max<qreal>(0.25, std::sqrt(std::abs(wt.determinant()))) * dpr; /* logical -> device */
+	const QRectF dr = wt.mapRect(QRectF(r));
+	const int x0 = (int)std::lround(dr.left() * dpr), y0 = (int)std::lround(dr.top() * dpr);
+	const QRect R(x0, y0, (int)std::lround(dr.right() * dpr) - x0, (int)std::lround(dr.bottom() * dpr) - y0);
+
+	p.save();
+	p.resetTransform();
+	p.scale(1.0 / dpr, 1.0 / dpr);
+	p.setRenderHint(QPainter::Antialiasing, false);
+	p.fillRect(R, QColor(0x07, 0x08, 0x0a));
+	if (n < 1) {
+		p.restore();
 		return;
+	}
 	const bool horiz = o == Qt::Horizontal;
-	const int along = horiz ? r.width() : r.height();
-	const int across = horiz ? r.height() : r.width();
-	const int pad = 1, gap = 1, seg = 3;
+	const int along = horiz ? R.width() : R.height();
+	const int across = horiz ? R.height() : R.width();
+	const int pad = std::max(1, (int)std::lround(sc)), gap = std::max(1, (int)std::lround(sc));
+	const int seg = std::max(2, (int)std::lround(3 * sc));          /* pitch */
+	const int lit_px = seg - std::max(1, (int)std::lround(sc));       /* lit part, then the gap */
 	const int bw = std::max(1, (across - pad * 2 - gap * (n - 1)) / n);
 	const int segN = std::max(1, (along - pad * 2) / seg);
+	/* centre the column of segments along the track */
+	const int lead = pad + ((along - pad * 2) - segN * seg) / 2;
 	for (int c = 0; c < n; c++) {
 		const double lp = dim ? 0.0 : DbToPos(level[c]);
 		const double pp = dim ? 0.0 : DbToPos(peak[c]);
@@ -103,12 +123,13 @@ void PaintLedMeter(QPainter &p, const QRect &r, int n, const float *level, const
 		for (int i = 0; i < segN; i++) {
 			const double db = PosToDb((i + .5) / segN);
 			const bool lit = (i + 1) / double(segN) <= lp + 0.0001 || (i == pk && pp > 0.02);
-			const int a = pad + i * seg, b = pad + c * (bw + gap);
-			QRect s = horiz ? QRect(r.left() + a, r.top() + b, seg - 1, bw)
-					: QRect(r.left() + b, r.bottom() - a - seg + 2, bw, seg - 1);
+			const int a = lead + i * seg, b = pad + c * (bw + gap);
+			QRect s = horiz ? QRect(R.left() + a, R.top() + b, lit_px, bw)
+					: QRect(R.left() + b, R.top() + R.height() - a - lit_px, bw, lit_px);
 			p.fillRect(s, Seg(db, lit));
 		}
 	}
+	p.restore();
 }
 
 QString LangMode()
