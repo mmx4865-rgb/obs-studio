@@ -1,0 +1,107 @@
+#include "color.effect"
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+
+/* maps an output position (0..1) to the source position (0..1), as a 3x3 projective matrix */
+uniform float3 row0;
+uniform float3 row1;
+uniform float3 row2;
+uniform float multiplier;
+
+sampler_state textureSampler {
+	Filter    = Linear;
+	AddressU  = Border;
+	AddressV  = Border;
+	BorderColor = 00000000;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData vert_out;
+	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = v_in.uv;
+	return vert_out;
+}
+
+float4 SamplePinned(float2 uv)
+{
+	float3 p = float3(uv, 1.0);
+	float3 q = float3(dot(row0, p), dot(row1, p), dot(row2, p));
+	if (q.z <= 0.0)
+		return float4(0.0, 0.0, 0.0, 0.0);
+	/* outside the source: transparent (the border colour), with a soft edge */
+	return image.Sample(textureSampler, q.xy / q.z);
+}
+
+float4 PSPin(VertData v_in) : TARGET
+{
+	return SamplePinned(v_in.uv);
+}
+
+float4 PSPinMultiply(VertData v_in) : TARGET
+{
+	float4 rgba = SamplePinned(v_in.uv);
+	rgba.rgb *= multiplier;
+	return rgba;
+}
+
+float4 PSPinTonemap(VertData v_in) : TARGET
+{
+	float4 rgba = SamplePinned(v_in.uv);
+	rgba.rgb = rec709_to_rec2020(rgba.rgb);
+	rgba.rgb = reinhard(rgba.rgb);
+	rgba.rgb = rec2020_to_rec709(rgba.rgb);
+	return rgba;
+}
+
+float4 PSPinMultiplyTonemap(VertData v_in) : TARGET
+{
+	float4 rgba = SamplePinned(v_in.uv);
+	rgba.rgb *= multiplier;
+	rgba.rgb = rec709_to_rec2020(rgba.rgb);
+	rgba.rgb = reinhard(rgba.rgb);
+	rgba.rgb = rec2020_to_rec709(rgba.rgb);
+	return rgba;
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSPin(v_in);
+	}
+}
+
+technique DrawMultiply
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSPinMultiply(v_in);
+	}
+}
+
+technique DrawTonemap
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSPinTonemap(v_in);
+	}
+}
+
+technique DrawMultiplyTonemap
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSPinMultiplyTonemap(v_in);
+	}
+}
