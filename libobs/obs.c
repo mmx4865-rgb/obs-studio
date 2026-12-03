@@ -1372,8 +1372,11 @@ void obs_shutdown(void)
 {
 	struct obs_module *module;
 
+	/* each step is logged so a shutdown that never finishes shows where it stopped */
+	blog(LOG_INFO, "Shutdown: waiting for sources to be destroyed");
 	obs_wait_for_destroy_queue();
 
+	blog(LOG_INFO, "Shutdown: freeing source types");
 	for (size_t i = 0; i < obs->source_types.num; i++) {
 		struct obs_source_info *item = &obs->source_types.array[i];
 		if (item->type_data && item->free_type_data)
@@ -1403,7 +1406,9 @@ void obs_shutdown(void)
 	da_free(obs->filter_types);
 	da_free(obs->transition_types);
 
+	blog(LOG_INFO, "Shutdown: stopping video");
 	stop_video();
+	blog(LOG_INFO, "Shutdown: stopping audio");
 	stop_audio();
 	stop_hotkeys();
 

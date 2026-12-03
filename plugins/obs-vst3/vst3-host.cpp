@@ -270,6 +270,11 @@ bool Vst3Host::load(const std::string &path, const std::string &classUid, double
 
 void Vst3Host::shutdownLocked()
 {
+	/* logged so a shutdown that stops inside a plug-in can be traced to it */
+	const std::string name = provider ? provider->getClassInfo().name() : std::string();
+	if (module)
+		blog(LOG_INFO, "[VST3] unloading '%s'", name.c_str());
+	const bool hadModule = module != nullptr;
 	isLoaded = false;
 	if (processor)
 		processor->setProcessing(false);
@@ -290,6 +295,8 @@ void Vst3Host::shutdownLocked()
 	extraMask = 0;
 	extraChannels.clear();
 	outNames.clear();
+	if (hadModule)
+		blog(LOG_INFO, "[VST3] unloaded '%s'", name.c_str());
 }
 
 void Vst3Host::unload()
