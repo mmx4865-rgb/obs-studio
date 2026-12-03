@@ -7,7 +7,7 @@
 ## 추가 기능
 ### VST 3.x 플러그인
 소스 → 필터 → `+` → **VST 3.x 플러그인** → 목록에서 선택 → "플러그인 인터페이스 열기".
-`C:\Program Files\Common Files\VST3` 의 플러그인을 자동으로 찾습니다 (VoxClean, VoxGate, Valve83 등).
+`C:\Program Files\Common Files\VST3` 의 플러그인을 자동으로 찾습니다 (Valve83 등).
 
 ### DAW식 버스 (Send / 리턴)
 1. 장면에 소스 추가 → **버스 리턴 (FX 트랙)** → 버스 이름 예: `FX 1`
