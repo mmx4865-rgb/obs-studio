@@ -36,7 +36,8 @@ private:
 	OBSPropertiesView *view = nullptr;
 
 	/* a plug-in filter's own interface (VST 3), shown above its settings */
-	QPointer<QWidget> pluginPane;
+	QPointer<QWidget> pluginPane;  /* scroll area around the plug-in's view */
+	QPointer<QWidget> paneContent; /* the plug-in puts its view in here */
 	OBSWeakSource paneFilter;
 	void ReleasePluginPane();
 	void ShowPluginPane(obs_source_t *filter);

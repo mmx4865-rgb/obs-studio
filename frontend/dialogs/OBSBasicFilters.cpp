@@ -29,6 +29,9 @@
 
 #include <QLineEdit>
 #include <QScreen>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QStyle>
 #include <QTimer>
 
 #include <algorithm>
@@ -286,12 +289,17 @@ void OBSBasicFilters::ShowPluginPane(obs_source_t *filter)
 	if (!ph)
 		return;
 
-	QWidget *pane = new QWidget(ui->propertiesFrame);
-	QVBoxLayout *layout = new QVBoxLayout(pane);
+	/* in a scroll area: a plug-in taller or wider than the screen allows stays usable */
+	QScrollArea *pane = new QScrollArea(ui->propertiesFrame);
+	pane->setFrameShape(QFrame::NoFrame);
+	pane->setWidgetResizable(true);
+	QWidget *content = new QWidget();
+	QVBoxLayout *layout = new QVBoxLayout(content);
 	layout->setContentsMargins(0, 0, 0, 4);
+	pane->setWidget(content);
 
 	calldata_t cd = {};
-	calldata_set_ptr(&cd, "parent", pane);
+	calldata_set_ptr(&cd, "parent", content);
 	const bool hosted = proc_handler_call(ph, "embed_editor", &cd);
 	calldata_free(&cd);
 	if (!hosted) {
@@ -300,23 +308,25 @@ void OBSBasicFilters::ShowPluginPane(obs_source_t *filter)
 	}
 
 	pluginPane = pane;
+	paneContent = content;
 	paneFilter = OBSGetWeakRef(filter);
 	ui->propertiesLayout->insertWidget(0, pane);
 	pane->show();
 
 	/* the plug-in's view is added (now or once it is loaded) or resized: fit the dialog */
-	pane->installEventFilter(this);
+	content->installEventFilter(this);
 	FitPluginPane();
 }
 
 bool OBSBasicFilters::eventFilter(QObject *obj, QEvent *event)
 {
-	if (obj == pluginPane && event->type() == QEvent::LayoutRequest)
+	if (obj == paneContent && event->type() == QEvent::LayoutRequest)
 		FitPluginPane();
 	return QDialog::eventFilter(obj, event);
 }
 
-/* Makes the dialog large enough for the plug-in (within the screen). Never shrinks it. */
+/* Makes the dialog large enough for the plug-in, within the screen: what does not fit can be
+ * scrolled, the rest of the dialog always stays on screen. Never shrinks the dialog. */
 void OBSBasicFilters::FitPluginPane()
 {
 	if (fitPending)
@@ -324,12 +334,33 @@ void OBSBasicFilters::FitPluginPane()
 	fitPending = true;
 	QTimer::singleShot(0, this, [this]() {
 		fitPending = false;
-		if (!pluginPane || pluginPane->findChildren<QWidget *>().isEmpty())
+		if (!pluginPane || !paneContent || paneContent->findChildren<QWidget *>().isEmpty())
 			return;
-		const QSize need = pluginPane->minimumSizeHint();
-		const QSize have = pluginPane->size();
-		int dw = std::max(0, need.width() - have.width());
-		int dh = std::max(0, need.height() - have.height());
+		const QSize content = paneContent->minimumSizeHint();
+		const QRect avail = screen() ? screen()->availableGeometry() : QRect();
+
+		/* the rest of the dialog at its smallest: everything but the pane, the settings
+		 * below it at their minimum height */
+		const int viewSpare = view ? std::max(0, view->height() - view->minimumHeight()) : 0;
+		const int restW = width() - pluginPane->width();
+		const int restH = height() - pluginPane->height() - viewSpare;
+		const int maxW = avail.isValid() ? std::max(200, avail.width() - restW) : QWIDGETSIZE_MAX;
+		const int maxH = avail.isValid() ? std::max(100, avail.height() - 40 - restH) : QWIDGETSIZE_MAX;
+
+		const int sb = style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, pluginPane);
+		int needW = content.width(), needH = content.height();
+		if (needH > maxH)
+			needW += sb; /* room for the vertical scroll bar */
+		if (needW > maxW)
+			needH += sb;
+		if (needH > maxH && needW == content.width())
+			needW += sb;
+		const QSize old = pluginPane->size(); /* setMinimumSize resizes the pane at once */
+		pluginPane->setMinimumSize(std::min(needW, maxW), std::min(needH, maxH));
+		pluginPane->setMaximumSize(needW, needH);
+
+		int dw = std::max(0, pluginPane->minimumWidth() - old.width());
+		int dh = std::max(0, pluginPane->minimumHeight() - old.height());
 		/* the settings below it (buttons, status) need some room too */
 		if (view && !paneHeightFitted)
 			dh += std::max(0, 120 - view->height());
@@ -337,7 +368,6 @@ void OBSBasicFilters::FitPluginPane()
 		if (!dw && !dh)
 			return;
 		QSize target = size() + QSize(dw, dh);
-		const QRect avail = screen() ? screen()->availableGeometry() : QRect();
 		if (avail.isValid())
 			target = target.boundedTo(avail.size() - QSize(0, 40));
 		resize(target);
@@ -361,6 +391,7 @@ void OBSBasicFilters::ReleasePluginPane()
 		pluginPane->deleteLater();
 		pluginPane = nullptr;
 	}
+	paneContent = nullptr;
 }
 
 void OBSBasicFilters::UpdateProperties(void *data, calldata_t *)
