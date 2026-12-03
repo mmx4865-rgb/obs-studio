@@ -28,6 +28,10 @@
 #include <qt-wrappers.hpp>
 
 #include <QLineEdit>
+#include <QScreen>
+#include <QTimer>
+
+#include <algorithm>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -150,6 +154,7 @@ OBSBasicFilters::OBSBasicFilters(QWidget *parent, OBSSource source_)
 
 OBSBasicFilters::~OBSBasicFilters()
 {
+	ReleasePluginPane();
 	obs_source_dec_showing(source);
 	ClearListItems(ui->asyncFilters);
 	ClearListItems(ui->effectFilters);
@@ -220,6 +225,8 @@ void OBSBasicFilters::UpdatePropertiesView(int row, bool async)
 		return;
 	}
 
+	ReleasePluginPane();
+
 	if (view) {
 		updatePropertiesSignal.Disconnect();
 		ui->propertiesFrame->setVisible(false);
@@ -263,10 +270,96 @@ void OBSBasicFilters::UpdatePropertiesView(int row, bool async)
 	updatePropertiesSignal.Connect(obs_source_get_signal_handler(filter), "update_properties",
 				       OBSBasicFilters::UpdateProperties, this);
 
-	view->setMinimumHeight(150);
+	ShowPluginPane(filter);
+
+	view->setMinimumHeight(pluginPane ? 110 : 150);
 	UpdateSplitter();
 	ui->propertiesLayout->addWidget(view);
 	view->show();
+}
+
+/* Filters that host a plug-in with its own interface (VST 3) show it right here, next to the
+ * filter list, instead of in a separate window. The plug-in puts its view into the pane. */
+void OBSBasicFilters::ShowPluginPane(obs_source_t *filter)
+{
+	proc_handler_t *ph = obs_source_get_proc_handler(filter);
+	if (!ph)
+		return;
+
+	QWidget *pane = new QWidget(ui->propertiesFrame);
+	QVBoxLayout *layout = new QVBoxLayout(pane);
+	layout->setContentsMargins(0, 0, 0, 4);
+
+	calldata_t cd = {};
+	calldata_set_ptr(&cd, "parent", pane);
+	const bool hosted = proc_handler_call(ph, "embed_editor", &cd);
+	calldata_free(&cd);
+	if (!hosted) {
+		delete pane;
+		return;
+	}
+
+	pluginPane = pane;
+	paneFilter = OBSGetWeakRef(filter);
+	ui->propertiesLayout->insertWidget(0, pane);
+	pane->show();
+
+	/* the plug-in's view is added (now or once it is loaded) or resized: fit the dialog */
+	pane->installEventFilter(this);
+	FitPluginPane();
+}
+
+bool OBSBasicFilters::eventFilter(QObject *obj, QEvent *event)
+{
+	if (obj == pluginPane && event->type() == QEvent::LayoutRequest)
+		FitPluginPane();
+	return QDialog::eventFilter(obj, event);
+}
+
+/* Makes the dialog large enough for the plug-in (within the screen). Never shrinks it. */
+void OBSBasicFilters::FitPluginPane()
+{
+	if (fitPending)
+		return;
+	fitPending = true;
+	QTimer::singleShot(0, this, [this]() {
+		fitPending = false;
+		if (!pluginPane || pluginPane->findChildren<QWidget *>().isEmpty())
+			return;
+		const QSize need = pluginPane->minimumSizeHint();
+		const QSize have = pluginPane->size();
+		int dw = std::max(0, need.width() - have.width());
+		int dh = std::max(0, need.height() - have.height());
+		/* the settings below it (buttons, status) need some room too */
+		if (view)
+			dh += std::max(0, 120 - view->height());
+		if (!dw && !dh)
+			return;
+		QSize target = size() + QSize(dw, dh);
+		const QRect avail = screen() ? screen()->availableGeometry() : QRect();
+		if (avail.isValid())
+			target = target.boundedTo(avail.size() - QSize(0, 40));
+		resize(target);
+		if (avail.isValid() && !avail.contains(frameGeometry()))
+			move(std::clamp(x(), avail.left(), std::max(avail.left(), avail.right() - width())),
+			     std::clamp(y(), avail.top(), std::max(avail.top(), avail.bottom() - height() - 40)));
+	});
+}
+
+void OBSBasicFilters::ReleasePluginPane()
+{
+	OBSSourceAutoRelease filter = obs_weak_source_get_source(paneFilter);
+	if (filter) {
+		calldata_t cd = {};
+		proc_handler_call(obs_source_get_proc_handler(filter), "release_editor", &cd);
+		calldata_free(&cd);
+	}
+	paneFilter = nullptr;
+	if (pluginPane) {
+		pluginPane->hide();
+		pluginPane->deleteLater();
+		pluginPane = nullptr;
+	}
 }
 
 void OBSBasicFilters::UpdateProperties(void *data, calldata_t *)
@@ -590,6 +683,7 @@ void OBSBasicFilters::closeEvent(QCloseEvent *event)
 		return;
 
 	obs_display_remove_draw_callback(ui->preview->GetDisplay(), OBSBasicFilters::DrawPreview, this);
+	ReleasePluginPane();
 
 	main->SaveProject();
 }

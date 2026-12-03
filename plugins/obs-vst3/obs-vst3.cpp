@@ -12,6 +12,7 @@
 #include <obs-module.h>
 
 #include <QApplication>
+#include <QBoxLayout>
 #include <QByteArray>
 #include <QPointer>
 #include <QThread>
@@ -73,7 +74,9 @@ struct vst3_filter {
 	const bundled_plugin *bundled = nullptr; /* a StudioPulse plug-in filter */
 	std::string bundled_path;                /* its module in the install ("" = file missing) */
 	Vst3Host host;
-	QPointer<Vst3EditorWindow> editor;
+	QPointer<Vst3EditorWindow> editor;   /* its own window */
+	QPointer<Vst3EditorWindow> embedded; /* shown inside the filters dialog */
+	QPointer<QWidget> embed_parent;      /* where the dialog wants it shown */
 	std::string error;
 	std::atomic<bool> dry_mix{false};
 	std::vector<float> dry[MAX_AUDIO_CHANNELS]; // audio thread only
@@ -159,12 +162,45 @@ template<typename F> static void run_on_ui(F &&fn, bool wait)
 				  wait ? Qt::BlockingQueuedConnection : Qt::QueuedConnection);
 }
 
-static void close_editor(vst3_filter *f)
+static void close_embedded(vst3_filter *f)
+{
+	if (f->embedded) {
+		Vst3EditorWindow *w = f->embedded;
+		f->embedded = nullptr;
+		delete w; // detaches the view
+	}
+}
+
+static void close_window(vst3_filter *f)
 {
 	if (f->editor) {
-		f->editor->close(); // detaches the view; WA_DeleteOnClose frees the window
-		f->editor = nullptr;
+		Vst3EditorWindow *w = f->editor;
+		f->editor = nullptr; // first: the closed() handler must not show it embedded again
+		w->close();          // detaches the view; WA_DeleteOnClose frees the window
 	}
+}
+
+static void close_editor(vst3_filter *f)
+{
+	close_window(f);
+	close_embedded(f);
+}
+
+/* Shows the plug-in inside the filters dialog when the dialog asked for it, unless it is open
+ * in its own window (many plug-ins cannot show two views at once). */
+static void open_embedded(vst3_filter *f)
+{
+	if (!f->embed_parent || f->embedded || f->editor || !f->host.loaded())
+		return;
+	auto *w = new Vst3EditorWindow(f->host.controller(), QString(), f->embed_parent);
+	if (!w->open()) {
+		delete w;
+		return;
+	}
+	f->embedded = w;
+	if (auto *l = qobject_cast<QBoxLayout *>(f->embed_parent->layout()))
+		l->addWidget(w, 0, Qt::AlignLeft | Qt::AlignTop);
+	w->show();
 }
 
 static std::vector<char> from_b64(const char *s)
@@ -296,6 +332,7 @@ static void vst3_update_ui(vst3_filter *f, obs_data_t *settings)
 		}
 		if (had_state)
 			f->host.setState(comp, ctrl);
+		open_embedded(f);
 		return;
 	}
 
@@ -322,6 +359,24 @@ static void vst3_update_ui(vst3_filter *f, obs_data_t *settings)
 		if (!comp.empty())
 			f->host.setState(comp, ctrl);
 	}
+	open_embedded(f);
+}
+
+static void embed_editor_proc(void *data, calldata_t *cd)
+{
+	auto *f = static_cast<vst3_filter *>(data);
+	auto *parent = static_cast<QWidget *>(calldata_ptr(cd, "parent"));
+	if (f->embed_parent != parent)
+		close_embedded(f);
+	f->embed_parent = parent;
+	open_embedded(f);
+}
+
+static void release_editor_proc(void *data, calldata_t *)
+{
+	auto *f = static_cast<vst3_filter *>(data);
+	f->embed_parent = nullptr;
+	close_embedded(f);
 }
 
 static void *vst3_create(obs_data_t *settings, obs_source_t *source)
@@ -338,6 +393,13 @@ static void *vst3_create(obs_data_t *settings, obs_source_t *source)
 		bfree(p);
 	}
 	run_on_ui([&]() { vst3_update_ui(f, settings); }, true);
+
+	/* The filters dialog shows the plug-in's own interface next to the filter list:
+	 * embed_editor(parent) puts it into `parent` (a widget with a box layout), release_editor
+	 * takes it out again. Called on the UI thread. */
+	proc_handler_t *ph = obs_source_get_proc_handler(source);
+	proc_handler_add(ph, "void embed_editor(in ptr parent)", embed_editor_proc, f);
+	proc_handler_add(ph, "void release_editor()", release_editor_proc, f);
 	return f;
 }
 
@@ -473,13 +535,21 @@ static bool open_clicked(obs_properties_t *props, obs_property_t *, void *data)
 	QString title = QString::fromStdString(display_name(f));
 	if (name)
 		title += QString(" - ") + QString::fromUtf8(name);
+	close_embedded(f); /* one view at a time: it moves to the window */
 	auto *w = new Vst3EditorWindow(f->host.controller(), title);
 	if (!w->open()) {
 		delete w;
 		f->error = obs_module_text("NoEditor");
+		open_embedded(f);
 	} else {
 		f->editor = w;
-		QObject::connect(w, &Vst3EditorWindow::closed, [f]() { f->editor = nullptr; });
+		/* closed by the user: show it in the filters dialog again */
+		QObject::connect(w, &Vst3EditorWindow::closed, w, [f, w]() {
+			if (f->editor != w)
+				return;
+			f->editor = nullptr;
+			open_embedded(f);
+		});
 	}
 	refresh_buttons(props, f);
 	return true;
@@ -488,8 +558,10 @@ static bool open_clicked(obs_properties_t *props, obs_property_t *, void *data)
 static bool close_clicked(obs_properties_t *props, obs_property_t *, void *data)
 {
 	auto *f = static_cast<vst3_filter *>(data);
-	if (f)
-		close_editor(f);
+	if (f) {
+		close_window(f);
+		open_embedded(f); /* back into the filters dialog, if it is open */
+	}
 	refresh_buttons(props, f);
 	return true;
 }

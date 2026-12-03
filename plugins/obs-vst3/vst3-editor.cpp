@@ -61,13 +61,15 @@ static const FIDString kPlatform = kPlatformTypeNSView;
 static const FIDString kPlatform = kPlatformTypeX11EmbedWindowID;
 #endif
 
-Vst3EditorWindow::Vst3EditorWindow(IPtr<Vst::IEditController> ctrl, const QString &title)
-	: QWidget(nullptr, Qt::Window),
-	  controller(std::move(ctrl))
+Vst3EditorWindow::Vst3EditorWindow(IPtr<Vst::IEditController> ctrl, const QString &title, QWidget *embedParent)
+	: QWidget(embedParent, embedParent ? Qt::Widget : Qt::Window),
+	  controller(std::move(ctrl)),
+	  embedded(embedParent != nullptr)
 {
 	setWindowTitle(title);
 	setAttribute(Qt::WA_NativeWindow);
-	setAttribute(Qt::WA_DeleteOnClose);
+	if (!embedded)
+		setAttribute(Qt::WA_DeleteOnClose);
 }
 
 Vst3EditorWindow::~Vst3EditorWindow()
@@ -92,17 +94,19 @@ bool Vst3EditorWindow::open()
 
 #ifdef _WIN32
 	/* Our window must allow child windows with a different DPI mode, so a plug-in that cannot
-	 * scale itself can be scaled by Windows instead (DAWs call this "legacy scaling"). */
+	 * scale itself can be scaled by Windows instead (DAWs call this "legacy scaling").
+	 * Not possible inside another window (that window decides), so not when embedded. */
 	DPI_HOSTING_BEHAVIOR prevHosting = DPI_HOSTING_BEHAVIOR_INVALID;
-	if (auto fn = dpi_hosting_fn())
+	if (auto fn = dpi_hosting_fn(); fn && !embedded)
 		prevHosting = fn(DPI_HOSTING_BEHAVIOR_MIXED);
 #endif
 	/* open on the monitor the user is working on (where the mouse is: the button was just
-	 * clicked), so its scale is used from the start - monitors can have different scales */
-	QScreen *target = QGuiApplication::screenAt(QCursor::pos());
+	 * clicked), so its scale is used from the start - monitors can have different scales.
+	 * Embedded: the monitor of the window it is shown in. */
+	QScreen *target = embedded ? window()->screen() : QGuiApplication::screenAt(QCursor::pos());
 	if (!target)
 		target = QGuiApplication::primaryScreen();
-	if (target)
+	if (target && !embedded)
 		setScreen(target);
 	void *handle = reinterpret_cast<void *>(winId()); /* creates the native window */
 #ifdef _WIN32
@@ -122,7 +126,7 @@ bool Vst3EditorWindow::open()
 #ifdef _WIN32
 		/* Windows scales it for us - also when it opens at 100 %, so it keeps the right size
 		 * when the window is later moved to a monitor with another scale */
-		legacyScaling = dpi_ctx_fn() && dpi_hosting_fn();
+		legacyScaling = !embedded && dpi_ctx_fn() && dpi_hosting_fn();
 #endif
 	}
 
@@ -143,11 +147,12 @@ bool Vst3EditorWindow::open()
 		}
 		resize(toLogical(r.getWidth()), toLogical(r.getHeight()));
 	}
-	if (view->canResize() != kResultTrue)
+	/* embedded: the plug-in decides the size, the dialog around it follows */
+	if (embedded || view->canResize() != kResultTrue)
 		setFixedSize(size());
 
 	/* centre on that monitor, but keep the title bar on screen even if the window is larger */
-	if (target) {
+	if (target && !embedded) {
 		const QRect avail = target->availableGeometry();
 		int x = avail.x() + (avail.width() - width()) / 2;
 		int y = avail.y() + (avail.height() - height()) / 2;
@@ -181,11 +186,11 @@ bool Vst3EditorWindow::open()
 	     legacyScaling ? " (scaled by Windows: plug-in has no scale support)" : "");
 
 	/* moved to a monitor with another scale: tell the plug-in again */
-	if (windowHandle()) {
-		connect(windowHandle(), &QWindow::screenChanged, this, [this](QScreen *) {
+	if (QWindow *wh = window()->windowHandle()) {
+		connect(wh, &QWindow::screenChanged, this, [this, wh](QScreen *) {
 			if (!view || legacyScaling)
 				return;
-			const double s = windowHandle()->devicePixelRatio();
+			const double s = wh->devicePixelRatio();
 			if (s == scale)
 				return;
 			scale = s;
@@ -244,7 +249,7 @@ void Vst3EditorWindow::closeEvent(QCloseEvent *event)
 void Vst3EditorWindow::resizeEvent(QResizeEvent *event)
 {
 	QWidget::resizeEvent(event);
-	if (!view || resizingFromPlugin || view->canResize() != kResultTrue)
+	if (!view || embedded || resizingFromPlugin || view->canResize() != kResultTrue)
 		return;
 	ViewRect r(0, 0, toPixels(event->size().width()), toPixels(event->size().height()));
 	view->checkSizeConstraint(&r);
@@ -256,7 +261,7 @@ tresult PLUGIN_API Vst3EditorWindow::resizeView(IPlugView *v, ViewRect *newSize)
 	if (!v || !newSize)
 		return kInvalidArgument;
 	resizingFromPlugin = true;
-	if (v->canResize() == kResultTrue) {
+	if (v->canResize() == kResultTrue && !embedded) {
 		setMinimumSize(0, 0);
 		setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
 		resize(toLogical(newSize->getWidth()), toLogical(newSize->getHeight()));

@@ -20,6 +20,7 @@
 #include "ui_OBSBasicFilters.h"
 
 #include <QDialog>
+#include <QPointer>
 
 class OBSBasic;
 class OBSPropertiesView;
@@ -33,6 +34,14 @@ private:
 	std::unique_ptr<Ui::OBSBasicFilters> ui;
 	OBSSource source;
 	OBSPropertiesView *view = nullptr;
+
+	/* a plug-in filter's own interface (VST 3), shown above its settings */
+	QPointer<QWidget> pluginPane;
+	OBSWeakSource paneFilter;
+	void ReleasePluginPane();
+	void ShowPluginPane(obs_source_t *filter);
+	void FitPluginPane();
+	bool fitPending = false;
 
 	OBSSignal addSignal;
 	OBSSignal removeSignal;
@@ -127,4 +136,5 @@ public:
 protected:
 	virtual void closeEvent(QCloseEvent *event) override;
 	virtual bool nativeEvent(const QByteArray &eventType, void *message, qintptr *result) override;
+	bool eventFilter(QObject *obj, QEvent *event) override;
 };

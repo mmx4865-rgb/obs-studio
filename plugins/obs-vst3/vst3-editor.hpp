@@ -29,7 +29,10 @@ class Vst3EditorWindow : public QWidget,
 	Q_OBJECT
 
 public:
-	Vst3EditorWindow(Steinberg::IPtr<Steinberg::Vst::IEditController> controller, const QString &title);
+	/* With `embedParent` the editor is a child widget shown inside that widget (e.g. the
+	 * filters dialog) instead of a window of its own. */
+	Vst3EditorWindow(Steinberg::IPtr<Steinberg::Vst::IEditController> controller, const QString &title,
+			 QWidget *embedParent = nullptr);
 	~Vst3EditorWindow() override;
 
 	/* Creates the plugin view and attaches it. Returns false if the plugin has no editor. */
@@ -68,6 +71,7 @@ private:
 	Steinberg::IPtr<Steinberg::Vst::IEditController> controller;
 	Steinberg::IPtr<Steinberg::IPlugView> view;
 	bool resizingFromPlugin = false;
+	bool embedded = false;
 	double scale = 1.0;         /* screen scale (devicePixelRatio) told to the plug-in */
 	bool legacyScaling = false; /* Windows scales a plug-in that cannot scale itself */
 
