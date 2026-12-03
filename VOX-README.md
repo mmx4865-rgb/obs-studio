@@ -9,8 +9,8 @@
 소스 → 필터 → `+` → **VST 3.x 플러그인** → 목록에서 선택 → "플러그인 화면 열기".
 `C:\Program Files\Common Files\VST3` 의 플러그인을 자동으로 찾습니다 (Valve83 등).
 
-### 소음 억제 (PulseNS1) / 다이내믹 EQ (PulesDEQ)
-소스 → 필터 → `+` → **소음 억제 (PulseNS1)** 또는 **다이내믹 EQ (PulesDEQ)** → "플러그인 화면 열기".
+### 소음 억제 (PulseNS1) / 다이내믹 EQ (PulseDEQ)
+소스 → 필터 → `+` → **소음 억제 (PulseNS1)** 또는 **다이내믹 EQ (PulseDEQ)** → "플러그인 화면 열기".
 두 플러그인은 StudioPulse에 들어 있어서 따로 설치할 필요가 없습니다.
 OBS 기본 "소음 억제"는 추가 목록에서 빠졌습니다 (이미 걸어 둔 것은 그대로 동작).
 

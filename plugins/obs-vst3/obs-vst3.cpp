@@ -57,7 +57,7 @@ struct bundled_plugin {
 };
 static const bundled_plugin k_bundled[] = {
 	{"pulse_ns1_filter", "PulseNS1", "vst3/PulseNS1.vst3"},
-	{"pulse_deq_filter", "PulesDEQ", "vst3/PulesDEQ.vst3"},
+	{"pulse_deq_filter", "PulseDEQ", "vst3/PulseDEQ.vst3"},
 };
 
 static const bundled_plugin *find_bundled(const char *id)
@@ -430,6 +430,15 @@ static struct obs_audio_data *vst3_filter_audio(void *data, struct obs_audio_dat
 	return audio;
 }
 
+/* Name shown in the status line and the editor title: a bundled plug-in goes by the
+ * StudioPulse name, whatever name the plug-in reports itself. */
+static std::string display_name(const vst3_filter *f)
+{
+	if (f->bundled)
+		return obs_module_text(f->bundled->name_key);
+	return f->host.pluginName();
+}
+
 static void refresh_buttons(obs_properties_t *props, vst3_filter *f)
 {
 	const bool loaded = f && f->host.loaded();
@@ -446,7 +455,7 @@ static void refresh_buttons(obs_properties_t *props, vst3_filter *f)
 		char load[128];
 		snprintf(load, sizeof(load), "%s: %.1f%% (%s %.1f%%)", obs_module_text("CpuLoad"),
 			 f->host.loadAverage() * 100.0, obs_module_text("CpuPeak"), f->host.loadPeak() * 100.0);
-		text = f->host.pluginName() + "  |  " + obs_module_text("Latency") + ": " +
+		text = display_name(f) + "  |  " + obs_module_text("Latency") + ": " +
 		       std::to_string(f->host.latencySamples()) + " " + obs_module_text("Samples") + "\n" + load;
 		if (f->host.loadAverage() > 0.25 || f->host.loadPeak() > 0.8)
 			text += std::string("\n") + obs_module_text("CpuHeavy");
@@ -461,7 +470,7 @@ static bool open_clicked(obs_properties_t *props, obs_property_t *, void *data)
 	if (!f || !f->host.loaded() || f->editor)
 		return false;
 	const char *name = obs_source_get_name(obs_filter_get_parent(f->source));
-	QString title = QString::fromStdString(f->host.pluginName());
+	QString title = QString::fromStdString(display_name(f));
 	if (name)
 		title += QString(" - ") + QString::fromUtf8(name);
 	auto *w = new Vst3EditorWindow(f->host.controller(), title);
