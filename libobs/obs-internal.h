@@ -18,6 +18,8 @@
 #pragma once
 
 #include "util/c99defs.h"
+
+#include <string.h>
 #include "util/darray.h"
 #include "util/deque.h"
 #include "util/dstr.h"
@@ -392,7 +394,9 @@ struct obs_core_audio {
 	 * master meter (max since the last read), and how many sources are soloed (monitoring) */
 	volatile float master_volume;
 	bool master_volume_set;
-	volatile float master_peak[2];
+	/* float bits (see master_peak_*): the audio thread raises it, the UI reads and resets it,
+	 * both atomically so no peak is lost in between. -1 = nothing mixed since the last read. */
+	volatile long master_peak[2];
 	volatile long monitor_solo_count;
 
 	DARRAY(struct obs_source *) render_order;
@@ -813,7 +817,7 @@ struct obs_source {
 	bool pending_stop;
 	bool audio_active;
 	bool user_muted;
-	bool monitor_solo; /* StudioPulse: soloed (PFL) */
+	volatile bool monitor_solo; /* StudioPulse: soloed (PFL); changed atomically */
 	bool muted;
 	/* set by a filter (a "send only" Bus Send) for the block being filtered: the block still
 	 * reaches monitoring and audio capture callbacks, but is left out of the mix */
@@ -1478,3 +1482,19 @@ extern void source_profiler_source_render_end(obs_source_t *source, uint64_t sta
 
 /* Remove source from profiler hashmaps */
 extern void source_profiler_remove_source(obs_source_t *source);
+
+/* master peak meter value <-> its atomic storage */
+static inline long master_peak_bits(float f)
+{
+	int32_t i;
+	memcpy(&i, &f, sizeof(i));
+	return (long)i;
+}
+
+static inline float master_peak_float(long l)
+{
+	const int32_t i = (int32_t)l;
+	float f;
+	memcpy(&f, &i, sizeof(f));
+	return f;
+}

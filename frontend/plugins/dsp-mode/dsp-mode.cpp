@@ -60,8 +60,8 @@ static void restore_old_default_device()
 			ok = set_default_playback(phones);
 		blog(ok ? LOG_INFO : LOG_WARNING, "[dsp-mode clean-up]: default playback device %s",
 		     ok ? "restored" : "could not be restored (set it in the Windows sound settings)");
-		if (!ok)
-			return; /* keep the file: tried again at the next start */
+		/* tried once only: at a later start the user may have picked a device themselves,
+		 * which must not be overridden again and again */
 	}
 	os_unlink(f.c_str());
 	os_unlink((f + ".bak").c_str());

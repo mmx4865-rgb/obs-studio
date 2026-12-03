@@ -626,9 +626,13 @@ bool audio_callback(void *param, uint64_t start_ts_in, uint64_t end_ts_in, uint6
 		}
 		if (channels == 1)
 			peak[1] = peak[0];
-		for (int ch = 0; ch < 2; ch++)
-			if (peak[ch] > audio->master_peak[ch])
-				audio->master_peak[ch] = peak[ch];
+		for (int ch = 0; ch < 2; ch++) {
+			long cur = os_atomic_load_long(&audio->master_peak[ch]);
+			while (peak[ch] > master_peak_float(cur) &&
+			       !os_atomic_compare_exchange_long(&audio->master_peak[ch], &cur,
+								master_peak_bits(peak[ch])))
+				;
+		}
 	}
 
 	/* ------------------------------------------------ */

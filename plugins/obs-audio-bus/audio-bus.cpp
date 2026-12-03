@@ -749,10 +749,19 @@ static void receiver_release(const std::string &uuid)
 	if (obs_source_t *src = obs_weak_source_get_source(r->weak)) {
 		obs_source_remove_audio_prefilter(src, receiver_prefilter, r.get()); /* waits for a block in progress */
 		obs_source_release(src);
+	} else {
+		/* The target is being or was destroyed: its hooks go with it, but for a moment its
+		 * audio thread may still call ours. Keep the receiver (a few bytes) instead of
+		 * freeing memory that call could still use. */
+		static std::vector<std::shared_ptr<Receiver>> keep;
+		std::lock_guard<std::mutex> g(g_receivers_mutex);
+		keep.push_back(r);
 	}
-	/* a destroyed target already dropped its hooks with itself */
-	r->bus->setReceiver(false);
 	std::lock_guard<std::mutex> g(g_receivers_mutex); /* the drive thread reads `weak` under it */
+	/* a new receiver for the same target may have been made meanwhile (undo, paste): it shares
+	 * the bus and has switched it on again */
+	if (g_receivers.find(uuid) == g_receivers.end())
+		r->bus->setReceiver(false);
 	obs_weak_source_release(r->weak);
 	r->weak = nullptr;
 }
@@ -789,7 +798,9 @@ static void drive_once()
 	const size_t channels = audio_output_get_channels(audio);
 	const enum speaker_layout speakers = audio_output_get_info(audio)->speakers;
 	for (auto &r : list) {
-		const bool silent = now - r->own_audio_ns.load() > kIdle;
+		/* written by the target's audio thread meanwhile (later than `now`): not silent */
+		const uint64_t own = r->own_audio_ns.load();
+		const bool silent = own < now && now - own > kIdle;
 		if (!silent || !r->bus->recentlyActive()) {
 			if (r->driving && !silent)
 				blog(LOG_INFO, "[audio-bus] '%s' has its own audio again", r->uuid.c_str());
@@ -1010,18 +1021,30 @@ static bool sends_into(obs_source_t *from, const std::string &to, int depth = 0)
 			auto *o = static_cast<bus_send *>(obs_obj_get_data(f));
 			if (!o)
 				return;
-			std::string next;
+			std::string next, bus;
 			{
 				std::lock_guard<std::mutex> g(o->bus_mutex);
 				next = o->receiver;
+				bus = o->bus_name;
 			}
-			if (next.empty())
+			/* a send to a Bus Return goes on through that Return's own sends */
+			obs_source_t *n = nullptr;
+			if (next.empty() && !bus.empty()) {
+				n = find_return_for_bus(bus);
+				if (n)
+					next = obs_source_get_uuid(n);
+			}
+			if (next.empty()) {
+				obs_source_release(n);
 				return;
+			}
 			if (next == c->to) {
+				obs_source_release(n);
 				c->found = true;
 				return;
 			}
-			obs_source_t *n = obs_get_source_by_uuid(next.c_str());
+			if (!n)
+				n = obs_get_source_by_uuid(next.c_str());
 			c->found = sends_into(n, c->to, c->depth + 1);
 			obs_source_release(n);
 		},

@@ -3990,6 +3990,10 @@ void obs_source_output_audio(obs_source_t *source, const struct obs_source_audio
 		pthread_mutex_lock(&source->audio_mutex);
 		source_output_audio_data(source, &data);
 		pthread_mutex_unlock(&source->audio_mutex);
+	} else {
+		/* a later filter held this block back: the "send only" mark was for it, not for the
+		 * next one */
+		source->audio_send_only = false;
 	}
 
 	pthread_mutex_unlock(&source->filter_mutex);
@@ -5965,9 +5969,9 @@ void obs_source_set_monitor_solo(obs_source_t *source, bool solo)
 {
 	if (!obs_source_valid(source, "obs_source_set_monitor_solo"))
 		return;
-	if (source->monitor_solo == solo)
+	/* exchange: two threads changing it at once must not count it twice */
+	if (os_atomic_set_bool(&source->monitor_solo, solo) == solo)
 		return;
-	source->monitor_solo = solo;
 	if (solo)
 		os_atomic_inc_long(&obs->audio.monitor_solo_count);
 	else

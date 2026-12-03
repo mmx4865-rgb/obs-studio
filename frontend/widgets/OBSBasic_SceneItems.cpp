@@ -21,6 +21,7 @@
 #include "ColorSelect.hpp"
 #include "OBSProjector.hpp"
 #include "VolControl.hpp"
+#include "ConsoleWidgets.hpp"
 
 #include <dialogs/NameDialog.hpp>
 #include <dialogs/OBSBasicAdvAudio.hpp>
@@ -205,6 +206,12 @@ void OBSBasic::ActivateAudioSource(OBSSource source)
 
 void OBSBasic::DeactivateAudioSource(OBSSource source)
 {
+	/* a source leaving the mixer (hidden, no longer playing audio) drops its solo: with no
+	 * SOLO key left it would keep every other source muted on the stream */
+	if (obs_source_get_monitor_solo(source)) {
+		obs_source_set_monitor_solo(source, false);
+		QMetaObject::invokeMethod(ConsoleBus::Get(), "SoloChanged", Qt::QueuedConnection);
+	}
 	for (size_t i = 0; i < volumes.size(); i++) {
 		if (volumes[i]->GetSource() == source) {
 			delete volumes[i];

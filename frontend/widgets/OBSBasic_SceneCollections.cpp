@@ -18,6 +18,7 @@
 #include "OBSBasic.hpp"
 
 #include <dialogs/OBSMissingFiles.hpp>
+#include <widgets/ConsoleWidgets.hpp>
 #include <importer/OBSImporter.hpp>
 #include <models/SceneCollection.hpp>
 #include <utility/item-widget-helpers.hpp>
@@ -1589,6 +1590,9 @@ void OBSBasic::ClearSceneData()
 		clearingFailed = true;
 	} else {
 		disableSaving--;
+
+		/* soloed sources were dropped with the scene data: update the SOLO lamp */
+		QMetaObject::invokeMethod(ConsoleBus::Get(), "SoloChanged", Qt::QueuedConnection);
 
 		blog(LOG_INFO, "All scene data cleared");
 		blog(LOG_INFO, "------------------------------------------------");

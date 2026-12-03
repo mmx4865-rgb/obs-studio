@@ -37,6 +37,8 @@ static constexpr int kN = sizeof(kPts) / sizeof(kPts[0]);
 
 double DbToPos(double db)
 {
+	if (std::isnan(db)) /* a broken filter's output must not show as full scale */
+		return 0.0;
 	if (std::isinf(db) && db < 0)
 		return 0.0;
 	if (db >= 0.0)

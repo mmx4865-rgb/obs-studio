@@ -78,6 +78,7 @@ struct vst3_filter {
 	QPointer<Vst3EditorWindow> embedded; /* shown inside the filters dialog */
 	QPointer<QWidget> embed_parent;      /* where the dialog wants it shown */
 	std::string error;
+	std::atomic<bool> destroyed{false}; /* destroy ran: `source` is gone, teardown is queued */
 	std::atomic<bool> dry_mix{false};
 	std::vector<float> dry[MAX_AUDIO_CHANNELS]; // audio thread only
 
@@ -275,13 +276,17 @@ static void vst3_update(void *data, obs_data_t *settings)
 		vst3_update_ui(f, settings);
 		return;
 	}
+	/* Not waiting for it: the caller's thread may be one the UI thread itself waits for
+	 * (obs-websocket's pool while it shuts down, a script on the graphics thread), which
+	 * would hang OBS. Queued in order, so it runs before a later destroy's teardown. */
 	obs_data_addref(settings);
 	run_on_ui(
 		[f, settings]() {
-			vst3_update_ui(f, settings);
+			if (!f->destroyed)
+				vst3_update_ui(f, settings);
 			obs_data_release(settings);
 		},
-		true);
+		false);
 }
 
 static void vst3_update_ui(vst3_filter *f, obs_data_t *settings)
@@ -392,7 +397,7 @@ static void *vst3_create(obs_data_t *settings, obs_source_t *source)
 			blog(LOG_WARNING, "[VST3] bundled plug-in '%s' is missing from the install", f->bundled->file);
 		bfree(p);
 	}
-	run_on_ui([&]() { vst3_update_ui(f, settings); }, true);
+	vst3_update(f, settings); /* off the UI thread: applied there shortly after */
 
 	/* The filters dialog shows the plug-in's own interface next to the filter list:
 	 * embed_editor(parent) puts it into `parent` (a widget with a box layout), release_editor
@@ -406,6 +411,7 @@ static void *vst3_create(obs_data_t *settings, obs_source_t *source)
 static void vst3_destroy(void *data)
 {
 	auto *f = static_cast<vst3_filter *>(data);
+	f->destroyed = true;
 	/* The editor and the plugin's GUI objects must be torn down on the UI thread, before the
 	 * module is unloaded. filter_audio is no longer called once destroy runs. */
 	run_on_ui(
@@ -545,7 +551,7 @@ static bool open_clicked(obs_properties_t *props, obs_property_t *, void *data)
 		f->editor = w;
 		/* closed by the user: show it in the filters dialog again */
 		QObject::connect(w, &Vst3EditorWindow::closed, w, [f, w]() {
-			if (f->editor != w)
+			if (f->editor != w || f->destroyed)
 				return;
 			f->editor = nullptr;
 			open_embedded(f);

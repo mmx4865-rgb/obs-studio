@@ -476,6 +476,12 @@ void VolControl::UpdateMonitorButton()
 void VolControl::MonitorClicked(bool checked)
 {
 	const obs_monitoring_type prev = obs_source_get_monitoring_type(source);
+	/* "monitor only" (heard in the headphones, kept off the stream): switching it off here would
+	 * mean "output only" and put it on the stream. Change it in Advanced Audio Properties. */
+	if (prev == OBS_MONITORING_TYPE_MONITOR_ONLY) {
+		UpdateMonitorButton();
+		return;
+	}
 	const obs_monitoring_type mt = checked ? OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT : OBS_MONITORING_TYPE_NONE;
 	if (prev == mt)
 		return;

@@ -945,11 +945,6 @@ static void main_crash_handler(const char *format, va_list args, void * /* param
 #endif
 	text[MAX_CRASH_REPORT_SIZE - 1] = 0;
 
-#ifdef _WIN32
-	/* the browser helpers would otherwise stay and block the browser at the next start */
-	end_browser_helpers(true, 0);
-#endif
-
 	string crashFilePath = "obs-studio/crashes";
 
 	delete_oldest_file(true, crashFilePath.c_str());
@@ -971,6 +966,12 @@ static void main_crash_handler(const char *format, va_list args, void * /* param
 	file << text;
 	file.close();
 
+#ifdef _WIN32
+	/* after the report is safe on disk (this may fault again in a badly crashed process):
+	 * the browser helpers would otherwise stay and block the browser at the next start */
+	end_browser_helpers(true, 0);
+#endif
+
 	string pathString(path.Get());
 
 #ifdef _WIN32
@@ -990,7 +991,7 @@ static void main_crash_handler(const char *format, va_list args, void * /* param
 #ifdef _WIN32
 	if (shutdown_hang) {
 		blog(LOG_ERROR, "Shutdown report saved to %s", absolutePath.c_str());
-		/* everything was saved before shutdown started: no "start in safe mode?" next time */
+		/* the watchdog starts once everything is saved: no "start in safe mode?" next time */
 		delete_safe_mode_sentinel();
 		/* plain exit() would run the DLL shutdown code that may be what is stuck */
 		TerminateProcess(GetCurrentProcess(), 1);

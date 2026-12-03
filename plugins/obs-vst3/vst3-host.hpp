@@ -41,6 +41,12 @@ public:
 
 	/* Audio thread: move pending edits into `out`. Never blocks. */
 	void drain(Steinberg::Vst::ParameterChanges &out);
+	/* drops edits not applied yet (a plug-in being unloaded: they are for its parameters) */
+	void clear()
+	{
+		std::lock_guard<std::mutex> g(mutex);
+		pending.clear();
+	}
 
 	std::atomic<bool> latencyChanged{false};
 

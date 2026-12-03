@@ -33,6 +33,9 @@ struct excl_device;
 
 struct audio_monitor {
 	obs_source_t *source;
+	/* own copy of the monitoring device id: a stream re-opens on the source's audio thread,
+	 * which must not read obs->audio.monitoring_device_id (freed when the user changes it) */
+	char *device_id;
 	IAudioClient *client;
 	IAudioRenderClient *render;
 
@@ -662,7 +665,7 @@ static bool audio_monitor_init_wasapi(struct audio_monitor *monitor)
 	}
 
 	IMMDevice *device = NULL;
-	const char *const id = obs->audio.monitoring_device_id;
+	const char *const id = monitor->device_id ? monitor->device_id : "default";
 	if (strcmp(id, "default") == 0) {
 		hr = immde->lpVtbl->GetDefaultAudioEndpoint(immde, eRender, eConsole, &device);
 	} else {
@@ -961,6 +964,8 @@ unlock:
 
 static inline void audio_monitor_free(struct audio_monitor *monitor)
 {
+	bfree(monitor->device_id);
+	monitor->device_id = NULL;
 	if (monitor->ignore)
 		return;
 
@@ -1003,6 +1008,9 @@ static bool audio_monitor_init(struct audio_monitor *monitor, obs_source_t *sour
 		warn("%s: No device ID set", __FUNCTION__);
 		return false;
 	}
+
+	bfree(monitor->device_id);
+	monitor->device_id = bstrdup(id);
 
 	if (monitor_would_ignore(source, id)) {
 		monitor->ignore = true;
@@ -1058,6 +1066,8 @@ static void suspend_all_monitors(void)
 		AcquireSRWLockExclusive(&m->playback_mutex);
 		audio_monitor_free_for_reconnect(m);
 		m->retry_ns = 0;
+		bfree(m->device_id); /* re-opens on the device now set */
+		m->device_id = bstrdup(obs->audio.monitoring_device_id);
 		ReleaseSRWLockExclusive(&m->playback_mutex);
 	}
 }

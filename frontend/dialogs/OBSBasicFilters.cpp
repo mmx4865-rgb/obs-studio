@@ -386,12 +386,15 @@ void OBSBasicFilters::ReleasePluginPane()
 		calldata_free(&cd);
 	}
 	paneFilter = nullptr;
-	if (pluginPane) {
-		pluginPane->hide();
-		pluginPane->deleteLater();
-		pluginPane = nullptr;
-	}
+	/* hide() can move the focus and re-enter UpdatePropertiesView, which may show a new pane:
+	 * only this pane is removed here */
+	QPointer<QWidget> pane = pluginPane;
+	pluginPane = nullptr;
 	paneContent = nullptr;
+	if (pane) {
+		pane->hide();
+		pane->deleteLater();
+	}
 }
 
 void OBSBasicFilters::UpdateProperties(void *data, calldata_t *)

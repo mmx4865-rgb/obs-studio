@@ -891,6 +891,7 @@ static bool obs_init_audio(struct audio_output_info *ai)
 		audio->master_volume = 1.0f;
 		audio->master_volume_set = true;
 	}
+	audio->master_peak[0] = audio->master_peak[1] = master_peak_bits(-1.0f); /* nothing mixed yet */
 
 	pthread_mutex_init_value(&audio->monitoring_mutex);
 
@@ -3499,8 +3500,7 @@ void obs_get_master_peak(float peak[2])
 	/* max since the previous read; a peak landing between the two lines is kept for the next.
 	 * -1 = nothing mixed since (the audio runs in blocks of ~21 ms, the meter redraws faster). */
 	for (int ch = 0; ch < 2; ch++) {
-		peak[ch] = obs->audio.master_peak[ch];
-		obs->audio.master_peak[ch] = -1.0f;
+		peak[ch] = master_peak_float(os_atomic_exchange_long(&obs->audio.master_peak[ch], master_peak_bits(-1.0f)));
 	}
 }
 

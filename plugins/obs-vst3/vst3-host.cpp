@@ -80,22 +80,31 @@ void Vst3ComponentHandler::drain(ParameterChanges &out)
 static std::mutex g_modules_mutex;
 static auto *g_modules = new std::map<std::string, VST3::Hosting::Module::Ptr>();
 
+/* one entry per file, however its path is spelled (separators, relative parts) */
+static std::string module_key(const std::string &path)
+{
+	std::error_code ec;
+	const auto c = std::filesystem::weakly_canonical(std::filesystem::u8path(path), ec);
+	return ec ? path : c.u8string();
+}
+
 static VST3::Hosting::Module::Ptr loaded_module(const std::string &path)
 {
 	std::lock_guard<std::mutex> g(g_modules_mutex);
-	auto it = g_modules->find(path);
+	auto it = g_modules->find(module_key(path));
 	return it != g_modules->end() ? it->second : nullptr;
 }
 
 static VST3::Hosting::Module::Ptr keep_module(const std::string &path, std::string &error)
 {
 	std::lock_guard<std::mutex> g(g_modules_mutex);
-	auto it = g_modules->find(path);
+	const std::string key = module_key(path);
+	auto it = g_modules->find(key);
 	if (it != g_modules->end())
 		return it->second;
 	auto mod = VST3::Hosting::Module::create(path, error);
 	if (mod)
-		g_modules->emplace(path, mod);
+		g_modules->emplace(key, mod);
 	return mod;
 }
 
@@ -312,6 +321,7 @@ void Vst3Host::shutdownLocked()
 	data.unprepare();
 	if (editController)
 		editController->setComponentHandler(nullptr);
+	handler.clear();
 	processor = nullptr;
 	editController = nullptr;
 	component = nullptr;

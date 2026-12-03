@@ -1677,9 +1677,6 @@ void OBSBasic::closeEvent(QCloseEvent *event)
 		return;
 
 	blog(LOG_INFO, SHUTDOWN_SEPARATOR);
-#ifdef _WIN32
-	StartShutdownWatchdog(); /* ends OBS with a report if the shutdown gets stuck */
-#endif
 
 	closing = true;
 
@@ -1716,6 +1713,11 @@ void OBSBasic::closeEvent(QCloseEvent *event)
 	Auth::Save();
 	SaveProjectNow();
 	auth.reset();
+
+#ifdef _WIN32
+	/* from here on everything is saved: ends OBS with a report if the rest gets stuck */
+	StartShutdownWatchdog();
+#endif
 
 	delete extraBrowsers;
 
