@@ -562,14 +562,17 @@ struct SendClock {
 /* One clock per source, shared by all of its Send filters, so they are anchored once - at the
  * same instant - no matter how long the sends earlier in the chain take on their first block. */
 static std::mutex g_clocks_mutex;
-static std::map<const obs_source_t *, std::weak_ptr<SendClock>> g_clocks;
+/* keyed by UUID, not by address: a receiver kept alive after its source went away holds the
+ * old clock, and a new source allocated at the same address must not inherit it */
+static std::map<std::string, std::weak_ptr<SendClock>> g_clocks;
 
 static std::shared_ptr<SendClock> clock_for(const obs_source_t *parent)
 {
+	const char *uuid = obs_source_get_uuid(parent);
 	std::lock_guard<std::mutex> g(g_clocks_mutex);
 	for (auto it = g_clocks.begin(); it != g_clocks.end();) // drop clocks of removed sources
 		it = it->second.expired() ? g_clocks.erase(it) : std::next(it);
-	auto &w = g_clocks[parent];
+	auto &w = g_clocks[uuid ? uuid : ""];
 	auto c = w.lock();
 	if (!c) {
 		c = std::make_shared<SendClock>();

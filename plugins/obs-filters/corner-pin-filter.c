@@ -3,7 +3,9 @@
 #include <obs-module.h>
 #include <graphics/vec2.h>
 #include <graphics/vec3.h>
+#include <util/threading.h>
 #include <math.h>
+#include <string.h>
 
 #define S_TL_X "tl_x"
 #define S_TL_Y "tl_y"
@@ -27,6 +29,9 @@ struct corner_pin {
 	float inv[3][3];
 	bool identity; /* corners where they belong: drawn unchanged */
 	bool valid;    /* shape can be drawn (not folded or collapsed) */
+
+	/* update (UI thread) publishes inv/identity/valid under this; render copies them out */
+	pthread_mutex_t lock;
 };
 
 static const char *corner_pin_get_name(void *unused)
@@ -97,22 +102,34 @@ static void corner_pin_update(void *data, obs_data_t *settings)
 	const char *keys_x[4] = {S_TL_X, S_TR_X, S_BR_X, S_BL_X};
 	const char *keys_y[4] = {S_TL_Y, S_TR_Y, S_BR_Y, S_BL_Y};
 
-	f->identity = true;
+	/* computed on a copy: the render thread must never see a half-written matrix */
+	struct corner_pin t;
+	t.identity = true;
 	for (int n = 0; n < 4; n++) {
 		const double ox = obs_data_get_double(settings, keys_x[n]) / 100.0;
 		const double oy = obs_data_get_double(settings, keys_y[n]) / 100.0;
-		f->x[n] = base_x[n] + ox;
-		f->y[n] = base_y[n] + oy;
+		t.x[n] = base_x[n] + ox;
+		t.y[n] = base_y[n] + oy;
 		if (ox != 0.0 || oy != 0.0)
-			f->identity = false;
+			t.identity = false;
 	}
-	f->valid = f->identity || compute_matrix(f);
+	memset(t.inv, 0, sizeof(t.inv));
+	t.valid = t.identity || compute_matrix(&t);
+
+	pthread_mutex_lock(&f->lock);
+	memcpy(f->x, t.x, sizeof(f->x));
+	memcpy(f->y, t.y, sizeof(f->y));
+	memcpy(f->inv, t.inv, sizeof(f->inv));
+	f->identity = t.identity;
+	f->valid = t.valid;
+	pthread_mutex_unlock(&f->lock);
 }
 
 static void *corner_pin_create(obs_data_t *settings, obs_source_t *context)
 {
 	struct corner_pin *f = bzalloc(sizeof(*f));
 	f->context = context;
+	pthread_mutex_init(&f->lock, NULL);
 
 	char *path = obs_module_file("corner_pin_filter.effect");
 	obs_enter_graphics();
@@ -120,6 +137,7 @@ static void *corner_pin_create(obs_data_t *settings, obs_source_t *context)
 	obs_leave_graphics();
 	bfree(path);
 	if (!f->effect) {
+		pthread_mutex_destroy(&f->lock);
 		bfree(f);
 		return NULL;
 	}
@@ -138,6 +156,7 @@ static void corner_pin_destroy(void *data)
 	obs_enter_graphics();
 	gs_effect_destroy(f->effect);
 	obs_leave_graphics();
+	pthread_mutex_destroy(&f->lock);
 	bfree(f);
 }
 
@@ -182,11 +201,17 @@ static void corner_pin_render(void *data, gs_effect_t *effect)
 	const uint32_t w = obs_source_get_base_width(target);
 	const uint32_t h = obs_source_get_base_height(target);
 
-	if (f->identity || !w || !h) {
+	float inv[3][3];
+	pthread_mutex_lock(&f->lock);
+	const bool identity = f->identity, valid = f->valid;
+	memcpy(inv, f->inv, sizeof(inv));
+	pthread_mutex_unlock(&f->lock);
+
+	if (identity || !w || !h) {
 		obs_source_skip_video_filter(f->context);
 		return;
 	}
-	if (!f->valid)
+	if (!valid)
 		return; /* folded shape: nothing sensible to draw */
 
 	const enum gs_color_space preferred[] = {GS_CS_SRGB, GS_CS_SRGB_16F, GS_CS_709_EXTENDED};
@@ -200,7 +225,7 @@ static void corner_pin_render(void *data, gs_effect_t *effect)
 							     OBS_NO_DIRECT_RENDERING)) {
 		for (int r = 0; r < 3; r++) {
 			struct vec3 row;
-			vec3_set(&row, f->inv[r][0], f->inv[r][1], f->inv[r][2]);
+			vec3_set(&row, inv[r][0], inv[r][1], inv[r][2]);
 			gs_effect_set_vec3(f->param_row[r], &row);
 		}
 		gs_effect_set_float(f->param_multiplier, multiplier);

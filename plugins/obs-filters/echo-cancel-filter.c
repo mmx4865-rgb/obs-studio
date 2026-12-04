@@ -99,6 +99,12 @@ static const char *ec_name(void *unused)
 
 /* ---- reference ------------------------------------------------------------------------ */
 
+/* nanoseconds for `n` samples, without overflowing on long uptimes */
+static inline uint64_t samples_to_ns(uint64_t n, uint32_t rate)
+{
+	return n / rate * 1000000000ULL + n % rate * 1000000000ULL / rate;
+}
+
 static void ref_audio(void *param, obs_source_t *source, const struct audio_data *audio, bool muted)
 {
 	UNUSED_PARAMETER(source);
@@ -114,7 +120,7 @@ static void ref_audio(void *param, obs_source_t *source, const struct audio_data
 	const uint64_t ns_per = 1000000000ULL;
 	if (ec->anchored) {
 		/* where this packet should start, by the samples already written */
-		const uint64_t expect = ec->anchor_ts + (ec->written - ec->anchor_n) * ns_per / ec->rate;
+		const uint64_t expect = ec->anchor_ts + samples_to_ns(ec->written - ec->anchor_n, ec->rate);
 		const int64_t diff = (int64_t)audio->timestamp - (int64_t)expect;
 		if (diff > 20000000 && diff < 1000000000) {
 			/* the output was silent for a while (loopback sends nothing then): fill the gap */
@@ -139,7 +145,7 @@ static void ref_audio(void *param, obs_source_t *source, const struct audio_data
 static uint64_t ref_end(struct echo_data *ec)
 {
 	pthread_mutex_lock(&ec->ref_mutex);
-	const uint64_t end = ec->anchored ? ec->anchor_ts + (ec->written - ec->anchor_n) * 1000000000ULL / ec->rate
+	const uint64_t end = ec->anchored ? ec->anchor_ts + samples_to_ns(ec->written - ec->anchor_n, ec->rate)
 					  : 0;
 	pthread_mutex_unlock(&ec->ref_mutex);
 	return end;
