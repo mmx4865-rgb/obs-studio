@@ -1,12 +1,12 @@
 # ClearMax — 무료 브릭월 리미터 / 맥시마이저 (VST2)
 
 W1 Limiter처럼 **Threshold + Output Ceiling** 두 개로 쓰는 무료 리미터 플러그인입니다.
-다른 무료 리미터들의 좋은 점을 더했습니다.
+**레이턴시 0** (소리 지연 없음) 이면서 오버슈트 없는 진짜 브릭월로 동작합니다.
 
 | 기능 | 참고한 플러그인 | 설명 |
 |---|---|---|
 | Threshold / Ceiling | W1 Limiter | 임계값을 낮출수록 소리가 커지고, 출력은 Ceiling을 절대 넘지 않음 |
-| Lookahead (0–10 ms) | LoudMax, TDR Limiter | 피크가 오기 전에 미리 게인을 줄여서 찌그러짐 없이 잡음 |
+| 제로 레이턴시 + 홀드 | — | 지연 없이 즉시 잡고, 줄인 게인을 잠깐(20 ms) 붙잡아 저음 찌그러짐 방지 |
 | Auto Release | Limiter №6, L2 계열 | 짧은 피크는 빨리, 계속 눌리는 소리는 천천히 풀어서 펌핑 감소 |
 | Safety Clip | Limiter №6 | 계산 오차가 있어도 Ceiling 초과 0 |
 
@@ -43,12 +43,11 @@ W1 Limiter처럼 **Threshold + Output Ceiling** 두 개로 쓰는 무료 리미�
 | Ceiling | -30 ~ 0 dB | -1 dB |
 | Release | 1 ~ 1000 ms | 50 ms |
 | Auto Release | On / Off | On |
-| Lookahead | 0 ~ 10 ms | 2 ms |
 
-Lookahead만큼 소리가 늦게 나옵니다 (기본 2 ms, 방송에선 체감 불가). 0 ms면 지연이 없지만 리미팅이 조금 거칠어집니다.
+소리 지연은 0입니다. 영상과 싱크가 어긋나지 않고, 모니터링할 때도 늦게 들리지 않습니다.
 
 ### 방송용 추천값 (마이크)
-Threshold -6 ~ -10 dB, Ceiling -1 dB, Release 50 ms, Auto Release On, Lookahead 2 ms
+Threshold -6 ~ -10 dB, Ceiling -1 dB, Release 50 ms, Auto Release On
 
 ## 빌드
 
@@ -71,15 +70,18 @@ src/clearmax_dsp.h          리미터 엔진 (OS/VST 의존성 없음)
 src/clearmax_plugin.cpp     VST2 진입점, 파라미터, 오디오 처리
 src/clearmax_editor_win.cpp Windows GUI (Win32/GDI, 외부 라이브러리 없음)
 src/aeffectx.h              VeSTige VST2 호환 헤더 (GPL, LMMS 프로젝트)
-tests/test_dsp.cpp          엔진 테스트 (오버슈트, 투명성, NaN, 파라미터 변경)
+tests/test_dsp.cpp          엔진 테스트 (오버슈트, 레이턴시 0, 왜곡, NaN, 파라미터 변경)
 tests/test_host.cpp         OBS와 같은 순서로 플러그인을 로드하는 테스트 호스트
 ```
 
 ## 동작 원리
 
 입력에 `-Threshold` dB만큼 게인을 주고, 모든 채널 중 가장 큰 피크 기준으로 `Ceiling / 피크` 만큼
-게인을 줄입니다. 룩어헤드 창(W 샘플) 안의 최소 게인을 유지한 뒤 같은 길이로 평균을 내서 부드러운
-어택을 만들고, 오디오를 W-1 샘플 지연시켜 피크가 나오는 순간 게인이 이미 충분히 내려가 있도록 합니다.
-그래서 오버슈트 없이 진짜 브릭월로 동작합니다.
+게인을 줄입니다. 지연 없이 **그 샘플에서 바로** 줄이기 때문에 레이턴시가 0이고, 게인은 항상
+"이 샘플에 필요한 값" 이하로 유지되므로 출력이 Ceiling을 넘지 않습니다.
+
+즉시 줄이는 방식은 저음 파형의 봉우리 사이에서 게인이 출렁이면 찌그러짐이 생기는데, 줄인 게인을
+20 ms(또는 Release가 더 짧으면 Release 시간) 동안 붙잡아 두어서 이를 막습니다. 측정 결과 30 Hz ~ 1 kHz
+사인파를 6 dB 눌러도 THD+N이 -148 dB 이하(측정 한계 수준)입니다.
 
 이 플러그인은 W1 Limiter나 Waves의 코드를 사용하지 않은 독자 구현이며, 해당 회사와 관계가 없습니다.

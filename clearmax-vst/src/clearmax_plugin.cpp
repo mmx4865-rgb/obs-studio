@@ -35,7 +35,6 @@ static const double kDefaults[kNumParams] = {
 	-1.0, /* ceiling dB */
 	50.0, /* release ms */
 	1.0,  /* auto release on */
-	2.0,  /* lookahead ms */
 };
 
 static double clamp01(double v)
@@ -57,8 +56,6 @@ double param_to_plain(int id, float norm)
 		return kReleaseMinMs * std::pow(kReleaseMaxMs / kReleaseMinMs, v);
 	case kParamAutoRelease:
 		return v >= 0.5 ? 1.0 : 0.0;
-	case kParamLookahead:
-		return v * kLookaheadMaxMs;
 	default:
 		return 0.0;
 	}
@@ -81,9 +78,6 @@ float plain_to_param(int id, double plain)
 	case kParamAutoRelease:
 		v = plain >= 0.5 ? 1.0 : 0.0;
 		break;
-	case kParamLookahead:
-		v = plain / kLookaheadMaxMs;
-		break;
 	default:
 		break;
 	}
@@ -99,13 +93,13 @@ float param_default(int id)
 
 const char *param_name(int id)
 {
-	static const char *names[kNumParams] = {"Thresh", "Ceiling", "Release", "AutoRel", "Lookahd"};
+	static const char *names[kNumParams] = {"Thresh", "Ceiling", "Release", "AutoRel"};
 	return (id >= 0 && id < kNumParams) ? names[id] : "";
 }
 
 const char *param_long_name(int id)
 {
-	static const char *names[kNumParams] = {"Threshold", "Ceiling", "Release", "Auto Release", "Lookahead"};
+	static const char *names[kNumParams] = {"Threshold", "Ceiling", "Release", "Auto Release"};
 	return (id >= 0 && id < kNumParams) ? names[id] : "";
 }
 
@@ -116,7 +110,6 @@ const char *param_unit(int id)
 	case kParamCeiling:
 		return "dB";
 	case kParamRelease:
-	case kParamLookahead:
 		return "ms";
 	default:
 		return "";
@@ -138,9 +131,6 @@ void param_display(int id, float norm, char *buf, size_t size)
 		break;
 	case kParamAutoRelease:
 		snprintf(buf, size, "%s", v >= 0.5 ? "On" : "Off");
-		break;
-	case kParamLookahead:
-		snprintf(buf, size, "%.1f", v);
 		break;
 	default:
 		buf[0] = '\0';
@@ -230,8 +220,8 @@ Plugin::Plugin(audioMasterCallback host) : host_(host)
 	effect_.uniqueID = CCONST('C', 'l', 'M', 'x');
 	effect_.version = CLEARMAX_VERSION;
 
+	effect_.initialDelay = 0; /* zero latency */
 	apply_params_if_dirty();
-	update_latency();
 }
 
 Plugin::~Plugin()
@@ -256,8 +246,6 @@ void Plugin::set_param(int id, float norm)
 		return;
 	params_[id].store((float)clamp01(norm));
 	dirty_.store(true);
-	if (id == kParamLookahead)
-		update_latency();
 }
 
 void Plugin::begin_edit(int id)
@@ -279,12 +267,6 @@ void Plugin::end_edit(int id)
 		host_(&effect_, audioMasterEndEdit, id, 0, nullptr, 0.0f);
 }
 
-void Plugin::update_latency()
-{
-	size_t window = Limiter::window_for(sample_rate_, param_to_plain(kParamLookahead, get_param(kParamLookahead)));
-	effect_.initialDelay = (int)(window - 1);
-}
-
 void Plugin::apply_params_if_dirty()
 {
 	if (!dirty_.exchange(false))
@@ -295,7 +277,6 @@ void Plugin::apply_params_if_dirty()
 	p.ceiling_db = param_to_plain(kParamCeiling, get_param(kParamCeiling));
 	p.release_ms = param_to_plain(kParamRelease, get_param(kParamRelease));
 	p.auto_release = param_to_plain(kParamAutoRelease, get_param(kParamAutoRelease)) >= 0.5;
-	p.lookahead_ms = param_to_plain(kParamLookahead, get_param(kParamLookahead));
 	dsp_->set_params(p);
 }
 
@@ -371,11 +352,9 @@ intptr_t Plugin::dispatch(int opcode, int index, intptr_t value, void *ptr, floa
 
 	case effSetSampleRate:
 		if (opt >= 8000.0f && opt <= (float)kMaxSampleRate) {
-			sample_rate_ = opt;
 			dsp_->set_sample_rate(opt);
 			dirty_.store(true);
 			apply_params_if_dirty();
-			update_latency();
 		}
 		return 0;
 
@@ -414,7 +393,7 @@ intptr_t Plugin::dispatch(int opcode, int index, intptr_t value, void *ptr, floa
 		return -1;
 
 	case kEffGetTailSize:
-		return effect_.initialDelay + 1;
+		return 1; /* 1 = no tail */
 
 	case kEffGetParameterProperties:
 		return 0;

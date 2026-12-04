@@ -24,7 +24,6 @@ enum ParamId {
 	kParamCeiling,
 	kParamRelease,
 	kParamAutoRelease,
-	kParamLookahead,
 	kNumParams
 };
 
@@ -63,7 +62,6 @@ public:
 
 private:
 	void apply_params_if_dirty();
-	void update_latency();
 
 	AEffect effect_;
 	audioMasterCallback host_;
@@ -72,7 +70,6 @@ private:
 	std::atomic<float> params_[kNumParams];
 	std::atomic<bool> dirty_{true};
 
-	double sample_rate_ = 48000.0;
 	Editor *editor_ = nullptr;
 
 	float scratch_[kMaxChannels][1024];

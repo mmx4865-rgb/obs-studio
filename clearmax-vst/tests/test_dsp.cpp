@@ -73,7 +73,7 @@ int main()
 	const double rates[] = {44100, 48000, 96000};
 	const double thrs[] = {0, -3, -12, -30};
 	const double ceils[] = {0, -0.1, -1, -6, -30};
-	const double looks[] = {0, 0.1, 2, 5, 10};
+	const double holds[] = {0, 5, 20, 50};
 	const double rels[] = {1, 50, 1000};
 	int cases = 0;
 
@@ -81,14 +81,14 @@ int main()
 	for (double sr : rates)
 		for (double t : thrs)
 			for (double c : ceils)
-				for (double la : looks)
+				for (double hd : holds)
 					for (double rl : rels)
 						for (int a = 0; a < 2; a++) {
 							lim->set_sample_rate(sr);
 							Params p;
 							p.threshold_db = t;
 							p.ceiling_db = c;
-							p.lookahead_ms = la;
+							p.hold_ms = hd;
 							p.release_ms = rl;
 							p.auto_release = a != 0;
 							lim->set_params(p);
@@ -102,18 +102,17 @@ int main()
 							float mx = run(*lim, L, R, (cases % 2) == 0);
 							float cl = db_to_lin(c);
 							CHECK(mx <= cl * 1.000001f,
-							      "overshoot sr=%g thr=%g ceil=%g look=%g rel=%g auto=%d max=%g ceil=%g",
-							      sr, t, c, la, rl, a, mx, cl);
+							      "overshoot sr=%g thr=%g ceil=%g hold=%g rel=%g auto=%d max=%g ceil=%g",
+							      sr, t, c, hd, rl, a, mx, cl);
 							cases++;
 						}
 
-	/* 2. transparent below threshold: exact gain + exact latency */
+	/* 2. transparent below threshold: exact gain, ZERO latency */
 	{
 		lim->set_sample_rate(48000);
 		Params p;
 		p.threshold_db = -6;
 		p.ceiling_db = 0;
-		p.lookahead_ms = 2;
 		lim->set_params(p);
 		lim->reset();
 		const int D = lim->latency();
@@ -124,7 +123,7 @@ int main()
 		float g = db_to_lin(6.0), err = 0;
 		for (size_t i = (size_t)D; i < N; i++)
 			err = std::fmax(err, std::fabs(L[i] - ref[i - D] * g));
-		CHECK(D == 96, "latency %d != 96", D);
+		CHECK(D == 0, "latency %d != 0", D);
 		CHECK(err < 1e-5f, "not transparent: err=%g", err);
 		std::printf("transparency: latency %d samples, max err %g\n", D, err);
 	}
@@ -169,7 +168,8 @@ int main()
 	{
 		for (int k = 0; k < 40; k++) {
 			Params p;
-			p.lookahead_ms = looks[k % 5];
+			p.hold_ms = holds[k % 4];
+			p.release_ms = rels[k % 3];
 			p.ceiling_db = ceils[k % 5];
 			p.threshold_db = thrs[k % 4];
 			p.auto_release = k % 2;
@@ -190,17 +190,89 @@ int main()
 		p.threshold_db = NAN;
 		p.ceiling_db = 50;
 		p.release_ms = -1;
-		p.lookahead_ms = 1e9;
+		p.hold_ms = 1e9;
 		lim->set_params(p);
 		CHECK(lim->params().ceiling_db == 0.0, "ceiling not clamped");
 		CHECK(lim->params().threshold_db == kThresholdMinDb, "NaN threshold not clamped");
-		CHECK(lim->params().lookahead_ms == kLookaheadMaxMs, "lookahead not clamped");
+		CHECK(lim->params().hold_ms == kHoldMaxMs, "hold not clamped");
 		lim->set_sample_rate(0);
 		lim->set_sample_rate(1e9);
 		for (size_t i = 0; i < 4096; i++)
 			L[i] = R[i] = frand() * 10;
 		std::vector<float> l(L.begin(), L.begin() + 4096), r(R.begin(), R.begin() + 4096);
 		CHECK(run(*lim, l, r, true) <= 1.000001f, "overshoot at extreme sample rate");
+	}
+
+
+	/* 7. zero latency: an impulse comes out on the very same sample,
+	 *    also while the limiter is reducing gain */
+	{
+		lim->set_sample_rate(48000);
+		Params p;
+		p.threshold_db = -6;
+		p.ceiling_db = -1;
+		lim->set_params(p);
+		lim->reset();
+		std::vector<float> l(4800, 0.0f), r(4800, 0.0f);
+		l[1000] = 0.01f;  /* quiet click */
+		l[3000] = 0.99f;  /* loud click, gets limited */
+		const float *in[2] = {l.data(), r.data()};
+		std::vector<float> ol(l.size()), orr(l.size());
+		float *out[2] = {ol.data(), orr.data()};
+		lim->process(in, out, 2, (int)l.size());
+		size_t first = 0, second = 0;
+		for (size_t i = 0; i < ol.size(); i++)
+			if (ol[i] != 0.0f) {
+				if (!first)
+					first = i;
+				else if (!second)
+					second = i;
+			}
+		CHECK(first == 1000 && second == 3000, "impulses moved: %zu %zu (expected 1000 3000)", first, second);
+		CHECK(std::fabs(ol[3000] - db_to_lin(-1)) < 1e-6f, "loud click not at ceiling: %g", ol[3000]);
+		std::printf("latency: impulses out at %zu and %zu (in at 1000 and 3000)\n", first, second);
+	}
+
+	/* 8. distortion of a steady sine pushed 6 dB into the limiter */
+	{
+		const double freqs[] = {30, 50, 100, 1000};
+		for (double f : freqs) {
+			lim->set_sample_rate(48000);
+			Params p;
+			p.threshold_db = -6;
+			p.ceiling_db = -1;
+			p.release_ms = 50;
+			lim->set_params(p);
+			lim->reset();
+			const int n = 48000 * 3;
+			std::vector<float> x(n);
+			for (int i = 0; i < n; i++)
+				x[i] = 0.9f * (float)std::sin(2 * 3.141592653589793 * f * i / 48000.0);
+			const float *in[2] = {x.data(), x.data()};
+			float *out[2] = {x.data(), nullptr};
+			lim->process(in, out, 2, n);
+			double ss = 0, sc = 0, cc = 0, xs = 0, xc = 0;
+			for (int i = 48000; i < n; i++) {
+				double sv = std::sin(2 * 3.141592653589793 * f * i / 48000.0);
+				double cv = std::cos(2 * 3.141592653589793 * f * i / 48000.0);
+				ss += sv * sv;
+				cc += cv * cv;
+				sc += sv * cv;
+				xs += x[i] * sv;
+				xc += x[i] * cv;
+			}
+			double det = ss * cc - sc * sc, A = (xs * cc - xc * sc) / det, B = (xc * ss - xs * sc) / det;
+			double e = 0, t = 0;
+			for (int i = 48000; i < n; i++) {
+				double fit = A * std::sin(2 * 3.141592653589793 * f * i / 48000.0) +
+					     B * std::cos(2 * 3.141592653589793 * f * i / 48000.0);
+				e += (x[i] - fit) * (x[i] - fit);
+				t += fit * fit;
+			}
+			double thd = 10 * std::log10(e / t);
+			std::printf("distortion: %4.0f Hz sine, 6 dB of limiting: THD+N %.1f dB\n", f, thd);
+			CHECK(thd < -90.0, "%g Hz THD+N %.1f dB", f, thd);
+		}
 	}
 
 	std::printf("%d brickwall cases, %s (%d failures)\n", cases, g_fails ? "FAILED" : "ALL PASSED", g_fails);

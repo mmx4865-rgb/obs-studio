@@ -201,9 +201,9 @@ static void test_editor(AEffect *e, const char *shot)
 			/* drag the threshold slider down by 30 px */
 			float before = e->getParameter(e, 0);
 			int a0 = g_automate, b0 = g_begin, e0 = g_end;
-			SendMessageW(child, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(110 * w / 520, 150 * h / 290));
-			SendMessageW(child, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(110 * w / 520, 180 * h / 290));
-			SendMessageW(child, WM_LBUTTONUP, 0, MAKELPARAM(110 * w / 520, 180 * h / 290));
+			SendMessageW(child, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(110 * w / 440, 150 * h / 290));
+			SendMessageW(child, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(110 * w / 440, 180 * h / 290));
+			SendMessageW(child, WM_LBUTTONUP, 0, MAKELPARAM(110 * w / 440, 180 * h / 290));
 			float after = e->getParameter(e, 0);
 			CHECK(after < before, "drag did not lower threshold (%f -> %f)", before, after);
 			CHECK(g_automate > a0 && g_begin == b0 + 1 && g_end == e0 + 1,
@@ -212,15 +212,15 @@ static void test_editor(AEffect *e, const char *shot)
 
 			/* toggle auto release twice */
 			float ar = e->getParameter(e, 3);
-			SendMessageW(child, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(430 * w / 520, 265 * h / 290));
-			SendMessageW(child, WM_LBUTTONUP, 0, MAKELPARAM(430 * w / 520, 265 * h / 290));
+			SendMessageW(child, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(357 * w / 440, 265 * h / 290));
+			SendMessageW(child, WM_LBUTTONUP, 0, MAKELPARAM(357 * w / 440, 265 * h / 290));
 			CHECK(e->getParameter(e, 3) != ar, "auto release toggle failed");
-			SendMessageW(child, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(430 * w / 520, 265 * h / 290));
-			SendMessageW(child, WM_LBUTTONUP, 0, MAKELPARAM(430 * w / 520, 265 * h / 290));
+			SendMessageW(child, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(357 * w / 440, 265 * h / 290));
+			SendMessageW(child, WM_LBUTTONUP, 0, MAKELPARAM(357 * w / 440, 265 * h / 290));
 			CHECK(e->getParameter(e, 3) == ar, "auto release toggle back failed");
 
 			/* double click resets to default */
-			SendMessageW(child, WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(110 * w / 520, 150 * h / 290));
+			SendMessageW(child, WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(110 * w / 440, 150 * h / 290));
 			CHECK(std::fabs(e->getParameter(e, 0) - before) < 1e-6f, "double click did not reset");
 
 			for (int k = 0; k < 3; k++) /* a burst of audio for the meters */
@@ -262,7 +262,7 @@ static int run_instance(Lib &lib, const char *shot)
 		return 1;
 
 	CHECK(e->magic == kEffectMagic, "bad magic");
-	CHECK(e->numParams == 5, "numParams=%d", e->numParams);
+	CHECK(e->numParams == 4, "numParams=%d", e->numParams);
 	CHECK(e->numInputs == 2 && e->numOutputs == 2, "io %d/%d", e->numInputs, e->numOutputs);
 	CHECK(e->flags & effFlagsCanReplacing, "no replacing");
 	CHECK(!(e->flags & effFlagsIsSynth), "synth flag set");
@@ -293,8 +293,8 @@ static int run_instance(Lib &lib, const char *shot)
 		std::printf("  param %d: %-8s = %s %s\n", i, buf[0], buf[2], buf[1]);
 	}
 
-	/* defaults: -6 dB threshold, -1 dB ceiling, lookahead 2 ms */
-	CHECK(e->initialDelay == 96, "initialDelay %d (expected 96 @48k/2ms)", e->initialDelay);
+	/* zero latency: hosts must not have to compensate anything */
+	CHECK(e->initialDelay == 0, "initialDelay %d (expected 0)", e->initialDelay);
 
 	/* get/set round trip (this is how OBS saves settings) */
 	std::vector<float> saved;
@@ -349,7 +349,7 @@ static int run_instance(Lib &lib, const char *shot)
 	e->dispatcher(e, effMainsChanged, 0, 0, nullptr, 0);
 	e->dispatcher(e, effSetSampleRate, 0, 0, nullptr, 96000.0f);
 	e->dispatcher(e, effMainsChanged, 0, 1, nullptr, 0);
-	CHECK(e->initialDelay == 192, "initialDelay %d @96k", e->initialDelay);
+	CHECK(e->initialDelay == 0, "initialDelay %d @96k", e->initialDelay);
 	e->dispatcher(e, effSetSampleRate, 0, 0, nullptr, 48000.0f);
 
 #if defined(_WIN32)

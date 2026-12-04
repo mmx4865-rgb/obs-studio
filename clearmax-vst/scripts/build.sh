@@ -28,7 +28,7 @@ if command -v x86_64-w64-mingw32-g++ >/dev/null; then
 	$W $CXXFLAGS -static tests/test_host.cpp -o "$OUT/test_host.exe" -luser32 -lgdi32
 	if command -v wine >/dev/null; then
 		echo "== Windows host test under Wine"
-		export WINEDEBUG=-all WINEPREFIX="${WINEPREFIX:-$PWD/$OUT/wineprefix}"
+		export WINEDEBUG=-all WINEPREFIX="${WINEPREFIX:-$(cd "$OUT" && pwd)/wineprefix}"
 		RUN="wine"
 		[ -z "${DISPLAY:-}" ] && command -v xvfb-run >/dev/null && RUN="xvfb-run -a wine"
 		# Wine can exit 0 even when it crashes: require the pass line

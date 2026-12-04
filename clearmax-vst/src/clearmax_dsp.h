@@ -7,23 +7,26 @@
  * the Free Software Foundation; either version 2 of the License, or
  * (at your option) any later version.
  *
- * DSP engine (no VST / OS dependencies, header only).
+ * DSP engine (no VST / OS dependencies, header only). ZERO LATENCY.
  *
  * Signal flow per sample (all channels linked):
  *
  *   input * makeup(-threshold)
  *     -> linked peak detection
  *     -> required gain = ceiling / peak
- *     -> sliding window minimum over the lookahead window
- *     -> moving average of the same length (smooth attack ramp)
- *     -> release smoothing (fixed or program dependent)
- *     -> applied to the lookahead-delayed audio
+ *     -> gain computer:
+ *          attack : instant (the gain drops to what this very sample needs)
+ *          hold   : the reduced gain is held (20 ms, or the release time
+ *                   if shorter) so it does not ripple between the peaks
+ *                   of low frequency waves (ripple = distortion). 20 ms
+ *                   keeps a steady 25 Hz sine distortion free.
+ *          release: fixed or program dependent, never above what the
+ *                   current sample needs
+ *     -> applied to the SAME sample (no delay line)
  *     -> final safety clip at the ceiling
  *
- * With window W the audio is delayed by W-1 samples. Because the minimum
- * hold and the average both span W samples, the averaged gain is already
- * at (or below) the gain a peak needs when that peak leaves the delay
- * line, so the limiter never overshoots the ceiling.
+ * Brickwall guarantee: after every step the gain is <= the gain the
+ * current sample requires, so |output| <= ceiling without any lookahead.
  */
 
 #pragma once
@@ -43,13 +46,12 @@ constexpr double kCeilingMinDb = -30.0;
 constexpr double kCeilingMaxDb = 0.0;
 constexpr double kReleaseMinMs = 1.0;
 constexpr double kReleaseMaxMs = 1000.0;
-constexpr double kLookaheadMaxMs = 10.0;
+constexpr double kHoldMaxMs = 50.0;
+constexpr double kDefaultHoldMs = 20.0; /* clean down to 25 Hz */
+constexpr double kMinSampleRate = 8000.0;
 constexpr double kMaxSampleRate = 384000.0;
 
 constexpr int kMaxChannels = 2;
-
-/* maximum lookahead window in samples (delay + 1) */
-constexpr size_t kMaxWindow = (size_t)(kMaxSampleRate * kLookaheadMaxMs / 1000.0) + 2;
 
 /* auto release */
 constexpr double kAutoFastScale = 0.3;
@@ -72,37 +74,33 @@ struct Params {
 	double ceiling_db = -1.0;
 	double release_ms = 50.0;
 	bool auto_release = true;
-	double lookahead_ms = 2.0;
+	double hold_ms = kDefaultHoldMs; /* internal, not exposed to the user */
 };
 
 class Limiter {
 public:
 	Limiter() { set_sample_rate(48000.0); }
 
-	/* Not real-time safe with respect to process(): call while not
-	 * processing (VST hosts only change the rate while suspended). */
 	void set_sample_rate(double sr)
 	{
-		if (!(sr >= 8000.0))
-			sr = 8000.0;
+		if (!(sr >= kMinSampleRate))
+			sr = kMinSampleRate;
 		if (sr > kMaxSampleRate)
 			sr = kMaxSampleRate;
 		sample_rate_ = sr;
-		window_ = 0; /* force a reset in set_params */
 		set_params(params_);
 	}
 
 	double sample_rate() const { return sample_rate_; }
 
-	/* Real-time safe (no allocation). Resets the delay line only if the
-	 * lookahead length changes. */
+	/* Real-time safe (no allocation, no state reset). */
 	void set_params(const Params &in)
 	{
 		Params p = in;
 		p.threshold_db = clamp(p.threshold_db, kThresholdMinDb, kThresholdMaxDb);
 		p.ceiling_db = clamp(p.ceiling_db, kCeilingMinDb, kCeilingMaxDb);
 		p.release_ms = clamp(p.release_ms, kReleaseMinMs, kReleaseMaxMs);
-		p.lookahead_ms = clamp(p.lookahead_ms, 0.0, kLookaheadMaxMs);
+		p.hold_ms = clamp(p.hold_ms, 0.0, kHoldMaxMs);
 		params_ = p;
 
 		input_gain_ = db_to_lin(-p.threshold_db);
@@ -111,39 +109,23 @@ public:
 		release_fast_coef_ = time_coef(p.release_ms * kAutoFastScale);
 		release_slow_coef_ = time_coef(p.release_ms * kAutoSlowScale);
 		avg_coef_ = time_coef(kAutoAvgMs);
-
-		size_t window = window_for(sample_rate_, p.lookahead_ms);
-		if (window != window_) {
-			window_ = window;
-			reset();
-		}
+		/* never hold longer than the release the user asked for */
+		const double hold_ms = p.hold_ms < p.release_ms ? p.hold_ms : p.release_ms;
+		hold_samples_ = (uint32_t)(sample_rate_ * hold_ms / 1000.0 + 0.5);
+		if (hold_left_ > hold_samples_)
+			hold_left_ = hold_samples_;
 	}
 
 	const Params &params() const { return params_; }
 
-	/* latency in samples introduced by the lookahead */
-	int latency() const { return (int)(window_ - 1); }
-
-	static size_t window_for(double sample_rate, double lookahead_ms)
-	{
-		lookahead_ms = clamp(lookahead_ms, 0.0, kLookaheadMaxMs);
-		size_t delay = (size_t)(sample_rate * lookahead_ms / 1000.0 + 0.5);
-		size_t window = delay + 1;
-		return window > kMaxWindow ? kMaxWindow : window;
-	}
+	/* always zero: no lookahead, no delay line */
+	static constexpr int latency() { return 0; }
 
 	void reset()
 	{
-		std::memset(delay_, 0, sizeof(delay_));
-		delay_pos_ = 0;
-		dq_head_ = dq_count_ = 0;
-		sample_index_ = 0;
-		for (size_t i = 0; i < window_; i++)
-			avg_buf_[i] = 1.0f;
-		avg_pos_ = 0;
-		avg_sum_ = (double)window_;
 		gain_ = 1.0f;
 		avg_gain_ = 1.0f;
+		hold_left_ = 0;
 	}
 
 	/*
@@ -158,7 +140,6 @@ public:
 		if (channels > kMaxChannels)
 			channels = kMaxChannels;
 
-		const size_t delay_len = window_ - 1;
 		float block_in = 0.0f, block_out = 0.0f, block_gain = 1.0f;
 
 		for (int i = 0; i < frames; i++) {
@@ -178,14 +159,18 @@ public:
 					peak = a;
 			}
 
-			float required = peak > ceiling_ ? ceiling_ / peak : 1.0f;
-			float target = average_push(min_push(required));
+			const float required = peak > ceiling_ ? ceiling_ / peak : 1.0f;
 
-			if (target < gain_) {
-				gain_ = target;
+			if (required <= gain_) {
+				/* attack: instant, then hold */
+				gain_ = required;
+				hold_left_ = hold_samples_;
+			} else if (hold_left_ > 0) {
+				hold_left_--;
 			} else {
+				/* release towards what this sample allows (<= 1) */
 				float coef = release_coefficient();
-				gain_ = target + coef * (gain_ - target);
+				gain_ = required + coef * (gain_ - required);
 			}
 			avg_gain_ = gain_ + avg_coef_ * (avg_gain_ - gain_);
 			if (gain_ < block_gain)
@@ -194,14 +179,7 @@ public:
 			const float g = gain_ * input_gain_;
 
 			for (int c = 0; c < channels; c++) {
-				float y;
-				if (delay_len > 0) {
-					y = delay_[c][delay_pos_];
-					delay_[c][delay_pos_] = x[c];
-				} else {
-					y = x[c];
-				}
-				y *= g;
+				float y = x[c] * g;
 				if (y > ceiling_)
 					y = ceiling_;
 				else if (y < -ceiling_)
@@ -213,9 +191,6 @@ public:
 				if (out[c])
 					out[c][i] = y;
 			}
-
-			if (delay_len > 0 && ++delay_pos_ >= delay_len)
-				delay_pos_ = 0;
 		}
 
 		/* meters: peak-hold until the GUI reads them */
@@ -254,43 +229,6 @@ private:
 		return (float)std::exp(-1.0 / (sample_rate_ * ms / 1000.0));
 	}
 
-	/* sliding window minimum, O(1) amortised (monotonic deque) */
-	float min_push(float v)
-	{
-		const uint64_t idx = sample_index_++;
-
-		while (dq_count_ > 0) {
-			size_t back = (dq_head_ + dq_count_ - 1) % kMaxWindow;
-			if (dq_val_[back] < v)
-				break;
-			dq_count_--;
-		}
-		size_t pos = (dq_head_ + dq_count_) % kMaxWindow;
-		dq_val_[pos] = v;
-		dq_idx_[pos] = idx;
-		dq_count_++;
-
-		while (dq_idx_[dq_head_] + window_ <= idx) {
-			dq_head_ = (dq_head_ + 1) % kMaxWindow;
-			dq_count_--;
-		}
-		return dq_val_[dq_head_];
-	}
-
-	float average_push(float v)
-	{
-		avg_sum_ += (double)v - (double)avg_buf_[avg_pos_];
-		avg_buf_[avg_pos_] = v;
-		if (++avg_pos_ >= window_) {
-			avg_pos_ = 0;
-			double sum = 0.0; /* resync once per cycle: no drift */
-			for (size_t i = 0; i < window_; i++)
-				sum += avg_buf_[i];
-			avg_sum_ = sum;
-		}
-		return (float)(avg_sum_ / (double)window_);
-	}
-
 	float release_coefficient() const
 	{
 		if (!params_.auto_release)
@@ -314,19 +252,8 @@ private:
 	float release_fast_coef_ = 0.0f;
 	float release_slow_coef_ = 0.0f;
 	float avg_coef_ = 0.0f;
-	size_t window_ = 1;
-
-	float delay_[kMaxChannels][kMaxWindow] = {};
-	size_t delay_pos_ = 0;
-
-	float dq_val_[kMaxWindow] = {};
-	uint64_t dq_idx_[kMaxWindow] = {};
-	size_t dq_head_ = 0, dq_count_ = 0;
-	uint64_t sample_index_ = 0;
-
-	float avg_buf_[kMaxWindow] = {};
-	size_t avg_pos_ = 0;
-	double avg_sum_ = 1.0;
+	uint32_t hold_samples_ = 0;
+	uint32_t hold_left_ = 0;
 
 	float gain_ = 1.0f;
 	float avg_gain_ = 1.0f;

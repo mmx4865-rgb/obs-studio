@@ -25,7 +25,7 @@ namespace clearmax {
 
 /* ---- layout (logical pixels at 96 DPI) ------------------------------- */
 
-static const int kWidth = 520;
+static const int kWidth = 440;
 static const int kHeight = 290;
 
 static const int kTrackTop = 74;
@@ -41,12 +41,11 @@ struct Column {
 enum { kMeterIn = 100, kMeterGr, kMeterOut };
 
 static const Column kColumns[] = {
-	{kMeterIn, 26, 22},          {kParamThreshold, 80, 60}, {kMeterGr, 166, 22},
-	{kParamCeiling, 214, 60},    {kMeterOut, 300, 22},      {kParamRelease, 360, 60},
-	{kParamLookahead, 440, 60},
+	{kMeterIn, 26, 22},       {kParamThreshold, 80, 60}, {kMeterGr, 166, 22},
+	{kParamCeiling, 214, 60}, {kMeterOut, 300, 22},      {kParamRelease, 356, 60},
 };
 
-static const RECT kToggleRect = {360, 252, 500, 278};
+static const RECT kToggleRect = {290, 252, 424, 278};
 
 /* ---- colours ---------------------------------------------------------- */
 
@@ -362,7 +361,7 @@ LRESULT Editor::handle(UINT msg, WPARAM wp, LPARAM lp)
 		if (id < 0 || id == kParamAutoRelease)
 			return 0;
 		double notches = GET_WHEEL_DELTA_WPARAM(wp) / (double)WHEEL_DELTA;
-		double step = (id == kParamLookahead) ? 0.01 : (1.0 / 60.0);
+		double step = 1.0 / 60.0;
 		if (GET_KEYSTATE_WPARAM(wp) & MK_SHIFT)
 			step /= 5.0;
 		plugin_->begin_edit(id);
@@ -390,7 +389,7 @@ void Editor::paint(HDC dc)
 	text(dc, font_title_, kText, S(16), 0, S(200), S(40), "ClearMax", DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 	text(dc, font_small_, kDim, S(112), 0, S(360), S(40), "Brickwall Limiter / Maximizer",
 	     DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-	text(dc, font_small_, kDim, S(380), 0, S(kWidth - 16), S(40), "v" CLEARMAX_VERSION_STR,
+	text(dc, font_small_, kDim, S(320), 0, S(kWidth - 16), S(40), "v" CLEARMAX_VERSION_STR,
 	     DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
 	const int top = S(kTrackTop), bottom = S(kTrackBottom), track_h = bottom - top;
@@ -476,10 +475,9 @@ void Editor::paint(HDC dc)
 
 	/* footer info */
 	{
-		const double look = param_to_plain(kParamLookahead, plugin_->get_param(kParamLookahead));
 		const double thr = param_to_plain(kParamThreshold, plugin_->get_param(kParamThreshold));
-		snprintf(buf, sizeof(buf), "Gain +%.1f dB    Latency %.1f ms", -thr, look);
-		text(dc, font_small_, kDim, S(26), S(252), S(340), S(278), buf, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+		snprintf(buf, sizeof(buf), "Gain +%.1f dB    Zero latency", -thr);
+		text(dc, font_small_, kDim, S(26), S(252), S(280), S(278), buf, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 	}
 }
 
