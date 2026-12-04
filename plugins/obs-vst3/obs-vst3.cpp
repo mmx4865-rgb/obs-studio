@@ -62,6 +62,7 @@ static const bundled_plugin k_bundled[] = {
 	{"pulse_req_filter", "PulseREQ", "vst3/PulseREQ.vst3"},
 	{"pulse_2a_filter", "Pulse2A", "vst3/Pulse-2A.vst3"},
 	{"pulse_73eq_filter", "Pulse73EQ", "vst3/Pulse73EQ.vst3"},
+	{"pulse_p1_limiter_filter", "P1Limiter", "vst3/P1Limiter.vst3"},
 };
 
 static const bundled_plugin *find_bundled(const char *id)
