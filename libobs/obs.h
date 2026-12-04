@@ -1279,6 +1279,18 @@ EXPORT void obs_source_remove_audio_capture_callback(obs_source_t *source, obs_s
 						     void *param);
 
 /**
+ * StudioPulse (multitrack recording): like the audio capture callback (the source's own samples:
+ * after its filters, before volume/mute, not silenced by "send only"), but audio_data->timestamp is
+ * on the mix timeline - after timing adjustment, smoothing and sync offset - i.e. where the samples
+ * land in the mix and in the outputs' audio. Called on the thread that outputs the source's audio.
+ * Removing waits for a call in progress.
+ */
+EXPORT void obs_source_add_audio_timeline_callback(obs_source_t *source, obs_source_audio_capture_t callback,
+						   void *param);
+EXPORT void obs_source_remove_audio_timeline_callback(obs_source_t *source, obs_source_audio_capture_t callback,
+						      void *param);
+
+/**
  * Called with a source's audio block (planar float at the output's rate) after the source
  * produced it and before its filters run, for audio sources that output with
  * obs_source_output_audio. The callback may change the audio in place (e.g. mix audio from

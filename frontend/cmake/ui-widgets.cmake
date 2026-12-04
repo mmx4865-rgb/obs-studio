@@ -58,6 +58,8 @@ target_sources(
     widgets/OBSQTDisplay.hpp
     widgets/StatusBarWidget.cpp
     widgets/StatusBarWidget.hpp
+    widgets/MultitrackRec.cpp
+    widgets/MultitrackRec.hpp
     widgets/TrackMixer.cpp
     widgets/TrackMixer.hpp
     widgets/ConsoleWidgets.cpp

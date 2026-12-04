@@ -26,6 +26,7 @@
 #include <widgets/VolControl.hpp>
 #include <widgets/ConsoleWidgets.hpp>
 #include <widgets/TrackMixer.hpp>
+#include <widgets/MultitrackRec.hpp>
 #include <dialogs/OBSBasicFilters.hpp>
 #include <QInputDialog>
 #include <QPainter>
@@ -436,7 +437,11 @@ void OBSBasic::SetupConsoleMixer()
 	auto *hl = new QHBoxLayout(header);
 	hl->setContentsMargins(6, 0, 6, 0);
 	hl->setSpacing(6);
-	pflLamp = new QLabel("SOLO");
+	/* multitrack recording: TRK REC, time, MARK, settings */
+	if (!multitrackRec)
+		multitrackRec = new MultitrackRecUI(this);
+	hl->addWidget(multitrackRec->ToolbarWidget());
+	pflLamp = new QLabel(Console::Engrave("Console.Solo"));
 	pflLamp->setCursor(Qt::PointingHandCursor);
 	pflLamp->installEventFilter(ConsoleBus::Get()); /* click: release every solo */
 	pflLamp->setFont(Console::LabelFont(10, 700));
@@ -580,6 +585,17 @@ void OBSBasic::InsertVolControlOrdered(VolControl *vol)
 OBSBasicFilters *OBSBasic::GetFiltersWindow()
 {
 	return filters;
+}
+
+std::vector<VolControl *> OBSBasic::MixerTracksInOrder() const
+{
+	std::vector<VolControl *> out;
+	for (VolControl *v : volumes)
+		if (v && v->GetSource() && v->TrackNumber() > 0)
+			out.push_back(v);
+	std::stable_sort(out.begin(), out.end(),
+			 [](VolControl *a, VolControl *b) { return a->TrackNumber() < b->TrackNumber(); });
+	return out;
 }
 
 void OBSBasic::RequestMixerRelayout()

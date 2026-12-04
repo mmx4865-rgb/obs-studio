@@ -3,6 +3,7 @@
 #include "ConsoleWidgets.hpp"
 #include "OBSBasic.hpp"
 #include "TrackMixer.hpp"
+#include "MultitrackRec.hpp"
 
 #include <components/MuteCheckBox.hpp>
 #include <components/OBSSourceLabel.hpp>
@@ -305,6 +306,7 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 	soloKey->setEnabled(obs_audio_monitoring_available());
 	soloKey->setChecked(obs_source_get_monitor_solo(source));
 
+	armKey = new TrackArmKey(source, this);
 	numberLabel = new QLabel("--");
 	numberLabel->setFont(Console::LabelFont(12, 700));
 	numberLabel->setStyleSheet("QLabel { color: #8a949a; background: transparent; }");
@@ -375,6 +377,7 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 		foot->setSpacing(2);
 		foot->addStretch(1);
 		foot->addWidget(folderKey);
+		foot->addWidget(armKey);
 		foot->addWidget(numberLabel);
 		foot->addStretch(1);
 		mainLayout->addLayout(foot);
@@ -411,6 +414,7 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 		numCol->setSpacing(0);
 		numCol->addWidget(folderKey);
 		numCol->addWidget(numberLabel);
+		numCol->addWidget(armKey);
 		row->addLayout(numCol);
 		auto *nameCol = new QVBoxLayout;
 		nameCol->setContentsMargins(0, 0, 0, 0);
@@ -664,14 +668,16 @@ void VolControl::ApplyZoom()
 					.arg(Zi(4)));
 	muteKey->setFixedSize(Zi(27), Zi(24));
 	soloKey->setFixedSize(Zi(27), Zi(24));
-	monitor->setFixedSize(Zi(29), Zi(24));
-	routeKey->setFixedSize(Zi(29), Zi(24));
+	/* the second row has the strip's width to itself: room for longer engravings (모니터 / 경로) */
+	monitor->setFixedSize(Zi(33), Zi(24));
+	routeKey->setFixedSize(Zi(33), Zi(24));
 	keys2Layout->setSpacing(Zi(0));
 	numberLabel->setFont(Console::LabelFont(11 * z, 700));
 	numberLabel->setStyleSheet(QString("QLabel { color: #8a949a; background: transparent; font-size: %1px; }")
 					   .arg(std::max(7, Zi(11))));
 	folderKey->setFixedSize(Zi(14), Zi(14));
 	folderKey->setFont(Console::LabelFont(11 * z, 700));
+	armKey->setFixedSize(Zi(14), Zi(14));
 	fxBox->ApplyZoom();
 	volMeter->setFixedWidth(Zi(12));
 	slider->setFixedWidth(Zi(34));
@@ -939,6 +945,7 @@ void VolControl::SoloKeyClicked(bool checked)
 
 void VolControl::SetChannelNumber(int number)
 {
+	trackNumber = number;
 	numberLabel->setText(QString::number(number));
 	nameLabel->SetChannel(number - 1);
 }

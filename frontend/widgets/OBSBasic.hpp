@@ -480,6 +480,7 @@ private:
 	obs_hotkey_pair_id streamingHotkeys, recordingHotkeys, pauseHotkeys, replayBufHotkeys, vcamHotkeys,
 		togglePreviewHotkeys, contextBarHotkeys;
 	obs_hotkey_id forceStreamingStopHotkey, splitFileHotkey, addChapterHotkey;
+	obs_hotkey_id mtRecHotkey = OBS_INVALID_HOTKEY_ID, mtMarkerHotkey = OBS_INVALID_HOTKEY_ID;
 
 	void InitHotkeys();
 	void CreateHotkeys();
@@ -756,6 +757,9 @@ public:
 	}
 
 	const char *GetCurrentOutputPath();
+	/* mixer tracks in track-number order (the shown ones) */
+	std::vector<VolControl *> MixerTracksInOrder() const;
+	class MultitrackRecUI *multitrackRec = nullptr;
 
 private slots:
 	void ResizeOutputSizeOfSource();

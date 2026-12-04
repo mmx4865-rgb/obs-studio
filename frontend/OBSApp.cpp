@@ -594,8 +594,11 @@ bool OBSApp::InitLocale()
 
 	const char *lang = config_get_string(userConfig, "General", "Language");
 	bool userLocale = config_has_user_value(userConfig, "General", "Language");
-	if (!userLocale || !lang || lang[0] == '\0')
-		lang = DEFAULT_LANG;
+	if (!userLocale || !lang || lang[0] == '\0') {
+		/* StudioPulse: Korean unless a language was chosen (LANG switch or Settings → General) */
+		lang = "ko-KR";
+		userLocale = true;
+	}
 
 	locale = lang;
 

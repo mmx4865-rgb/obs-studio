@@ -18,6 +18,7 @@
 ******************************************************************************/
 
 #include "OBSBasic.hpp"
+#include <utility/MultitrackRecorder.hpp>
 #include "ConsoleWidgets.hpp"
 #include "ui-config.h"
 #include "ColorSelect.hpp"
@@ -1653,7 +1654,8 @@ void OBSBasic::closeEvent(QCloseEvent *event)
 
 	bool confirmOnExit = config_get_bool(App()->GetUserConfig(), "General", "ConfirmOnExit");
 
-	if (confirmOnExit && outputHandler && outputHandler->Active() && !clearingFailed) {
+	if (confirmOnExit && ((outputHandler && outputHandler->Active()) || MTRec::Recorder::Get().Recording()) &&
+	    !clearingFailed) {
 		SetShowing(true);
 
 		QMessageBox::StandardButton button =
@@ -1679,6 +1681,9 @@ void OBSBasic::closeEvent(QCloseEvent *event)
 	blog(LOG_INFO, SHUTDOWN_SEPARATOR);
 
 	closing = true;
+
+	/* StudioPulse (DAW): finish a multitrack recording (files, markers, project) first */
+	MTRec::Recorder::Get().StopAndWait();
 
 	/* While closing, a resize event to OBSQTDisplay could be triggered.
 	 * The graphics thread on macOS dispatches a lambda function to be

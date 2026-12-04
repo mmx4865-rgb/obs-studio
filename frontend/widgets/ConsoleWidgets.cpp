@@ -24,6 +24,8 @@
 #include <QWheelEvent>
 
 #include <cmath>
+#include <algorithm>
+#include <QFontMetricsF>
 
 #include "moc_ConsoleWidgets.cpp"
 
@@ -137,8 +139,16 @@ void PaintLedMeter(QPainter &p, const QRect &r, int n, const float *level, const
 
 QString LangMode()
 {
-	const char *m = config_get_string(App()->GetUserConfig(), "StudioPulse", "LangMode");
-	return m && *m ? QString::fromUtf8(m) : QString("mix");
+	config_t *cfg = App()->GetUserConfig();
+	const char *m = config_get_string(cfg, "StudioPulse", "LangMode");
+	if (m && *m)
+		return QString::fromUtf8(m);
+	/* not chosen yet: all Korean (the default language), unless another language was picked in
+	 * Settings → General: then English engravings with that language's menus, as before */
+	const char *lang = config_get_string(cfg, "General", "Language");
+	if (config_has_user_value(cfg, "General", "Language") && lang && *lang && strcmp(lang, "ko-KR") != 0)
+		return QString("mix");
+	return QString("ko");
 }
 
 QString Engrave(const char *key)
@@ -599,8 +609,31 @@ void LampKey::paintEvent(QPaintEvent *)
 		text = isEnabled() ? QColor(0x9a, 0xa0, 0xa6) : QColor(0x5d, 0x64, 0x69);
 	}
 	p.setPen(text);
-	p.setFont(LabelFont(10.5 * Zoom(), 700));
-	p.drawText(r, Qt::AlignCenter, this->text());
+	/* the engraving always fits the key, whatever the language ("모니터" on a 29 px strip key):
+	 * squeezed sideways a little first, then smaller */
+	QFont f = LabelFont(10.5 * Zoom(), 700);
+	const QString label = this->text();
+	const qreal avail = std::max<qreal>(1.0, r.width() - 4.0);
+	qreal w = QFontMetricsF(f).horizontalAdvance(label);
+	if (w > avail) {
+		constexpr qreal kMaxSqueeze = 0.65;
+		if (avail / w < kMaxSqueeze) {
+			const qreal px = std::max<qreal>(6.0, f.pixelSize() * (avail / w) / kMaxSqueeze);
+			f.setPixelSize(std::max(1, (int)std::floor(px)));
+			w = QFontMetricsF(f).horizontalAdvance(label);
+		}
+		const qreal sx = std::min<qreal>(1.0, avail / w);
+		p.setFont(f);
+		p.save();
+		p.translate(r.center());
+		p.scale(sx, 1.0);
+		const QRectF tr(-w / 2.0 - 1.0, -r.height() / 2.0, w + 2.0, r.height());
+		p.drawText(tr, Qt::AlignCenter, label);
+		p.restore();
+	} else {
+		p.setFont(f);
+		p.drawText(r, Qt::AlignCenter, label);
+	}
 	if (hasFocus()) {
 		p.setPen(QPen(QColor(0xf8, 0xac, 0x3d, 120), 1));
 		p.setBrush(Qt::NoBrush);

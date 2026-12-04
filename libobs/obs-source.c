@@ -622,6 +622,7 @@ void obs_source_destroy(struct obs_source *source)
 	if (is_audio_source(source)) {
 		pthread_mutex_lock(&source->audio_cb_mutex);
 		da_free(source->audio_cb_list);
+		da_free(source->audio_timeline_cb_list);
 		pthread_mutex_unlock(&source->audio_cb_mutex);
 		/* also waits for a prefilter call in progress; owners may free their data after this */
 		pthread_mutex_lock(&source->audio_prefilter_mutex);
@@ -723,6 +724,7 @@ static void obs_source_destroy_defer(struct obs_source *source)
 	da_free(source->audio_actions);
 	da_free(source->send_only_silence);
 	da_free(source->audio_cb_list);
+	da_free(source->audio_timeline_cb_list);
 	da_free(source->audio_prefilter_list);
 	da_free(source->caption_cb_list);
 	da_free(source->async_cache);
@@ -1389,13 +1391,23 @@ static void handle_ts_jump(obs_source_t *source, uint64_t expected, uint64_t ts,
 	pthread_mutex_unlock(&source->audio_buf_mutex);
 }
 
-static void source_signal_audio_data(obs_source_t *source, const struct audio_data *in, bool muted)
+static void source_signal_audio_data(obs_source_t *source, const struct audio_data *in, bool muted,
+				     uint64_t timeline_ts)
 {
 	pthread_mutex_lock(&source->audio_cb_mutex);
 
 	for (size_t i = source->audio_cb_list.num; i > 0; i--) {
 		struct audio_cb_info info = source->audio_cb_list.array[i - 1];
 		info.callback(info.param, source, in, muted);
+	}
+
+	if (source->audio_timeline_cb_list.num) {
+		struct audio_data tl = *in;
+		tl.timestamp = timeline_ts;
+		for (size_t i = source->audio_timeline_cb_list.num; i > 0; i--) {
+			struct audio_cb_info info = source->audio_timeline_cb_list.array[i - 1];
+			info.callback(info.param, source, &tl, muted);
+		}
 	}
 
 	pthread_mutex_unlock(&source->audio_cb_mutex);
@@ -1554,6 +1566,9 @@ static void source_output_audio_data(obs_source_t *source, const struct audio_da
 		source->last_sync_offset = sync_offset;
 	}
 
+	/* where these samples land in the mix (and in the outputs' audio) */
+	uint64_t timeline_ts = in.timestamp;
+
 	if (source->audio_send_only) {
 		/* keep the timeline, but put silence into the mix */
 		source->audio_send_only = false;
@@ -1565,15 +1580,20 @@ static void source_output_audio_data(obs_source_t *source, const struct audio_da
 	}
 
 	if (source->monitoring_type != OBS_MONITORING_TYPE_MONITOR_ONLY) {
-		if (push_back && source->audio_ts)
+		if (push_back && source->audio_ts) {
+			/* appended after what is buffered: that is where it lands, whatever its timestamp
+			 * said (smoothing) */
+			timeline_ts = source->audio_ts +
+				      conv_frames_to_time(sample_rate, source->audio_input_buf[0].size / sizeof(float));
 			source_output_audio_push_back(source, &in);
-		else
+		} else {
 			source_output_audio_place(source, &in);
+		}
 	}
 
 	pthread_mutex_unlock(&source->audio_buf_mutex);
 
-	source_signal_audio_data(source, data, source_muted(source, os_time));
+	source_signal_audio_data(source, data, source_muted(source, os_time), timeline_ts);
 }
 
 enum convert_type {
@@ -5520,6 +5540,31 @@ void obs_source_remove_audio_capture_callback(obs_source_t *source, obs_source_a
 
 	pthread_mutex_lock(&source->audio_cb_mutex);
 	da_erase_item(source->audio_cb_list, &info);
+	pthread_mutex_unlock(&source->audio_cb_mutex);
+}
+
+void obs_source_add_audio_timeline_callback(obs_source_t *source, obs_source_audio_capture_t callback, void *param)
+{
+	struct audio_cb_info info = {callback, param};
+
+	if (!obs_source_valid(source, "obs_source_add_audio_timeline_callback"))
+		return;
+
+	pthread_mutex_lock(&source->audio_cb_mutex);
+	da_push_back(source->audio_timeline_cb_list, &info);
+	pthread_mutex_unlock(&source->audio_cb_mutex);
+}
+
+void obs_source_remove_audio_timeline_callback(obs_source_t *source, obs_source_audio_capture_t callback, void *param)
+{
+	struct audio_cb_info info = {callback, param};
+
+	if (!obs_source_valid(source, "obs_source_remove_audio_timeline_callback"))
+		return;
+
+	/* waits for a call in progress: the owner may free `param` after this */
+	pthread_mutex_lock(&source->audio_cb_mutex);
+	da_erase_item(source->audio_timeline_cb_list, &info);
 	pthread_mutex_unlock(&source->audio_cb_mutex);
 }
 

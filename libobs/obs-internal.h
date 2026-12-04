@@ -838,6 +838,7 @@ struct obs_source {
 	pthread_mutex_t audio_mutex;
 	pthread_mutex_t audio_cb_mutex;
 	DARRAY(struct audio_cb_info) audio_cb_list;
+	DARRAY(struct audio_cb_info) audio_timeline_cb_list; /* StudioPulse: under audio_cb_mutex */
 	/* run on the source's audio before its filters (audio mixed in from elsewhere) */
 	pthread_mutex_t audio_prefilter_mutex;
 	DARRAY(struct audio_prefilter_info) audio_prefilter_list;

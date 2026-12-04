@@ -29,6 +29,10 @@ target_sources(
     utility/models/multitrack-video.hpp
     utility/MultitrackVideoError.cpp
     utility/MultitrackVideoError.hpp
+    utility/AudioFileWriter.cpp
+    utility/AudioFileWriter.hpp
+    utility/MultitrackRecorder.cpp
+    utility/MultitrackRecorder.hpp
     utility/MultitrackVideoOutput.cpp
     utility/MultitrackVideoOutput.hpp
     utility/obf.c

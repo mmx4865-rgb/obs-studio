@@ -37,6 +37,8 @@ private:
 	LampKey *routeKey = nullptr;    /* ROUTE: opens the routing window (lit while it sends) */
 	class TrackFxBox *fxBox = nullptr;
 	QPushButton *folderKey = nullptr; /* bus with tracks in it: fold / unfold them */
+	int trackNumber = 0;
+	class TrackArmKey *armKey = nullptr; /* multitrack record arm */
 	int trackDepth = 0;
 	int trackChildren = 0;
 	bool trackLast = false;
@@ -128,6 +130,7 @@ public:
 	void UpdateMonitorButton();
 	inline bool IsVertical() const { return vertical; }
 	void SetChannelNumber(int number);
+	inline int TrackNumber() const { return trackNumber; }
 	/* track view (StudioPulse DAW): number, folder depth (0 = top level), the folder's colour,
 	 * whether this track is a bus with tracks in it, and whether those are folded away */
 	void SetTrackInfo(int number, int depth, const QColor &folderColor, int children, bool collapsed,

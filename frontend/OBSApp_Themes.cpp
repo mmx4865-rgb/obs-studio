@@ -18,6 +18,7 @@
 #include "OBSApp.hpp"
 
 #include <utility/OBSProxyStyle.hpp>
+#include <widgets/ConsoleWidgets.hpp>
 #include <utility/OBSThemeVariable.hpp>
 #include <utility/platform.hpp>
 
@@ -31,6 +32,7 @@
 #include <QFileSystemWatcher>
 #include <QMetaEnum>
 #include <QRandomGenerator>
+#include <QRegularExpression>
 #include <QTimer>
 
 #ifdef _WIN32
@@ -986,7 +988,12 @@ bool OBSApp::SetTheme(const QString &name)
 		}
 	}
 
-	const QString stylesheet = PrepareQSS(vars, contents);
+	QString stylesheet = PrepareQSS(vars, contents);
+	/* StudioPulse: the Vintage on/off switches carry their words in the image - 끔/켬 when the
+	 * console speaks Korean */
+	if (Console::LangMode() == "ko")
+		stylesheet.replace(QRegularExpression("(theme:Vintage/switch-(?:on|off)(?:-disabled)?)\\.png"),
+				   "\\1-ko.png");
 	const QPalette palette = PreparePalette(vars, defaultPalette);
 	setPalette(palette);
 	setStyleSheet(stylesheet);

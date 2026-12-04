@@ -342,7 +342,11 @@ public:
         }
         else
         {
-            auto label = new QLabel(u8"<p>This plugin is provided for free. <br>Author: SoraYuki (<a href=\"https://paypal.me/sorayuki0\">donate</a>) </p>", container_);
+            auto label = new QLabel(QString("<p>%1<br>%2: SoraYuki (<a href=\"https://paypal.me/sorayuki0\">%3</a>)</p>")
+                                        .arg(QString::fromUtf8(obs_module_text("Credit.Free")).toHtmlEscaped(),
+                                             QString::fromUtf8(obs_module_text("Credit.Author")).toHtmlEscaped(),
+                                             QString::fromUtf8(obs_module_text("Credit.Donate")).toHtmlEscaped()),
+                                    container_);
             label->setTextFormat(Qt::RichText);
             label->setTextInteractionFlags(Qt::TextBrowserInteraction);
             label->setOpenExternalLinks(true);

@@ -79,6 +79,8 @@ protected:
 signals:
 	void SoloChanged();
 	void ZoomChanged();
+	void ArmChanged();        /* a track's multitrack record arm changed */
+	void MultitrackChanged(); /* multitrack recording started / stopped / finished */
 };
 
 /* dB labels 0 5 10 20 30 40 ∞ placed with the fader law */

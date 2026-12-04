@@ -18,6 +18,10 @@
 ******************************************************************************/
 
 #include "OBSBasic.hpp"
+#include "MultitrackRec.hpp"
+
+#include <utility/MultitrackRecorder.hpp>
+#include <QStatusBar>
 
 #include <widgets/OBSBasicStats.hpp>
 
@@ -196,6 +200,38 @@ void OBSBasic::CreateHotkeys()
 		this);
 	LoadHotkey(addChapterHotkey, "OBSBasic.AddChapterMarker");
 
+	/* StudioPulse (DAW): multitrack recording start/stop and marker */
+	mtRecHotkey = obs_hotkey_register_frontend(
+		"StudioPulse.MultitrackRec", Str("MTRec.HotkeyToggle"),
+		[](void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed) {
+			if (!pressed)
+				return;
+			OBSBasic *b = static_cast<OBSBasic *>(data);
+			QMetaObject::invokeMethod(
+				b,
+				[b] {
+					if (b->multitrackRec)
+						b->multitrackRec->Toggle();
+				},
+				Qt::QueuedConnection);
+		},
+		this);
+	LoadHotkey(mtRecHotkey, "StudioPulse.MultitrackRec");
+
+	mtMarkerHotkey = obs_hotkey_register_frontend(
+		"StudioPulse.MultitrackMarker", Str("MTRec.HotkeyMarker"),
+		[](void *, obs_hotkey_id, obs_hotkey_t *, bool pressed) {
+			if (!pressed)
+				return;
+			/* routed to the UI thread: the marker is placed as the key press is handled */
+			const int n = MTRec::Recorder::Get().Recording() ? MTRec::Recorder::Get().AddMarker() : 0;
+			if (!n)
+				return;
+			MultitrackRecUI::ShowStatus(QTStr("MTRec.MarkerAdded").arg(n), 3000);
+		},
+		this);
+	LoadHotkey(mtMarkerHotkey, "StudioPulse.MultitrackMarker");
+
 	replayBufHotkeys =
 		obs_hotkey_pair_register_frontend("OBSBasic.StartReplayBuffer", Str("Basic.Main.StartReplayBuffer"),
 						  "OBSBasic.StopReplayBuffer", Str("Basic.Main.StopReplayBuffer"),
@@ -288,6 +324,8 @@ void OBSBasic::ClearHotkeys()
 	obs_hotkey_pair_unregister(pauseHotkeys);
 	obs_hotkey_unregister(splitFileHotkey);
 	obs_hotkey_unregister(addChapterHotkey);
+	obs_hotkey_unregister(mtRecHotkey);
+	obs_hotkey_unregister(mtMarkerHotkey);
 	obs_hotkey_pair_unregister(replayBufHotkeys);
 	obs_hotkey_pair_unregister(vcamHotkeys);
 	obs_hotkey_pair_unregister(togglePreviewHotkeys);
