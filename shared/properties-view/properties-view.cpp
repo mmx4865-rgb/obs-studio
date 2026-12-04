@@ -25,6 +25,11 @@
 #include <QObject>
 #include <QDesktopServices>
 #include <QUuid>
+#include <QCompleter>
+#include <QKeyEvent>
+#include <QFocusEvent>
+#include <QPointer>
+#include <QAbstractItemView>
 #include "double-slider.hpp"
 #include "spinbox-ignorewheel.hpp"
 #include "moc_properties-view.cpp"
@@ -609,6 +614,132 @@ static QVariant from_obs_data_autoselect(obs_data_t *data, const char *name, obs
 			     obs_data_get_autoselect_string, obs_data_get_autoselect_bool>(data, name, format);
 }
 
+
+/* StudioPulse: long lists (VST plug-ins, devices...) can be searched. The combo becomes editable:
+ * typing shows the items whose name contains the text (any position, any case); pick one with the
+ * mouse or Enter. The text never becomes a value of its own - leaving the box restores the name
+ * of the selected item. */
+static constexpr int kSearchableListMin = 8;
+
+namespace {
+/* On the combo's line edit: select the whole name when it gets focus (so typing replaces it), and
+ * keep Enter for the search - it must not reach the dialog's default button (e.g. "Close"). */
+class ListSearchFilter : public QObject {
+public:
+	ListSearchFilter(QComboBox *combo, QLineEdit *edit) : QObject(edit), combo(combo) {}
+
+	/* the text in the box -> an item: the current one, or the only item containing the text;
+	 * otherwise the box shows the current item's name again */
+	static void Commit(QComboBox *c)
+	{
+		const QString text = c->lineEdit()->text().trimmed();
+		const int cur = c->currentIndex();
+		if (cur >= 0 && c->lineEdit()->text() == c->itemText(cur))
+			return;
+
+		int found = -1;
+		if (!text.isEmpty()) {
+			QAbstractItemModel *model = c->model();
+			for (int i = 0; i < c->count(); i++) {
+				if (!c->itemText(i).contains(text, Qt::CaseInsensitive))
+					continue;
+				if (model->flags(model->index(i, 0)) == Qt::NoItemFlags)
+					continue;
+				if (found != -1) {
+					found = -2;
+					break;
+				}
+				found = i;
+			}
+		}
+		if (found >= 0 && found != cur)
+			c->setCurrentIndex(found);
+		const int now = c->currentIndex();
+		c->lineEdit()->setText(now >= 0 ? c->itemText(now) : QString());
+	}
+
+protected:
+	bool eventFilter(QObject *obj, QEvent *event) override
+	{
+		/* installed on the combo (it has the focus and gets the keys; the line edit is only its
+		 * focus proxy) and on the line edit (mouse) */
+		if (!combo || !combo->lineEdit())
+			return QObject::eventFilter(obj, event);
+		QLineEdit *edit = combo->lineEdit();
+
+		switch (event->type()) {
+		case QEvent::FocusIn: {
+			if (obj != combo.data() && obj != edit)
+				break;
+			auto *fe = static_cast<QFocusEvent *>(event);
+			if (fe->reason() == Qt::MouseFocusReason)
+				selectOnRelease = true; /* the press would move the cursor again */
+			else
+				QTimer::singleShot(0, edit, [edit]() { edit->selectAll(); });
+			break;
+		}
+		case QEvent::MouseButtonRelease:
+			if (selectOnRelease) {
+				selectOnRelease = false;
+				if (!edit->hasSelectedText())
+					edit->selectAll();
+			}
+			break;
+		case QEvent::KeyPress: {
+			auto *ke = static_cast<QKeyEvent *>(event);
+			/* keys reach the combo, or the line edit directly when the completer popup
+			 * passes them on */
+			if (ke->key() == Qt::Key_Return || ke->key() == Qt::Key_Enter) {
+				Commit(combo);
+				edit->selectAll();
+				return true;
+			}
+			if (ke->key() == Qt::Key_Escape && edit->text() != combo->currentText()) {
+				edit->setText(combo->currentIndex() >= 0 ? combo->itemText(combo->currentIndex())
+									 : QString());
+				edit->selectAll();
+				return true;
+			}
+			break;
+		}
+		default:
+			break;
+		}
+		return QObject::eventFilter(obj, event);
+	}
+
+private:
+	QPointer<QComboBox> combo;
+	bool selectOnRelease = false;
+};
+} // namespace
+
+static void MakeListSearchable(QComboBox *combo)
+{
+	combo->setEditable(true);
+	combo->setInsertPolicy(QComboBox::NoInsert);
+
+	QLineEdit *edit = combo->lineEdit();
+	edit->setPlaceholderText(QObject::tr("Basic.PropertiesView.ListSearch"));
+	auto *filter = new ListSearchFilter(combo, edit);
+	combo->installEventFilter(filter);
+	edit->installEventFilter(filter);
+
+	QCompleter *completer = combo->completer();
+	if (completer) {
+		completer->setCaseSensitivity(Qt::CaseInsensitive);
+		completer->setFilterMode(Qt::MatchContains);
+		completer->setCompletionMode(QCompleter::PopupCompletion);
+		completer->setMaxVisibleItems(20);
+	}
+
+	QPointer<QComboBox> guard(combo);
+	QObject::connect(edit, &QLineEdit::editingFinished, combo, [guard]() {
+		if (guard)
+			ListSearchFilter::Commit(guard);
+	});
+}
+
 QWidget *OBSPropertiesView::AddList(obs_property_t *prop, bool &warning)
 {
 	const char *name = obs_property_name(prop);
@@ -684,6 +815,13 @@ QWidget *OBSPropertiesView::AddList(obs_property_t *prop, bool &warning)
 	/* trigger a settings update if the index was not found */
 	if (count && idx == -1)
 		info->ControlChanged();
+
+	if (type == OBS_COMBO_TYPE_LIST && combo->count() >= kSearchableListMin) {
+		MakeListSearchable(combo);
+		/* setEditable() puts the current item's text in the edit box; keep it in step */
+		if (combo->currentIndex() >= 0)
+			combo->lineEdit()->setText(combo->itemText(combo->currentIndex()));
+	}
 
 	return combo;
 }
