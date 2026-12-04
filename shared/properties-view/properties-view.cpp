@@ -694,11 +694,15 @@ protected:
 				edit->selectAll();
 				return true;
 			}
-			if (ke->key() == Qt::Key_Escape && edit->text() != combo->currentText()) {
-				edit->setText(combo->currentIndex() >= 0 ? combo->itemText(combo->currentIndex())
-									 : QString());
-				edit->selectAll();
-				return true;
+			if (ke->key() == Qt::Key_Escape) {
+				/* (currentText() of an editable combo is the typed text: compare with the item) */
+				const int cur = combo->currentIndex();
+				const QString name = cur >= 0 ? combo->itemText(cur) : QString();
+				if (edit->text() != name) {
+					edit->setText(name);
+					edit->selectAll();
+					return true;
+				}
 			}
 			break;
 		}
