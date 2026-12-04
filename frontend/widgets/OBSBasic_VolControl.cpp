@@ -501,6 +501,9 @@ void OBSBasic::SetupConsoleMixer()
 	bl->addWidget(area, 1);
 	masterStrip = new MasterStrip;
 	bl->addWidget(masterStrip);
+	/* the strip is the MASTER bus: its meter, fader and MUTE are those of the tracks with
+	 * Master send only (the others never pass through it) */
+	masterStrip->SetBusProvider([] { return Track::Master(); });
 	/* MASTER bus FX: the filters of the MASTER Bus Return (tracks with "Master send") */
 	masterStrip->SetFxProvider([] {
 		MasterStrip::FxState st;

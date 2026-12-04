@@ -10,6 +10,9 @@
 #pragma once
 
 #include <functional>
+#include <atomic>
+
+#include <obs.hpp>
 
 #include <components/OBSSourceLabel.hpp>
 #include <components/VolumeSlider.hpp>
@@ -173,6 +176,10 @@ public:
 		QString names;
 	};
 	void SetFxProvider(std::function<FxState()> provider);
+	/* DAW build: the strip is the MASTER bus (meter, fader and MUTE of that source, i.e. the
+	 * tracks with Master send); without a provider it is libobs' overall master gain. */
+	void SetBusProvider(std::function<OBSSource()> provider);
+	~MasterStrip();
 
 signals:
 	void FxClicked();
@@ -198,6 +205,15 @@ private:
 	LampKey *muteKey;
 	LampKey *fxKey;
 	std::function<FxState()> fxProvider;
+	std::function<OBSSource()> busProvider;
+	OBSWeakSource busWeak;
+	obs_volmeter_t *busMeter = nullptr;
+	std::atomic<float> busPeak[2] = {-1.0f, -1.0f}; /* linear; -1 = nothing new */
+	int busPoll = 0;
+	void AttachBus();
+	void SyncFromBus();
+	static void BusMeterCallback(void *param, const float magnitude[MAX_AUDIO_CHANNELS],
+				     const float peak[MAX_AUDIO_CHANNELS], const float input_peak[MAX_AUDIO_CHANNELS]);
 	int fxPoll = 0;
 	void RefreshFx();
 	QRect fxRect;

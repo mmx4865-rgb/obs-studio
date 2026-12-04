@@ -21,6 +21,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QRadialGradient>
+#include <QSignalBlocker>
 #include <QWheelEvent>
 
 #include <cmath>
@@ -693,6 +694,77 @@ void MasterStrip::SetOrientation(Qt::Orientation o)
 
 void MasterStrip::SetPfl(bool) {}
 
+MasterStrip::~MasterStrip()
+{
+	if (busMeter) {
+		obs_volmeter_remove_callback(busMeter, BusMeterCallback, this);
+		obs_volmeter_destroy(busMeter);
+	}
+}
+
+void MasterStrip::SetBusProvider(std::function<OBSSource()> provider)
+{
+	busProvider = std::move(provider);
+	/* the overall gain is no longer the strip's: keep it neutral (an earlier setting would
+	 * otherwise stay applied to everything, out of reach) */
+	obs_set_master_volume(1.0f);
+	if (!busMeter) {
+		busMeter = obs_volmeter_create(OBS_FADER_LOG);
+		obs_volmeter_add_callback(busMeter, BusMeterCallback, this);
+	}
+	setToolTip(QTStr("Console.MasterBusTip"));
+	AttachBus();
+}
+
+void MasterStrip::BusMeterCallback(void *param, const float[MAX_AUDIO_CHANNELS], const float peak[MAX_AUDIO_CHANNELS],
+				   const float[MAX_AUDIO_CHANNELS])
+{
+	auto *m = static_cast<MasterStrip *>(param);
+	const size_t ch = audio_output_get_channels(obs_get_audio());
+	for (int c = 0; c < 2; c++) {
+		const float db = peak[(ch < 2) ? 0 : c];
+		const float lin = std::isfinite(db) && db > -200.0f ? std::pow(10.0f, db / 20.0f) : 0.0f;
+		const float cur = m->busPeak[c].load();
+		if (lin > cur)
+			m->busPeak[c].store(lin);
+	}
+}
+
+/* the MASTER source (DAW): attach the meter to the current one (it changes with the scene
+ * collection) */
+void MasterStrip::AttachBus()
+{
+	if (!busProvider)
+		return;
+	OBSSource src = busProvider();
+	OBSSourceAutoRelease cur = OBSGetStrongRef(busWeak);
+	if (src.Get() == cur.Get())
+		return;
+	obs_volmeter_detach_source(busMeter);
+	busWeak = OBSGetWeakRef(src);
+	if (src)
+		obs_volmeter_attach_source(busMeter, src);
+	SyncFromBus();
+}
+
+/* fader and MUTE follow the source (also changed from Advanced Audio Properties) */
+void MasterStrip::SyncFromBus()
+{
+	OBSSourceAutoRelease src = OBSGetStrongRef(busWeak);
+	if (!src || dragging)
+		return;
+	const float mul = obs_source_get_volume(src);
+	const double db = mul > 0.0f ? 20.0 * std::log10(mul) : -INFINITY;
+	const bool m = obs_source_muted(src);
+	if (std::abs(db - volDb) > 0.01 || (std::isinf(db) != std::isinf(volDb)) || m != muted) {
+		volDb = db < -95.0 ? -INFINITY : db;
+		muted = m;
+		QSignalBlocker b(muteKey);
+		muteKey->setChecked(muted);
+		update();
+	}
+}
+
 void MasterStrip::SetFxProvider(std::function<FxState()> provider)
 {
 	fxProvider = std::move(provider);
@@ -717,12 +789,25 @@ void MasterStrip::RefreshFx()
 
 void MasterStrip::Apply()
 {
+	if (busProvider) {
+		OBSSourceAutoRelease src = OBSGetStrongRef(busWeak);
+		if (src) {
+			obs_source_set_volume(src, std::isinf(volDb) ? 0.0f : (float)std::pow(10.0, volDb / 20.0));
+			obs_source_set_muted(src, muted);
+		}
+		return;
+	}
 	const double gain = muted || std::isinf(volDb) ? 0.0 : std::pow(10.0, volDb / 20.0);
 	obs_set_master_volume((float)gain);
 }
 
 void MasterStrip::Save()
 {
+	if (busProvider) { /* volume and mute are the MASTER source's: saved with the scene collection */
+		if (OBSBasic *main = OBSBasic::Get())
+			main->SaveProject();
+		return;
+	}
 	config_t *cfg = App()->GetUserConfig();
 	config_set_double(cfg, "StudioPulse", "MasterVolumeDb", std::isinf(volDb) ? -100.0 : volDb);
 	config_set_bool(cfg, "StudioPulse", "MasterMuted", muted);
@@ -737,7 +822,17 @@ void MasterStrip::Tick()
 		RefreshFx();
 	}
 	float pk[2];
-	obs_get_master_peak(pk);
+	if (busProvider) {
+		if (++busPoll >= 30) { /* ~0.5 s */
+			busPoll = 0;
+			AttachBus();
+			SyncFromBus();
+		}
+		for (int c = 0; c < 2; c++)
+			pk[c] = busPeak[c].exchange(-1.0f);
+	} else {
+		obs_get_master_peak(pk);
+	}
 	const qint64 now = QDateTime::currentMSecsSinceEpoch();
 	const double dt = lastTick ? std::clamp((now - lastTick) / 1000.0, 0.0, 0.25) : 0.0;
 	lastTick = now;
