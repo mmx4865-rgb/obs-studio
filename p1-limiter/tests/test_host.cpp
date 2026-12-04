@@ -1,5 +1,5 @@
 /*
- * Minimal VST2 host that loads the built ClearMax binary the same way OBS
+ * Minimal VST2 host that loads the built P1 LIMITER binary the same way OBS
  * does (VSTPluginMain -> effOpen -> effSetSampleRate -> effSetBlockSize ->
  * effMainsChanged -> processReplacing with separate in/out buffers), then
  * exercises parameters, audio, and (on Windows) the editor window.
@@ -72,12 +72,10 @@ struct Lib {
 	void *h = nullptr;
 	bool load(const char *p) { return (h = dlopen(p, RTLD_NOW | RTLD_LOCAL)) != nullptr; }
 	void *sym(const char *s) { return dlsym(h, s); }
-	void unload()
-	{
-		if (h)
-			dlclose(h);
-		h = nullptr;
-	}
+	/* no dlclose: hosts keep modules loaded, and LeakSanitizer reports
+	 * allocations made by an unloaded library's static init (Cairo,
+	 * Xlib, ...) as leaks */
+	void unload() { h = nullptr; }
 #endif
 };
 
@@ -201,9 +199,9 @@ static void test_editor(AEffect *e, const char *shot)
 			/* drag the threshold slider down by 30 px */
 			float before = e->getParameter(e, 0);
 			int a0 = g_automate, b0 = g_begin, e0 = g_end;
-			SendMessageW(child, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(110 * w / 440, 150 * h / 290));
-			SendMessageW(child, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(110 * w / 440, 180 * h / 290));
-			SendMessageW(child, WM_LBUTTONUP, 0, MAKELPARAM(110 * w / 440, 180 * h / 290));
+			SendMessageW(child, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(188 * w / 1000, 265 * h / 639));
+			SendMessageW(child, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(188 * w / 1000, 295 * h / 639));
+			SendMessageW(child, WM_LBUTTONUP, 0, MAKELPARAM(188 * w / 1000, 295 * h / 639));
 			float after = e->getParameter(e, 0);
 			CHECK(after < before, "drag did not lower threshold (%f -> %f)", before, after);
 			CHECK(g_automate > a0 && g_begin == b0 + 1 && g_end == e0 + 1,
@@ -212,15 +210,15 @@ static void test_editor(AEffect *e, const char *shot)
 
 			/* toggle auto release twice */
 			float ar = e->getParameter(e, 3);
-			SendMessageW(child, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(357 * w / 440, 265 * h / 290));
-			SendMessageW(child, WM_LBUTTONUP, 0, MAKELPARAM(357 * w / 440, 265 * h / 290));
+			SendMessageW(child, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(866 * w / 1000, 595 * h / 639));
+			SendMessageW(child, WM_LBUTTONUP, 0, MAKELPARAM(866 * w / 1000, 595 * h / 639));
 			CHECK(e->getParameter(e, 3) != ar, "auto release toggle failed");
-			SendMessageW(child, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(357 * w / 440, 265 * h / 290));
-			SendMessageW(child, WM_LBUTTONUP, 0, MAKELPARAM(357 * w / 440, 265 * h / 290));
+			SendMessageW(child, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(866 * w / 1000, 595 * h / 639));
+			SendMessageW(child, WM_LBUTTONUP, 0, MAKELPARAM(866 * w / 1000, 595 * h / 639));
 			CHECK(e->getParameter(e, 3) == ar, "auto release toggle back failed");
 
 			/* double click resets to default */
-			SendMessageW(child, WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(110 * w / 440, 150 * h / 290));
+			SendMessageW(child, WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(188 * w / 1000, 265 * h / 639));
 			CHECK(std::fabs(e->getParameter(e, 0) - before) < 1e-6f, "double click did not reset");
 
 			for (int k = 0; k < 3; k++) /* a burst of audio for the meters */
@@ -266,12 +264,12 @@ static int run_instance(Lib &lib, const char *shot)
 	CHECK(e->numInputs == 2 && e->numOutputs == 2, "io %d/%d", e->numInputs, e->numOutputs);
 	CHECK(e->flags & effFlagsCanReplacing, "no replacing");
 	CHECK(!(e->flags & effFlagsIsSynth), "synth flag set");
-	CHECK(e->uniqueID == CCONST('C', 'l', 'M', 'x'), "unique id");
+	CHECK(e->uniqueID == CCONST('P', '1', 'L', 'm'), "unique id");
 
 	char name[64] = {0}, vendor[64] = {0};
 	e->dispatcher(e, effGetEffectName, 0, 0, name, 0);
 	e->dispatcher(e, effGetVendorString, 0, 0, vendor, 0);
-	CHECK(!std::strcmp(name, "ClearMax"), "name '%s'", name);
+	CHECK(!std::strcmp(name, "P1 LIMITER"), "name '%s'", name);
 	std::printf("loaded '%s' by '%s'\n", name, vendor);
 
 	/* OBS init sequence */
@@ -320,18 +318,35 @@ static int run_instance(Lib &lib, const char *shot)
 	std::printf("audio: output peak %.4f dB (ceiling -1.0)\n", 20 * std::log10(mx));
 	CHECK(mx <= std::pow(10.0f, -1.0f / 20.0f) * 1.000001f, "overshoot %f", mx);
 
-	/* change every parameter while processing */
-	for (int k = 0; k < 30; k++) {
-		for (int i = 0; i < e->numParams; i++)
-			e->setParameter(e, i, (float)std::rand() / (float)RAND_MAX);
-		std::vector<float> a(4800), b(4800);
-		for (size_t i = 0; i < a.size(); i++) {
-			a[i] = frand() * 3;
-			b[i] = frand() * 3;
+	/* change every parameter while processing. A falling ceiling is
+	 * approached over 20 ms, so allow the previous ceiling for the block
+	 * right after a change, and the new one afterwards. */
+	{
+		float prev_ceil_db = -1.0f;
+		for (int k = 0; k < 30; k++) {
+			for (int i = 0; i < e->numParams; i++)
+				e->setParameter(e, i, (float)std::rand() / (float)RAND_MAX);
+			const float ceil_db = -12.0f + 12.0f * e->getParameter(e, 1);
+			std::vector<float> a(4800), b(4800);
+			for (size_t i = 0; i < a.size(); i++) {
+				a[i] = frand() * 3;
+				b[i] = frand() * 3;
+			}
+			float m1 = process_obs_style(e, a, b);
+			const float allowed1 = std::pow(10.0f, std::max(ceil_db, prev_ceil_db) / 20.0f);
+			CHECK(m1 <= allowed1 * 1.00001f, "overshoot during change k=%d (%f > %f)", k, m1, allowed1);
+			for (size_t i = 0; i < a.size(); i++) {
+				a[i] = frand() * 3;
+				b[i] = frand() * 3;
+			}
+			float m2 = process_obs_style(e, a, b);
+			/* from 100 ms on, the ceiling (one-pole, 20 ms) is at most
+			 * e^-5 of the step above its new value */
+			const float c_new = std::pow(10.0f, ceil_db / 20.0f), c_prev = std::pow(10.0f, prev_ceil_db / 20.0f);
+			const float allowed2 = (c_new + std::exp(-5.0f) * std::max(0.0f, c_prev - c_new)) * 1.00001f;
+			CHECK(m2 <= allowed2, "overshoot after change k=%d (%f > %f)", k, m2, allowed2);
+			prev_ceil_db = ceil_db;
 		}
-		float ceil_db = -30.0f + 30.0f * e->getParameter(e, 1);
-		float m = process_obs_style(e, a, b);
-		CHECK(m <= std::pow(10.0f, ceil_db / 20.0f) * 1.00001f, "overshoot after change k=%d", k);
 	}
 	for (int i = 0; i < e->numParams; i++)
 		e->setParameter(e, i, saved[(size_t)i]);
@@ -356,7 +371,16 @@ static int run_instance(Lib &lib, const char *shot)
 	test_editor(e, shot);
 #else
 	(void)shot;
-	CHECK(!(e->flags & effFlagsHasEditor), "editor flag without editor");
+	/* the Linux build has an X11 editor when built with P1_WITH_X11 */
+	if (e->flags & effFlagsHasEditor) {
+		short *rect = nullptr;
+		CHECK(e->dispatcher(e, effEditGetRect, 0, 0, &rect, 0) == 1 && rect, "effEditGetRect");
+		if (rect) {
+			std::printf("editor: %dx%d (X11)\n", rect[3] - rect[1], rect[2] - rect[0]);
+			CHECK(rect[3] - rect[1] >= 400 && rect[2] - rect[0] >= 250, "editor size");
+		}
+		CHECK(e->dispatcher(e, effEditOpen, 0, 0, nullptr, 0) == 0, "effEditOpen without a parent fails");
+	}
 #endif
 
 	e->dispatcher(e, effMainsChanged, 0, 0, nullptr, 0);

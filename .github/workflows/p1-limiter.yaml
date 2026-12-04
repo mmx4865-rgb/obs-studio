@@ -1,0 +1,60 @@
+name: P1 LIMITER
+on:
+  push:
+    paths:
+      - 'p1-limiter/**'
+      - '.github/workflows/p1-limiter.yaml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    name: Windows x64 (MSVC) VST2 + VST3 build + tests
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: p1-limiter
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            p1-limiter
+            .github
+      - name: Configure
+        run: cmake -S . -B build -A x64
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Test (DSP, VST2 host + GUI, VST3 host)
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Collect
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item build/Release/P1Limiter.dll dist/
+          Copy-Item -Recurse build/P1Limiter.vst3 dist/
+          Copy-Item README.md dist/
+          if (Test-Path build/editor.bmp) { Copy-Item build/editor.bmp dist/editor-screenshot.bmp }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: P1Limiter-windows-x64
+          path: p1-limiter/dist
+  linux:
+    name: Linux VST2 + VST3 build, sanitizer tests, MinGW cross build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            p1-limiter
+            .github
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y libcairo2-dev libx11-dev g++-mingw-w64-x86-64
+      - name: Build and test
+        run: SKIP_WINE=1 OUT=build p1-limiter/scripts/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: P1Limiter-linux-x64
+          path: |
+            p1-limiter/build/P1Limiter.so
+            p1-limiter/build/vst3-linux
+            p1-limiter/build/editor-preview.png

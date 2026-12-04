@@ -1,4 +1,4 @@
-LIBRARY ClearMax
+LIBRARY P1Limiter
 EXPORTS
 	VSTPluginMain
 	main=VSTPluginMain

@@ -4,7 +4,7 @@
 # Except for default project files
 !/.github
 !/build-aux
-!/clearmax-vst
+!/p1-limiter
 !/cmake
 !/deps
 !/docs

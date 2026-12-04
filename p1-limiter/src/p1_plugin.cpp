@@ -1,14 +1,14 @@
 /*
- * ClearMax - free brickwall limiter / loudness maximizer
- * Copyright (C) 2026 ClearMax contributors
+ * P1 LIMITER - VST 2.4 compatible entry point
+ * Copyright (C) 2026 PULSE
  * SPDX-License-Identifier: GPL-2.0-or-later
  *
- * VST 2.4 compatible entry point, built on the GPL "VeSTige" header
- * (aeffectx.h) so no proprietary SDK is needed.
+ * Built on the GPL "VeSTige" header (aeffectx.h), no proprietary SDK.
+ * Loads in OBS (VST 2.x filter) and in DAWs that host VST2 (REAPER, ...).
  */
 
-#include "clearmax_plugin.h"
-#include "clearmax_editor.h"
+#include "p1_plugin.h"
+#include "p1_editor.h"
 
 #include <cmath>
 #include <cstdio>
@@ -16,128 +16,16 @@
 #include <new>
 
 #if defined(_WIN32)
-#define CLEARMAX_EXPORT extern "C" __declspec(dllexport)
+#define P1_EXPORT extern "C" __declspec(dllexport)
 #else
-#define CLEARMAX_EXPORT extern "C" __attribute__((visibility("default")))
+#define P1_EXPORT extern "C" __attribute__((visibility("default")))
 #endif
 
-namespace clearmax {
+namespace p1 {
 
-/* ---- VST2 constants missing from VeSTige ------------------------------ */
-
+/* VST2 opcodes missing from VeSTige */
 static const int kEffGetTailSize = 52;
-static const int kEffGetParameterProperties = 56;
 
-/* ---- parameters ---------------------------------------------------- */
-
-static const double kDefaults[kNumParams] = {
-	-6.0, /* threshold dB */
-	-1.0, /* ceiling dB */
-	50.0, /* release ms */
-	1.0,  /* auto release on */
-};
-
-static double clamp01(double v)
-{
-	if (!(v >= 0.0))
-		return 0.0;
-	return v > 1.0 ? 1.0 : v;
-}
-
-double param_to_plain(int id, float norm)
-{
-	const double v = clamp01(norm);
-	switch (id) {
-	case kParamThreshold:
-		return kThresholdMinDb + v * (kThresholdMaxDb - kThresholdMinDb);
-	case kParamCeiling:
-		return kCeilingMinDb + v * (kCeilingMaxDb - kCeilingMinDb);
-	case kParamRelease: /* logarithmic 1..1000 ms */
-		return kReleaseMinMs * std::pow(kReleaseMaxMs / kReleaseMinMs, v);
-	case kParamAutoRelease:
-		return v >= 0.5 ? 1.0 : 0.0;
-	default:
-		return 0.0;
-	}
-}
-
-float plain_to_param(int id, double plain)
-{
-	double v = 0.0;
-	switch (id) {
-	case kParamThreshold:
-		v = (plain - kThresholdMinDb) / (kThresholdMaxDb - kThresholdMinDb);
-		break;
-	case kParamCeiling:
-		v = (plain - kCeilingMinDb) / (kCeilingMaxDb - kCeilingMinDb);
-		break;
-	case kParamRelease:
-		v = plain > kReleaseMinMs ? std::log(plain / kReleaseMinMs) / std::log(kReleaseMaxMs / kReleaseMinMs)
-					  : 0.0;
-		break;
-	case kParamAutoRelease:
-		v = plain >= 0.5 ? 1.0 : 0.0;
-		break;
-	default:
-		break;
-	}
-	return (float)clamp01(v);
-}
-
-float param_default(int id)
-{
-	if (id < 0 || id >= kNumParams)
-		return 0.0f;
-	return plain_to_param(id, kDefaults[id]);
-}
-
-const char *param_name(int id)
-{
-	static const char *names[kNumParams] = {"Thresh", "Ceiling", "Release", "AutoRel"};
-	return (id >= 0 && id < kNumParams) ? names[id] : "";
-}
-
-const char *param_long_name(int id)
-{
-	static const char *names[kNumParams] = {"Threshold", "Ceiling", "Release", "Auto Release"};
-	return (id >= 0 && id < kNumParams) ? names[id] : "";
-}
-
-const char *param_unit(int id)
-{
-	switch (id) {
-	case kParamThreshold:
-	case kParamCeiling:
-		return "dB";
-	case kParamRelease:
-		return "ms";
-	default:
-		return "";
-	}
-}
-
-void param_display(int id, float norm, char *buf, size_t size)
-{
-	if (!buf || size == 0)
-		return;
-	const double v = param_to_plain(id, norm);
-	switch (id) {
-	case kParamThreshold:
-	case kParamCeiling:
-		snprintf(buf, size, "%.1f", v);
-		break;
-	case kParamRelease:
-		snprintf(buf, size, v < 10.0 ? "%.1f" : "%.0f", v);
-		break;
-	case kParamAutoRelease:
-		snprintf(buf, size, "%s", v >= 0.5 ? "On" : "Off");
-		break;
-	default:
-		buf[0] = '\0';
-	}
-}
-
-/* copy a string into a host buffer of (spec) length `max` incl. the 0 */
 static void copy_str(void *dst, const char *src, size_t max)
 {
 	if (!dst)
@@ -157,7 +45,6 @@ static intptr_t vst_dispatcher(AEffect *e, int opcode, int index, intptr_t value
 	Plugin *p = Plugin::from(e);
 	if (!p)
 		return 0;
-
 	if (opcode == effClose) {
 		delete p;
 		return 1;
@@ -195,7 +82,6 @@ Plugin::Plugin(audioMasterCallback host) : host_(host)
 {
 	std::memset(&effect_, 0, sizeof(effect_));
 	std::memset(scratch_, 0, sizeof(scratch_));
-
 	for (int i = 0; i < kNumParams; i++)
 		params_[i].store(param_default(i));
 
@@ -212,21 +98,22 @@ Plugin::Plugin(audioMasterCallback host) : host_(host)
 	effect_.numInputs = kMaxChannels;
 	effect_.numOutputs = kMaxChannels;
 	effect_.flags = effFlagsCanReplacing;
-#if CLEARMAX_HAS_EDITOR
+#if P1_HAS_EDITOR
 	effect_.flags |= effFlagsHasEditor;
 #endif
+	effect_.initialDelay = 0; /* zero latency */
 	effect_.unkown_float = 1.0f;
 	effect_.ptr3 = this; /* AEffect::object */
-	effect_.uniqueID = CCONST('C', 'l', 'M', 'x');
-	effect_.version = CLEARMAX_VERSION;
+	effect_.uniqueID = CCONST('P', '1', 'L', 'm');
+	effect_.version = P1_VERSION;
 
-	effect_.initialDelay = 0; /* zero latency */
 	apply_params_if_dirty();
+	dsp_->snap_smoothing();
 }
 
 Plugin::~Plugin()
 {
-#if CLEARMAX_HAS_EDITOR
+#if P1_HAS_EDITOR
 	delete editor_;
 #endif
 	delete dsp_;
@@ -235,9 +122,7 @@ Plugin::~Plugin()
 
 float Plugin::get_param(int id) const
 {
-	if (id < 0 || id >= kNumParams)
-		return 0.0f;
-	return params_[id].load();
+	return (id >= 0 && id < kNumParams) ? params_[id].load() : 0.0f;
 }
 
 void Plugin::set_param(int id, float norm)
@@ -248,36 +133,56 @@ void Plugin::set_param(int id, float norm)
 	dirty_.store(true);
 }
 
+void Plugin::host_call(int32_t opcode, int32_t index, float value)
+{
+	if (!host_)
+		return;
+	if (queue_host_calls_) {
+		std::lock_guard<std::mutex> lock(host_calls_mutex_);
+		if (host_calls_.size() < 4096)
+			host_calls_.push_back({opcode, index, value});
+		return;
+	}
+	host_(&effect_, opcode, index, 0, nullptr, value);
+}
+
+void Plugin::flush_host_calls()
+{
+	std::vector<HostCall> calls;
+	{
+		std::lock_guard<std::mutex> lock(host_calls_mutex_);
+		calls.swap(host_calls_);
+	}
+	if (!host_)
+		return;
+	for (const HostCall &c : calls)
+		host_(&effect_, c.opcode, c.index, 0, nullptr, c.value);
+}
+
 void Plugin::begin_edit(int id)
 {
-	if (host_)
-		host_(&effect_, audioMasterBeginEdit, id, 0, nullptr, 0.0f);
+	host_call(audioMasterBeginEdit, id, 0.0f);
 }
 
 void Plugin::set_param_from_gui(int id, float norm)
 {
 	set_param(id, norm);
-	if (host_)
-		host_(&effect_, audioMasterAutomate, id, 0, nullptr, get_param(id));
+	host_call(audioMasterAutomate, id, get_param(id));
 }
 
 void Plugin::end_edit(int id)
 {
-	if (host_)
-		host_(&effect_, audioMasterEndEdit, id, 0, nullptr, 0.0f);
+	host_call(audioMasterEndEdit, id, 0.0f);
 }
 
 void Plugin::apply_params_if_dirty()
 {
 	if (!dirty_.exchange(false))
 		return;
-
-	Params p;
-	p.threshold_db = param_to_plain(kParamThreshold, get_param(kParamThreshold));
-	p.ceiling_db = param_to_plain(kParamCeiling, get_param(kParamCeiling));
-	p.release_ms = param_to_plain(kParamRelease, get_param(kParamRelease));
-	p.auto_release = param_to_plain(kParamAutoRelease, get_param(kParamAutoRelease)) >= 0.5;
-	dsp_->set_params(p);
+	float norm[kNumParams];
+	for (int i = 0; i < kNumParams; i++)
+		norm[i] = get_param(i);
+	dsp_->set_params(params_from_normalized(norm));
 }
 
 void Plugin::process_replacing(float **in, float **out, int frames)
@@ -293,13 +198,10 @@ void Plugin::process_accumulating(float **in, float **out, int frames)
 	if (!in || !out || frames <= 0)
 		return;
 	apply_params_if_dirty();
-
-	int done = 0;
-	while (done < frames) {
+	for (int done = 0; done < frames;) {
 		int n = frames - done;
 		if (n > 1024)
 			n = 1024;
-
 		const float *src[kMaxChannels];
 		float *dst[kMaxChannels];
 		for (int c = 0; c < kMaxChannels; c++) {
@@ -307,12 +209,10 @@ void Plugin::process_accumulating(float **in, float **out, int frames)
 			dst[c] = scratch_[c];
 		}
 		dsp_->process(src, dst, kMaxChannels, n);
-		for (int c = 0; c < kMaxChannels; c++) {
-			if (!out[c])
-				continue;
-			for (int i = 0; i < n; i++)
-				out[c][done + i] += scratch_[c][i];
-		}
+		for (int c = 0; c < kMaxChannels; c++)
+			if (out[c])
+				for (int i = 0; i < n; i++)
+					out[c][done + i] += scratch_[c][i];
 		done += n;
 	}
 }
@@ -321,10 +221,9 @@ intptr_t Plugin::dispatch(int opcode, int index, intptr_t value, void *ptr, floa
 {
 	switch (opcode) {
 	case effOpen:
-		return 0;
-
 	case effSetProgram:
 	case effGetProgram:
+	case effSetBlockSize:
 		return 0;
 
 	case effGetProgramName:
@@ -351,35 +250,34 @@ intptr_t Plugin::dispatch(int opcode, int index, intptr_t value, void *ptr, floa
 		return (index >= 0 && index < kNumParams) ? 1 : 0;
 
 	case effSetSampleRate:
-		if (opt >= 8000.0f && opt <= (float)kMaxSampleRate) {
+		if (opt >= (float)kMinSampleRate && opt <= (float)kMaxSampleRate) {
 			dsp_->set_sample_rate(opt);
 			dirty_.store(true);
 			apply_params_if_dirty();
+			dsp_->snap_smoothing();
 		}
 		return 0;
 
-	case effSetBlockSize:
-		return 0;
-
 	case effMainsChanged:
-		if (value) /* resume */
+		if (value) { /* resume */
+			apply_params_if_dirty();
 			dsp_->reset();
+		}
 		return 0;
 
 	case effGetEffectName:
-		copy_str(ptr, CLEARMAX_NAME, 32);
+		copy_str(ptr, P1_NAME, 32);
 		return 1;
 	case effGetVendorString:
-		copy_str(ptr, CLEARMAX_VENDOR, 64);
+		copy_str(ptr, P1_VENDOR, 64);
 		return 1;
 	case effGetProductString:
-		copy_str(ptr, CLEARMAX_NAME " Limiter", 64);
+		copy_str(ptr, P1_NAME, 64);
 		return 1;
 	case effGetVendorVersion:
-		return CLEARMAX_VERSION;
+		return P1_VERSION;
 	case effGetVstVersion:
 		return 2400;
-
 	case effGetPlugCategory:
 		return kPlugCategMastering;
 
@@ -393,12 +291,13 @@ intptr_t Plugin::dispatch(int opcode, int index, intptr_t value, void *ptr, floa
 		return -1;
 
 	case kEffGetTailSize:
-		return 1; /* 1 = no tail */
+		return 1; /* no tail */
 
-	case kEffGetParameterProperties:
+	case effIdle:
+		flush_host_calls();
 		return 0;
 
-#if CLEARMAX_HAS_EDITOR
+#if P1_HAS_EDITOR
 	case effEditGetRect:
 		if (!ptr)
 			return 0;
@@ -417,11 +316,13 @@ intptr_t Plugin::dispatch(int opcode, int index, intptr_t value, void *ptr, floa
 	case effEditClose:
 		if (editor_)
 			editor_->close();
+		flush_host_calls();
 		return 1;
 
 	case effEditIdle:
 		if (editor_)
 			editor_->idle();
+		flush_host_calls();
 		return 0;
 #endif
 
@@ -430,18 +331,14 @@ intptr_t Plugin::dispatch(int opcode, int index, intptr_t value, void *ptr, floa
 	}
 }
 
-} // namespace clearmax
+} // namespace p1
 
-/* ---- exported entry point -------------------------------------------- */
-
-CLEARMAX_EXPORT AEffect *VSTPluginMain(audioMasterCallback host)
+P1_EXPORT AEffect *VSTPluginMain(audioMasterCallback host)
 {
 	if (!host)
 		return nullptr;
-	/* host must at least answer the version query */
 	if (host(nullptr, audioMasterVersion, 0, 0, nullptr, 0.0f) == 0)
 		return nullptr;
-
-	clearmax::Plugin *p = new (std::nothrow) clearmax::Plugin(host);
+	p1::Plugin *p = new (std::nothrow) p1::Plugin(host);
 	return p ? p->effect() : nullptr;
 }
