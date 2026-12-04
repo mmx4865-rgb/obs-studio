@@ -409,7 +409,12 @@ static obs_properties_t *win_spout_properties(void *data)
 	obs_property_t *sender_list = obs_properties_add_list(props, SPOUT_SENDER_LIST, obs_module_text("spoutsenders"),
 							      OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
 
-	fill_senders(context->senders, sender_list);
+	if (context && context->senders) { /* NULL for obs_get_source_properties("spout_capture") */
+		fill_senders(context->senders, sender_list);
+	} else {
+		spoutSenderNames names;
+		fill_senders(&names, sender_list);
+	}
 
 	obs_property_t *composite_mode_list = obs_properties_add_list(props, SPOUT_COMPOSITE_MODE,
 								      obs_module_text("compositemode"),

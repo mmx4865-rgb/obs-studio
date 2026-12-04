@@ -254,6 +254,7 @@ class WASAPISource {
 					    const string device_id);
 	static ComPtr<IAudioClient> InitExclusive(IMMDevice *device, const WAVEFORMATEX *mix, audio_format &format,
 						  speaker_layout &speakers, uint32_t &samples_per_sec);
+	void MigrateRemovedOptions(obs_data_t *settings);
 	static ComPtr<IAudioClient> InitClient(IMMDevice *device, SourceType type, bool exclusive, bool shortest,
 					       DWORD process_id,
 					       PFN_ActivateAudioInterfaceAsync activate_audio_interface_async,
@@ -311,6 +312,38 @@ public:
 	}
 };
 
+/* Exclusive mode and direct monitoring were removed. Direct monitoring had turned this source's
+ * OBS monitoring off ("Monitor and Output" -> none) so the voice was not heard twice: give it
+ * back, or the user no longer hears the microphone at all. Runs once: the old keys are erased.
+ * The saved monitoring type is applied after the source is created, hence the UI task. */
+void WASAPISource::MigrateRemovedOptions(obs_data_t *settings)
+{
+	const bool hadDirect = obs_data_get_bool(settings, OPT_DIRECT);
+	obs_data_erase(settings, OPT_EXCLUSIVE);
+	obs_data_erase(settings, OPT_DIRECT);
+	obs_data_erase(settings, OPT_DIRECT_DEVICE);
+	if (!hadDirect)
+		return;
+
+	obs_queue_task(
+		OBS_TASK_UI,
+		[](void *param) {
+			obs_weak_source_t *weak = static_cast<obs_weak_source_t *>(param);
+			if (obs_source_t *src = obs_weak_source_get_source(weak)) {
+				if (obs_source_get_monitoring_type(src) == OBS_MONITORING_TYPE_NONE) {
+					obs_source_set_monitoring_type(src, OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT);
+					blog(LOG_INFO,
+					     "[win-wasapi: '%s'] direct monitoring was removed: OBS monitoring "
+					     "(Monitor and Output) turned back on",
+					     obs_source_get_name(src));
+				}
+				obs_source_release(src);
+			}
+			obs_weak_source_release(weak);
+		},
+		obs_source_get_weak_source(source), false);
+}
+
 WASAPISource::WASAPISource(obs_data_t *settings, obs_source_t *source_, SourceType type)
 	: source(source_),
 	  sourceType(type),
@@ -318,8 +351,10 @@ WASAPISource::WASAPISource(obs_data_t *settings, obs_source_t *source_, SourceTy
 	  sampleReady(this),
 	  restart(this)
 {
-	if (type == SourceType::Input)
+	if (type == SourceType::Input) {
 		direct = std::make_unique<DirectMonitor>(source);
+		MigrateRemovedOptions(settings);
+	}
 	mmdevapi_module = LoadLibrary(L"Mmdevapi");
 	if (mmdevapi_module) {
 		activate_audio_interface_async =

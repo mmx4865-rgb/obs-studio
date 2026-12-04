@@ -82,6 +82,8 @@ struct vst3_filter {
 	QPointer<Vst3EditorWindow> embedded; /* shown inside the filters dialog */
 	QPointer<QWidget> embed_parent;      /* where the dialog wants it shown */
 	std::string error;
+	/* UI thread: a passing problem (no editor window) - shown, but the plug-in still works */
+	std::string notice;
 	std::atomic<bool> destroyed{false}; /* destroy ran: `source` is gone, teardown is queued */
 	std::atomic<bool> dry_mix{false};
 	std::vector<float> dry[MAX_AUDIO_CHANNELS]; // audio thread only
@@ -334,6 +336,7 @@ static void vst3_update_ui(vst3_filter *f, obs_data_t *settings)
 		close_editor(f);
 		audio_t *a = obs_get_audio();
 		f->error.clear();
+		f->notice.clear();
 		if (!f->host.load(path, uid, (double)audio_output_get_sample_rate(a), (int)audio_output_get_channels(a),
 				  f->error, out_bus, extra)) {
 			blog(LOG_WARNING, "[VST3] '%s': %s (%s)", path.c_str(), obs_module_text(f->error.c_str()), f->error.c_str());
@@ -351,6 +354,7 @@ static void vst3_update_ui(vst3_filter *f, obs_data_t *settings)
 	const int channels = (int)audio_output_get_channels(audio);
 
 	f->error.clear();
+	f->notice.clear();
 	if (!f->host.load(path, uid, rate, channels, f->error, out_bus, extra)) {
 		blog(LOG_WARNING, "[VST3] '%s': %s (%s)", path.c_str(), obs_module_text(f->error.c_str()), f->error.c_str());
 		return;
@@ -531,6 +535,8 @@ static void refresh_buttons(obs_properties_t *props, vst3_filter *f)
 		       std::to_string(f->host.latencySamples()) + " " + obs_module_text("Samples") + "\n" + load;
 		if (f->host.loadAverage() > 0.25 || f->host.loadPeak() > 0.8)
 			text += std::string("\n") + obs_module_text("CpuHeavy");
+		if (!f->notice.empty())
+			text += "\n" + f->notice;
 	}
 	obs_property_set_description(status, text.c_str());
 	obs_property_set_visible(status, !text.empty());
@@ -549,9 +555,11 @@ static bool open_clicked(obs_properties_t *props, obs_property_t *, void *data)
 	auto *w = new Vst3EditorWindow(f->host.controller(), title);
 	if (!w->open()) {
 		delete w;
-		f->error = obs_module_text("NoEditor");
+		/* not a load failure: the plug-in still runs, so keep the status (CPU, latency) */
+		f->notice = obs_module_text("NoEditor");
 		open_embedded(f);
 	} else {
+		f->notice.clear();
 		f->editor = w;
 		/* closed by the user: show it in the filters dialog again */
 		QObject::connect(w, &Vst3EditorWindow::closed, w, [f, w]() {

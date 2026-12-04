@@ -78,7 +78,12 @@ public:
 	/* Share of real time the plug-in needs (1.0 = 100 %): smoothed average and recent peak. */
 	double loadAverage() const { return loadAvg.load(); }
 	double loadPeak() const { return loadMax.load(); }
-	int writtenChannels(int obsChannels) const { return outChannels == 1 ? obsChannels : std::min(outChannels, obsChannels); }
+	/* read by the audio thread while the UI thread may reload: a copy kept atomic */
+	int writtenChannels(int obsChannels) const
+	{
+		const int oc = outChannelsShared.load();
+		return oc == 1 ? obsChannels : std::min(oc, obsChannels);
+	}
 	std::string pluginName() const;
 	int latencySamples() const;
 
@@ -116,6 +121,7 @@ private:
 	Steinberg::Vst::ProcessContext context{};
 	int inChannels = 0;
 	int outChannels = 0; /* channels of the selected output bus */
+	std::atomic<int> outChannelsShared{0};
 	int outBus = 0;      /* selected output bus */
 	uint64_t extraMask = 0; /* extra output buses summed into it */
 	std::vector<int> extraChannels; /* channel count per output bus (0 = unused) */

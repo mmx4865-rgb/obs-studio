@@ -352,6 +352,8 @@ void win_spout_filter_destroy(void *data)
 		context->filter_sender = nullptr;
 	}
 
+	/* destroy runs on the destruction task thread: textures need the graphics context */
+	obs_enter_graphics();
 	if (context->stagesurface) {
 		gs_stagesurface_unmap(context->stagesurface);
 		gs_stagesurface_destroy(context->stagesurface);
@@ -372,6 +374,7 @@ void win_spout_filter_destroy(void *data)
 		gs_texrender_destroy(context->texrender_curr);
 		context->texrender_curr = nullptr;
 	}
+	obs_leave_graphics();
 
 	pthread_mutex_destroy(&context->mutex);
 	bfree(context);
@@ -400,8 +403,10 @@ void win_spout_filter_tick(void *data, float seconds)
 	const bool want_showing = win_spout_config::get()->continuous_broadcast &&
 				  obs_source_enabled(context->source_context);
 
-	if (want_showing && !context->showing_held) {
-		obs_source_inc_showing(obs_filter_get_parent(context->source_context));
+	obs_source_t *parent = obs_filter_get_parent(context->source_context);
+	if (want_showing && !context->showing_held && parent) {
+		/* not held while detached: a later dec on a parent never incremented would underflow */
+		obs_source_inc_showing(parent);
 		context->showing_held = true;
 	} else if (!want_showing && context->showing_held) {
 		obs_source_dec_showing(obs_filter_get_parent(context->source_context));

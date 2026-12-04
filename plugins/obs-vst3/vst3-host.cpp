@@ -34,6 +34,13 @@ using namespace Steinberg::Vst;
 tresult PLUGIN_API Vst3ComponentHandler::performEdit(ParamID id, ParamValue value)
 {
 	std::lock_guard<std::mutex> g(mutex);
+	/* only the latest value per parameter matters: keeps the list bounded while nothing
+	 * processes (filter disabled, source inactive) and the editor is used */
+	for (auto &p : pending)
+		if (p.first == id) {
+			p.second = value;
+			return kResultOk;
+		}
 	pending.emplace_back(id, value);
 	return kResultOk;
 }
@@ -201,6 +208,7 @@ bool Vst3Host::setupBuses(int obsChannels, int wantOutBus, uint64_t wantExtra)
 		inChannels = SpeakerArr::getChannelCount(arr);
 	if (processor->getBusArrangement(kOutput, outBus, arr) == kResultTrue)
 		outChannels = SpeakerArr::getChannelCount(arr);
+	outChannelsShared = outChannels;
 	extraChannels.assign(nOut, 0);
 	for (int32 i = 0; i < nOut; i++)
 		if ((extraMask >> i) & 1 && processor->getBusArrangement(kOutput, i, arr) == kResultTrue)
@@ -330,6 +338,7 @@ void Vst3Host::shutdownLocked()
 	modulePath.clear();
 	loadedUid.clear();
 	inChannels = outChannels = 0;
+	outChannelsShared = 0;
 	outBus = 0;
 	extraMask = 0;
 	extraChannels.clear();
@@ -348,7 +357,7 @@ void Vst3Host::unload()
 bool Vst3Host::process(float **planes, uint32_t frames, int channels)
 {
 	std::unique_lock<std::mutex> g(lock, std::try_to_lock);
-	if (!g.owns_lock() || !isLoaded)
+	if (!g.owns_lock() || !isLoaded || !frames)
 		return false;
 
 	AudioBusBuffers *in = hasInput ? data.inputs : nullptr;
@@ -435,6 +444,18 @@ bool Vst3Host::getState(std::vector<char> &comp, std::vector<char> &ctrl)
 		std::this_thread::sleep_for(std::chrono::milliseconds(2));
 	if (!g.owns_lock() || !isLoaded)
 		return false;
+	/* Edits made in the editor reach the processor only with audio. If none flowed since
+	 * (filter or source inactive), they would be missing from the saved state: hand them
+	 * over now with a parameter-only call (numSamples 0, allowed by VST3). */
+	inChanges.clearQueue();
+	handler.drain(inChanges);
+	if (inChanges.getParameterCount() > 0) {
+		const int32 n = data.numSamples;
+		data.numSamples = 0;
+		processor->process(data);
+		data.numSamples = n;
+		inChanges.clearQueue();
+	}
 	MemoryStream cs;
 	if (component->getState(&cs) != kResultOk)
 		return false;

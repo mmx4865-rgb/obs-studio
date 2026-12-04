@@ -614,10 +614,8 @@ void obs_source_destroy(struct obs_source *source)
 	}
 
 	/* a soloed source going away must not keep everything else muted */
-	if (source->monitor_solo) {
-		source->monitor_solo = false;
+	if (os_atomic_set_bool(&source->monitor_solo, false))
 		os_atomic_dec_long(&obs->audio.monitor_solo_count);
-	}
 
 	if (is_audio_source(source)) {
 		pthread_mutex_lock(&source->audio_cb_mutex);
