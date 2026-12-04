@@ -31,7 +31,14 @@ if command -v x86_64-w64-mingw32-g++ >/dev/null; then
 		export WINEDEBUG=-all WINEPREFIX="${WINEPREFIX:-$PWD/$OUT/wineprefix}"
 		RUN="wine"
 		[ -z "${DISPLAY:-}" ] && command -v xvfb-run >/dev/null && RUN="xvfb-run -a wine"
-		$RUN "$OUT/test_host.exe" "$OUT/ClearMax.dll" "$OUT/editor.bmp"
+		# Wine can exit 0 even when it crashes: require the pass line
+		if ! $RUN "$OUT/test_host.exe" "$OUT/ClearMax.dll" "$OUT/editor.bmp" 2>&1 | tee "$OUT/wine.log" |
+			grep -q "host test: ALL PASSED"; then
+			cat "$OUT/wine.log"
+			echo "!! Windows host test did not pass under Wine (see above)." >&2
+			exit 1
+		fi
+		echo "Windows host test passed"
 	fi
 fi
 echo "== done: $OUT"
