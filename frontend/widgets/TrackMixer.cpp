@@ -148,6 +148,9 @@ QString SendTargetName(obs_source_t *send)
 OBSSource FolderParent(obs_source_t *source)
 {
 	for (OBSSource &s : Sends(source)) {
+		/* a disabled send neither blocks nor forwards: the track is heard on its own */
+		if (!obs_source_enabled(s))
+			continue;
 		OBSDataAutoRelease st = obs_source_get_settings(s);
 		if (!obs_data_get_bool(st, S_SEND_ONLY))
 			continue;
@@ -255,13 +258,14 @@ bool PutIntoBus(obs_source_t *source, obs_source_t *bus)
 
 void RemoveFromBus(obs_source_t *source)
 {
-	/* only the send into the bus it is shown in (device sends etc. stay) */
-	OBSSource bus = FolderParent(source);
-	if (!bus)
+	/* every "send only" send into a track (ROUTE can tick several): otherwise the track would
+	 * just jump into the next bus. Device sends and normal sends stay. */
+	if (!FolderParent(source))
 		return;
 	for (OBSSource &s : Sends(source)) {
 		OBSDataAutoRelease st = obs_source_get_settings(s);
-		if (obs_data_get_bool(st, S_SEND_ONLY) && SendTarget(s).Get() == bus.Get())
+		OBSSource t = SendTarget(s);
+		if (obs_data_get_bool(st, S_SEND_ONLY) && t && t.Get() != source)
 			obs_source_filter_remove(source, s);
 	}
 	if (OBSBasic *main = OBSBasic::Get())
@@ -272,6 +276,13 @@ OBSSource CreateBusTrack(const QString &name)
 {
 	OBSBasic *main = OBSBasic::Get();
 	OBSScene scene = main ? main->GetCurrentScene() : OBSScene();
+	/* studio mode: the current scene is the preview. A track put into a bus there would leave the
+	 * stream (its send silences it) while the bus is not on air yet: use the program scene. */
+	if (main && main->IsPreviewProgramMode()) {
+		OBSSource program = main->GetProgramSource();
+		if (obs_scene_t *ps = obs_scene_from_source(program))
+			scene = ps;
+	}
 	if (!scene)
 		return OBSSource();
 	QString n = name;
