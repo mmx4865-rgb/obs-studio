@@ -649,6 +649,9 @@ public:
 	void CreateFiltersWindow(obs_source_t *source);
 	void CreateEditTransformWindow(obs_sceneitem_t *item);
 	void CreatePropertiesWindow(obs_source_t *source);
+	/* StudioPulse (DAW) track mixer */
+	OBSBasicFilters *GetFiltersWindow();
+	void RequestMixerRelayout();
 
 	/* -------------------------------------
 	 * MARK: - OBSBasic_OutputHandler
@@ -1627,6 +1630,7 @@ private:
 	void VolControlContextMenu();
 	void InsertVolControlOrdered(VolControl *vol);
 	void LayoutVolControls();
+	bool mixerRelayoutQueued = false;
 	void StoreMixerOrder();
 	void ToggleVolControlLayout();
 	void ToggleMixerLayout(bool vertical);

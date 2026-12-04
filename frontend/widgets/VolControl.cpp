@@ -2,6 +2,7 @@
 #include "VolumeMeter.hpp"
 #include "ConsoleWidgets.hpp"
 #include "OBSBasic.hpp"
+#include "TrackMixer.hpp"
 
 #include <components/MuteCheckBox.hpp>
 #include <components/OBSSourceLabel.hpp>
@@ -285,12 +286,29 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 		[this] { soloKey->setChecked(obs_source_get_monitor_solo(source)); });
 	connect(monitor, &QPushButton::clicked, this, &VolControl::MonitorClicked);
 	monitor->setEnabled(obs_audio_monitoring_available());
+	routeKey = new LampKey(LampKey::Route, Console::Engrave("Track.RouteKey"), this);
+	routeKey->setToolTip(QTStr("Track.RouteTip").arg(sourceName));
+	routeKey->setAccessibleName(QTStr("Track.RouteTip").arg(sourceName));
+	connect(routeKey, &QPushButton::clicked, this, [this] {
+		UpdateRouteKey(); /* the key is a lamp, not a toggle */
+		TrackRouteDialog::Open(source, OBSBasic::Get());
+	});
+	fxBox = new TrackFxBox(source, vertical, this);
+	folderKey = new QPushButton(this);
+	folderKey->setAutoDefault(false);
+	folderKey->setFocusPolicy(Qt::TabFocus);
+	folderKey->setCursor(Qt::PointingHandCursor);
+	folderKey->setVisible(false);
+	folderKey->setStyleSheet("QPushButton { background: transparent; color: #f8ac3d; border: none; padding: 0; "
+				 "margin: 0; min-height: 0; }");
+	connect(folderKey, &QPushButton::clicked, this, [this] { emit FolderToggled(source); });
 	soloKey->setEnabled(obs_audio_monitoring_available());
 	soloKey->setChecked(obs_source_get_monitor_solo(source));
 
 	numberLabel = new QLabel("--");
 	numberLabel->setFont(Console::LabelFont(12, 700));
-	numberLabel->setStyleSheet("QLabel { color: #6b7378; background: transparent; }");
+	numberLabel->setStyleSheet("QLabel { color: #8a949a; background: transparent; }");
+	numberLabel->setToolTip(QTStr("Track.NumberTip"));
 	numberLabel->setAlignment(Qt::AlignCenter);
 
 	setAcceptDrops(true);
@@ -310,6 +328,7 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 		scaleWidget = scale;
 
 		mainLayout->addWidget(nameLabel, 0, Qt::AlignHCenter);
+		mainLayout->addWidget(fxBox, 0, Qt::AlignHCenter);
 
 		auto *zone = new QHBoxLayout;
 		zoneLayout = zone;
@@ -336,14 +355,29 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 		keys->addWidget(soloKey);
 		keys->addStretch(1);
 		mainLayout->addLayout(keys);
-		mainLayout->addWidget(monitor, 0, Qt::AlignHCenter);
+		auto *keys2 = new QHBoxLayout;
+		keys2Layout = keys2;
+		keys2->setContentsMargins(0, 0, 0, 0);
+		keys2->addStretch(1);
+		keys2->addWidget(monitor);
+		keys2->addWidget(routeKey);
+		keys2->addStretch(1);
+		mainLayout->addLayout(keys2);
 
 		busBox = new QWidget(this);
 		auto *busLayout = new QVBoxLayout(busBox);
 		busLayout->setContentsMargins(2, 0, 2, 0);
 		busLayout->setSpacing(2);
 		mainLayout->addWidget(busBox);
-		numberLabel->setVisible(false); /* channel numbers left out on request */
+		/* track number (and the fold key of a bus) at the foot of the strip */
+		auto *foot = new QHBoxLayout;
+		foot->setContentsMargins(0, 0, 0, 0);
+		foot->setSpacing(2);
+		foot->addStretch(1);
+		foot->addWidget(folderKey);
+		foot->addWidget(numberLabel);
+		foot->addStretch(1);
+		mainLayout->addLayout(foot);
 
 		volMeter->setFocusProxy(slider);
 		stripLayout = mainLayout;
@@ -365,16 +399,25 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 		muteKey->setFixedSize(40, 22);
 		soloKey->setFixedSize(40, 22);
 		monitor->setFixedSize(40, 22);
+		routeKey->setFixedSize(46, 22);
+		folderKey->setFixedSize(14, 22);
+		folderKey->setFont(Console::LabelFont(12, 700));
 
 		auto *row = new QHBoxLayout;
+		rowLayout = row;
 		row->setContentsMargins(10, 2, 10, 2);
 		row->setSpacing(10);
-		numberLabel->setVisible(false);
+		auto *numCol = new QHBoxLayout;
+		numCol->setSpacing(0);
+		numCol->addWidget(folderKey);
+		numCol->addWidget(numberLabel);
+		row->addLayout(numCol);
 		auto *nameCol = new QVBoxLayout;
 		nameCol->setContentsMargins(0, 0, 0, 0);
 		nameCol->setSpacing(0);
 		nameCol->addWidget(nameLabel);
 		row->addLayout(nameCol);
+		row->addWidget(fxBox);
 
 		auto *track = new QVBoxLayout;
 		track->setContentsMargins(0, 0, 0, 0);
@@ -398,6 +441,7 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 		keys->addWidget(muteKey);
 		keys->addWidget(soloKey);
 		keys->addWidget(monitor);
+		keys->addWidget(routeKey);
 		row->addLayout(keys);
 
 		busBox = new QWidget(this);
@@ -456,6 +500,7 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 	VolumeChanged();
 	UpdateMonitorButton();
 	RebuildBusSends();
+	UpdateRouteKey();
 }
 
 void VolControl::UpdateMonitorButton()
@@ -531,6 +576,10 @@ void VolControl::OBSBusSendChanged(void *data, calldata_t *)
 
 void VolControl::RebuildBusSends()
 {
+	if (fxBox)
+		fxBox->Rebuild();
+	UpdateRouteKey();
+	emit TrackChanged();
 	if (!busBox)
 		return;
 
@@ -549,7 +598,7 @@ void VolControl::RebuildBusSends()
 	for (size_t i = 0; same && i < filters.size(); i++)
 		same = filters[i].Get() == busSends[i]->filter.Get();
 	if (same) {
-		busBox->setVisible(!busSends.empty());
+		busBox->setVisible(false); /* sends: ROUTE key (lit) and its window */
 		RefreshBusSends();
 		return;
 	}
@@ -593,7 +642,7 @@ void VolControl::RebuildBusSends()
 	if (!vertical)
 		layout->addStretch(1);
 
-	busBox->setVisible(!busSends.empty());
+	busBox->setVisible(false); /* sends: ROUTE key (lit) and its window */
 	RefreshBusSends();
 	if (vertical) /* the bus-send buttons add height: never squeeze the strip parts together */
 		setMinimumHeight(QWidget::layout()->minimumSize().height());
@@ -615,7 +664,15 @@ void VolControl::ApplyZoom()
 					.arg(Zi(4)));
 	muteKey->setFixedSize(Zi(27), Zi(24));
 	soloKey->setFixedSize(Zi(27), Zi(24));
-	monitor->setFixedSize(Zi(58), Zi(24));
+	monitor->setFixedSize(Zi(29), Zi(24));
+	routeKey->setFixedSize(Zi(29), Zi(24));
+	keys2Layout->setSpacing(Zi(0));
+	numberLabel->setFont(Console::LabelFont(11 * z, 700));
+	numberLabel->setStyleSheet(QString("QLabel { color: #8a949a; background: transparent; font-size: %1px; }")
+					   .arg(std::max(7, Zi(11))));
+	folderKey->setFixedSize(Zi(14), Zi(14));
+	folderKey->setFont(Console::LabelFont(11 * z, 700));
+	fxBox->ApplyZoom();
 	volMeter->setFixedWidth(Zi(12));
 	slider->setFixedWidth(Zi(34));
 	scaleWidget->setFixedWidth(Zi(20));
@@ -623,10 +680,10 @@ void VolControl::ApplyZoom()
 	meterBoxLayout->setContentsMargins(0, kp, 0, kp);
 	zoneLayout->setContentsMargins(0, Zi(4), 0, Zi(4));
 	zoneLayout->setSpacing(std::max(1, Zi(2)));
-	zoneWidget->setMinimumHeight(Zi(120 + 8)); /* design: fader zone at least 120 px (+ margins) */
+	zoneWidget->setMinimumHeight(Zi(108 + 8)); /* design: fader zone at least 120 px (+ margins) */
 	keysLayout->setSpacing(Zi(4));
 	stripLayout->setContentsMargins(0, Zi(8), 0, Zi(8));
-	stripLayout->setSpacing(Zi(7));
+	stripLayout->setSpacing(Zi(5));
 	setFixedWidth(Zi(Console::kStripWidth));
 	/* never squeeze the parts on top of each other: below this the mixer area scrolls */
 	stripLayout->invalidate();
@@ -636,6 +693,7 @@ void VolControl::ApplyZoom()
 
 void VolControl::RefreshBusSends()
 {
+	UpdateRouteKey();
 	if (!busBox || busSends.empty())
 		return;
 
@@ -797,6 +855,40 @@ void VolControl::paintEvent(QPaintEvent *event)
 		p.fillRect(0, height() - 2, width(), 1, QColor(0, 0, 0, 140));
 		p.fillRect(0, height() - 1, width(), 1, QColor(255, 255, 255, 13));
 	}
+	/* track colour: a bar on top of the strip / at the start of the row */
+	const QColor tc = Track::Color(source);
+	if (tc.isValid()) {
+		if (vertical)
+			p.fillRect(QRect(0, 0, width() - 2, std::max(3, Console::Zi(5))), tc);
+		else
+			p.fillRect(QRect(0, 0, 4, height() - 2), tc);
+	}
+	/* folder (bus) marks: a bracket under the bus and its tracks (strips), a tree line (rows) */
+	if (trackDepth > 0 || (trackChildren > 0 && !trackCollapsed)) {
+		QColor fc = trackFolderColor.isValid() ? trackFolderColor : QColor(0xf8, 0xac, 0x3d);
+		if (vertical) {
+			const int bh = std::max(2, Console::Zi(3));
+			const int y = height() - bh - 1;
+			const int x0 = trackChildren > 0 && trackDepth == 0 ? width() / 2 : 0;
+			const int x1 = trackDepth > 0 && trackLast && trackChildren == 0 ? width() / 2 : width();
+			p.fillRect(QRect(x0, y, x1 - x0, bh), fc);
+			if (trackChildren > 0 && trackDepth == 0)
+				p.fillRect(QRect(x0 - 1, y - Console::Zi(6), bh, Console::Zi(6) + bh), fc);
+			if (trackDepth > 0 && trackLast && trackChildren == 0)
+				p.fillRect(QRect(x1 - bh, y - Console::Zi(6), bh, Console::Zi(6) + bh), fc);
+		} else {
+			p.setPen(QPen(fc, 2));
+			if (trackDepth > 0) {
+				const int x = 10 + 16 * (trackDepth - 1) + 6;
+				p.drawLine(x, 0, x, trackLast ? height() / 2 : height());
+				p.drawLine(x, height() / 2, x + 8, height() / 2);
+			}
+			if (trackChildren > 0) {
+				const int x = 10 + 16 * trackDepth + 6;
+				p.drawLine(x, height() - 8, x, height());
+			}
+		}
+	}
 	if (!dropSide)
 		return;
 	p.setPen(Qt::NoPen);
@@ -846,7 +938,7 @@ void VolControl::SoloKeyClicked(bool checked)
 
 void VolControl::SetChannelNumber(int number)
 {
-	numberLabel->setText(QString("%1").arg(number, 2, 10, QChar('0'))); /* (hidden) */
+	numberLabel->setText(QString::number(number));
 	nameLabel->SetChannel(number - 1);
 }
 
@@ -875,4 +967,36 @@ void VolControl::refreshColors()
 	volMeter->setForegroundNominalColor(volMeter->getForegroundNominalColor());
 	volMeter->setForegroundWarningColor(volMeter->getForegroundWarningColor());
 	volMeter->setForegroundErrorColor(volMeter->getForegroundErrorColor());
+}
+
+void VolControl::UpdateRouteKey()
+{
+	if (!routeKey)
+		return;
+	bool sends = false;
+	for (OBSSource &f : Track::Sends(source))
+		sends = sends || obs_source_enabled(f);
+	routeKey->setChecked(sends);
+}
+
+void VolControl::RefreshTrackColor()
+{
+	update();
+}
+
+void VolControl::SetTrackInfo(int number, int depth, const QColor &folderColor, int children, bool collapsed,
+			      bool lastInFolder)
+{
+	SetChannelNumber(number);
+	trackDepth = depth;
+	trackChildren = children;
+	trackLast = lastInFolder;
+	trackCollapsed = collapsed;
+	trackFolderColor = folderColor;
+	folderKey->setVisible(children > 0);
+	folderKey->setText(collapsed ? QString::fromUtf8("\u25b8") : QString::fromUtf8("\u25be"));
+	folderKey->setToolTip((collapsed ? QTStr("Track.Unfold") : QTStr("Track.Fold")).arg(children));
+	if (!vertical && rowLayout) /* rows: tracks in a bus are indented under it */
+		rowLayout->setContentsMargins(10 + 16 * depth, 2, 10, 2);
+	update();
 }

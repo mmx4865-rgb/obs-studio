@@ -20,10 +20,17 @@
 #include "OBSBasic.hpp"
 
 #include <algorithm>
+#include <functional>
 #include <climits>
 
 #include <widgets/VolControl.hpp>
 #include <widgets/ConsoleWidgets.hpp>
+#include <widgets/TrackMixer.hpp>
+#include <dialogs/OBSBasicFilters.hpp>
+#include <QInputDialog>
+#include <QPainter>
+#include <map>
+#include <set>
 #include <widgets/OBSBasicStatusBar.hpp>
 #include <qt-wrappers.hpp>
 #include <QMessageBox>
@@ -249,6 +256,83 @@ void OBSBasic::VolControlContextMenu()
 
 	QMenu popup;
 	vol->SetContextMenu(&popup);
+
+	/* ---- track (StudioPulse DAW) ---- */
+	OBSSource trackSrc = vol->GetSource();
+	popup.addAction(QTStr("Track.RouteMenu"), this, [this, trackSrc] { TrackRouteDialog::Open(trackSrc, this); });
+	popup.addAction(QTStr("Track.FxAddMenu"), this, [trackSrc] { Track::OpenFx(trackSrc, nullptr, true); });
+	QMenu *colorMenu = popup.addMenu(QTStr("Track.ColorMenu"));
+	for (const QColor &c : Track::Palette()) {
+		QPixmap pm(16, 16);
+		pm.fill(c);
+		QAction *a = colorMenu->addAction(QIcon(pm), c.name());
+		a->setCheckable(true);
+		a->setChecked(Track::Color(trackSrc) == c);
+		connect(a, &QAction::triggered, this, [this, trackSrc, c] {
+			Track::SetColor(trackSrc, c);
+			LayoutVolControls();
+			for (VolControl *v : volumes)
+				v->RefreshTrackColor();
+			SaveProject();
+		});
+	}
+	colorMenu->addSeparator();
+	colorMenu->addAction(QTStr("Track.NoColor"), this, [this, trackSrc] {
+		Track::SetColor(trackSrc, QColor());
+		LayoutVolControls();
+		for (VolControl *v : volumes)
+			v->RefreshTrackColor();
+		SaveProject();
+	});
+	QMenu *busMenu = popup.addMenu(QTStr("Track.IntoBusMenu"));
+	{
+		OBSSource cur = Track::FolderParent(trackSrc);
+		for (VolControl *other : volumes) {
+			obs_source_t *b = other->GetSource();
+			if (b == trackSrc.Get())
+				continue;
+			/* a bus inside this track (directly or deeper) cannot hold it */
+			bool inside = false;
+			std::set<obs_source_t *> seen;
+			for (OBSSource p = Track::FolderParent(b); p && !inside; p = Track::FolderParent(p)) {
+				if (!seen.insert(p.Get()).second)
+					break;
+				inside = p.Get() == trackSrc.Get();
+			}
+			if (inside)
+				continue;
+			QAction *a = busMenu->addAction(QT_UTF8(obs_source_get_name(b)));
+			a->setCheckable(true);
+			a->setChecked(cur.Get() == b);
+			OBSSource bus(b);
+			connect(a, &QAction::triggered, this, [this, trackSrc, bus] {
+				Track::PutIntoBus(trackSrc, bus);
+				RequestMixerRelayout();
+			});
+		}
+		busMenu->addSeparator();
+		busMenu->addAction(QTStr("Track.NewBus"), this, [this, trackSrc] {
+			bool ok = false;
+			const QString name = QInputDialog::getText(this, QTStr("Track.NewBusTitle"),
+								   QTStr("Track.NewBusText"), QLineEdit::Normal,
+								   QStringLiteral("BUS"), &ok)
+						     .trimmed();
+			if (!ok || name.isEmpty())
+				return;
+			OBSSource bus = Track::CreateBusTrack(name);
+			if (bus) {
+				Track::PutIntoBus(trackSrc, bus);
+				RequestMixerRelayout();
+			}
+		});
+	}
+	QAction *outOfBus = popup.addAction(QTStr("Track.OutOfBus"), this, [this, trackSrc] {
+		Track::RemoveFromBus(trackSrc);
+		RequestMixerRelayout();
+	});
+	outOfBus->setEnabled(Track::FolderParent(trackSrc) != nullptr);
+	popup.addSeparator();
+
 	popup.addAction(&lockAction);
 	popup.addSeparator();
 	popup.addAction(&unhideAllAction);
@@ -499,17 +583,77 @@ void OBSBasic::InsertVolControlOrdered(VolControl *vol)
 	volumes.insert(it, vol);
 }
 
+OBSBasicFilters *OBSBasic::GetFiltersWindow()
+{
+	return filters;
+}
+
+void OBSBasic::RequestMixerRelayout()
+{
+	if (mixerRelayoutQueued)
+		return;
+	mixerRelayoutQueued = true;
+	QTimer::singleShot(0, this, [this] {
+		mixerRelayoutQueued = false;
+		LayoutVolControls();
+	});
+}
+
+/* Tracks in mixer order, except that the tracks of a bus (folder) follow right after it,
+ * indented one level (folded away while the bus is folded). Numbered in that order. */
 void OBSBasic::LayoutVolControls()
 {
 	const bool vertical = config_get_bool(App()->GetUserConfig(), "BasicWindow", "VerticalVolControl");
-	int number = 1;
-	for (VolControl *volume : volumes) {
-		volume->SetChannelNumber(number++);
-		if (vertical)
-			ui->vVolControlLayout->addWidget(volume);
-		else
-			ui->hVolControlLayout->addWidget(volume);
+
+	std::map<obs_source_t *, VolControl *> bySource;
+	for (VolControl *v : volumes)
+		bySource[v->GetSource()] = v;
+	std::map<VolControl *, VolControl *> parentOf;
+	for (VolControl *v : volumes) {
+		OBSSource p = Track::FolderParent(v->GetSource());
+		auto it = p ? bySource.find(p.Get()) : bySource.end();
+		if (it != bySource.end() && it->second != v)
+			parentOf[v] = it->second;
 	}
+	/* never loop (A in B, B in A): drop the link that closes a circle */
+	for (VolControl *v : volumes) {
+		std::set<VolControl *> seen{v};
+		VolControl *cur = v;
+		while (parentOf.count(cur)) {
+			cur = parentOf[cur];
+			if (!seen.insert(cur).second) {
+				parentOf.erase(v);
+				break;
+			}
+		}
+	}
+	std::map<VolControl *, std::vector<VolControl *>> children;
+	for (VolControl *v : volumes)
+		if (parentOf.count(v))
+			children[parentOf[v]].push_back(v);
+
+	int number = 1;
+	std::function<void(VolControl *, int, bool, const QColor &, bool)> place =
+		[&](VolControl *v, int depth, bool hidden, const QColor &folderColor, bool last) {
+			const auto &kids = children[v];
+			const bool collapsed = !kids.empty() && Track::Collapsed(v->GetSource());
+			QColor own = Track::Color(v->GetSource());
+			QColor fc = depth > 0 ? folderColor : QColor();
+			if (!kids.empty() && depth == 0)
+				fc = own.isValid() ? own : QColor(0xf8, 0xac, 0x3d);
+			v->SetTrackInfo(number++, depth, fc, (int)kids.size(), collapsed, last);
+			if (vertical)
+				ui->vVolControlLayout->addWidget(v);
+			else
+				ui->hVolControlLayout->addWidget(v);
+			v->setVisible(!hidden);
+			const QColor kidColor = own.isValid() ? own : (fc.isValid() ? fc : QColor(0xf8, 0xac, 0x3d));
+			for (size_t i = 0; i < kids.size(); i++)
+				place(kids[i], depth + 1, hidden || collapsed, kidColor, i + 1 == kids.size());
+		};
+	for (VolControl *v : volumes)
+		if (!parentOf.count(v))
+			place(v, 0, false, QColor(), false);
 }
 
 void OBSBasic::StoreMixerOrder()

@@ -1,0 +1,964 @@
+/******************************************************************************
+    StudioPulse (DAW): track colour, insert FX slots, ROUTE window, bus tracks.
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 2 of the License, or
+    (at your option) any later version.
+******************************************************************************/
+#include "TrackMixer.hpp"
+#include "ConsoleWidgets.hpp"
+#include "OBSBasic.hpp"
+
+#include <dialogs/OBSBasicFilters.hpp>
+#include <qt-wrappers.hpp>
+
+#include <QAbstractButton>
+#include <QCheckBox>
+#include <QPainter>
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QFontMetrics>
+#include <QGridLayout>
+#include <QGroupBox>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QMenu>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QSlider>
+#include <QTimer>
+#include <QVBoxLayout>
+
+#include <cmath>
+#include <cstring>
+#include <map>
+#include <set>
+
+#include "moc_TrackMixer.cpp"
+
+/* settings of the "send to input device" filter (plugins/obs-audio-bus) */
+static const char *SEND_ID = "audio_bus_send";
+static const char *RETURN_ID = "audio_bus_return";
+#define S_KIND "target_kind" /* 1 = OBS source, 2 = Windows device */
+#define S_TARGET "target"
+#define S_TARGET_NAME "target_name"
+#define S_DEVICE_NAME "device_name"
+#define S_BUS "bus"
+#define S_LEVEL "level_db"
+#define S_SEND_ONLY "send_only"
+#define S_POST_FADER "post_fader"
+
+namespace Track {
+
+QColor Color(obs_source_t *source)
+{
+	if (!source)
+		return QColor();
+	OBSDataAutoRelease priv = obs_source_get_private_settings(source);
+	const char *c = obs_data_get_string(priv, "track_color");
+	return (c && *c) ? QColor(QString::fromUtf8(c)) : QColor();
+}
+
+void SetColor(obs_source_t *source, const QColor &color)
+{
+	OBSDataAutoRelease priv = obs_source_get_private_settings(source);
+	if (color.isValid())
+		obs_data_set_string(priv, "track_color", QT_TO_UTF8(color.name()));
+	else
+		obs_data_erase(priv, "track_color");
+}
+
+const std::vector<QColor> &Palette()
+{
+	static const std::vector<QColor> p = {
+		QColor("#c8463a"), QColor("#d9783a"), QColor("#d9b13a"), QColor("#93ad3c"),
+		QColor("#3f9e5a"), QColor("#2f9c94"), QColor("#3a86c8"), QColor("#5d63c9"),
+		QColor("#8f52b8"), QColor("#c24a85"), QColor("#8a8f94"), QColor("#a07a55"),
+	};
+	return p;
+}
+
+bool IsSend(obs_source_t *filter)
+{
+	const char *id = filter ? obs_source_get_unversioned_id(filter) : nullptr;
+	return id && strcmp(id, SEND_ID) == 0;
+}
+
+static std::vector<OBSSource> filters_of(obs_source_t *source, bool sends)
+{
+	struct Ctx {
+		std::vector<OBSSource> out;
+		bool sends;
+	} ctx{{}, sends};
+	if (!source)
+		return {};
+	obs_source_enum_filters(
+		source,
+		[](obs_source_t *, obs_source_t *f, void *param) {
+			auto *c = static_cast<Ctx *>(param);
+			if (IsSend(f) != c->sends)
+				return;
+			if (!c->sends && !(obs_source_get_output_flags(f) & OBS_SOURCE_AUDIO))
+				return; /* video filters of a media source are not track FX */
+			c->out.emplace_back(f);
+		},
+		&ctx);
+	return ctx.out;
+}
+
+std::vector<OBSSource> FxFilters(obs_source_t *source)
+{
+	return filters_of(source, false);
+}
+
+std::vector<OBSSource> Sends(obs_source_t *source)
+{
+	return filters_of(source, true);
+}
+
+OBSSource SendTarget(obs_source_t *send)
+{
+	OBSDataAutoRelease st = obs_source_get_settings(send);
+	if (obs_data_get_int(st, S_KIND) != 1)
+		return OBSSource();
+	const char *uuid = obs_data_get_string(st, S_TARGET);
+	if (!uuid || !*uuid)
+		return OBSSource();
+	OBSSourceAutoRelease t = obs_get_source_by_uuid(uuid);
+	return OBSSource(t.Get());
+}
+
+QString SendTargetName(obs_source_t *send)
+{
+	OBSDataAutoRelease st = obs_source_get_settings(send);
+	QString n;
+	if (obs_data_get_int(st, S_KIND) == 2)
+		n = QT_UTF8(obs_data_get_string(st, S_DEVICE_NAME));
+	else if (OBSSource t = SendTarget(send))
+		n = QT_UTF8(obs_source_get_name(t));
+	else
+		n = QT_UTF8(obs_data_get_string(st, S_TARGET_NAME));
+	if (n.trimmed().isEmpty())
+		n = QT_UTF8(obs_data_get_string(st, S_BUS));
+	return n.trimmed().isEmpty() ? QTStr("VolControl.BusSend.NoBus") : n.trimmed();
+}
+
+OBSSource FolderParent(obs_source_t *source)
+{
+	for (OBSSource &s : Sends(source)) {
+		OBSDataAutoRelease st = obs_source_get_settings(s);
+		if (!obs_data_get_bool(st, S_SEND_ONLY))
+			continue;
+		OBSSource t = SendTarget(s);
+		if (t && t.Get() != source)
+			return t;
+	}
+	return OBSSource();
+}
+
+bool Collapsed(obs_source_t *bus)
+{
+	OBSDataAutoRelease priv = obs_source_get_private_settings(bus);
+	return obs_data_get_bool(priv, "track_folder_collapsed");
+}
+
+void SetCollapsed(obs_source_t *bus, bool collapsed)
+{
+	OBSDataAutoRelease priv = obs_source_get_private_settings(bus);
+	obs_data_set_bool(priv, "track_folder_collapsed", collapsed);
+}
+
+static QString unique_filter_name(obs_source_t *source, const QString &base)
+{
+	QString name = base;
+	for (int i = 2;; i++) {
+		OBSSourceAutoRelease f = obs_source_get_filter_by_name(source, QT_TO_UTF8(name));
+		if (!f)
+			return name;
+		name = QString("%1 %2").arg(base).arg(i);
+	}
+}
+
+static OBSSource add_send(obs_source_t *source, obs_source_t *target, bool sendOnly)
+{
+	OBSDataAutoRelease st = obs_data_create();
+	obs_data_set_int(st, S_KIND, 1);
+	obs_data_set_string(st, S_TARGET, obs_source_get_uuid(target));
+	obs_data_set_string(st, S_TARGET_NAME, obs_source_get_name(target));
+	obs_data_set_double(st, S_LEVEL, 0.0);
+	obs_data_set_bool(st, S_SEND_ONLY, sendOnly);
+	obs_data_set_bool(st, S_POST_FADER, true);
+	const QString name =
+		unique_filter_name(source, QString::fromUtf8("→ ") + QT_UTF8(obs_source_get_name(target)));
+	OBSSourceAutoRelease f = obs_source_create(SEND_ID, QT_TO_UTF8(name), st, nullptr);
+	if (!f)
+		return OBSSource();
+	obs_source_filter_add(source, f);
+	blog(LOG_INFO, "[track] '%s' sends to '%s'%s", obs_source_get_name(source), obs_source_get_name(target),
+	     sendOnly ? " (bus)" : "");
+	return OBSSource(f.Get());
+}
+
+void PutIntoBus(obs_source_t *source, obs_source_t *bus)
+{
+	if (!source || !bus || source == bus)
+		return;
+	bool done = false;
+	for (OBSSource &s : Sends(source)) {
+		OBSSource t = SendTarget(s);
+		OBSDataAutoRelease st = obs_source_get_settings(s);
+		const bool only = obs_data_get_bool(st, S_SEND_ONLY);
+		if (t.Get() == bus) {
+			obs_data_set_bool(st, S_SEND_ONLY, true);
+			obs_source_update(s, st);
+			obs_source_set_enabled(s, true);
+			done = true;
+		} else if (only) {
+			/* one bus at a time: the earlier bus send becomes an ordinary send */
+			obs_data_set_bool(st, S_SEND_ONLY, false);
+			obs_source_update(s, st);
+		}
+	}
+	if (!done)
+		add_send(source, bus, true);
+	if (OBSBasic *main = OBSBasic::Get())
+		main->SaveProject();
+}
+
+void RemoveFromBus(obs_source_t *source)
+{
+	for (OBSSource &s : Sends(source)) {
+		OBSDataAutoRelease st = obs_source_get_settings(s);
+		if (obs_data_get_bool(st, S_SEND_ONLY))
+			obs_source_filter_remove(source, s);
+	}
+	if (OBSBasic *main = OBSBasic::Get())
+		main->SaveProject();
+}
+
+OBSSource CreateBusTrack(const QString &name)
+{
+	OBSBasic *main = OBSBasic::Get();
+	OBSScene scene = main ? main->GetCurrentScene() : OBSScene();
+	if (!scene)
+		return OBSSource();
+	QString n = name;
+	for (int i = 2;; i++) {
+		OBSSourceAutoRelease existing = obs_get_source_by_name(QT_TO_UTF8(n));
+		if (!existing)
+			break;
+		n = QString("%1 %2").arg(name).arg(i);
+	}
+	OBSDataAutoRelease st = obs_data_create();
+	obs_data_set_string(st, S_BUS, QT_TO_UTF8(n));
+	OBSSourceAutoRelease src = obs_source_create(RETURN_ID, QT_TO_UTF8(n), st, nullptr);
+	if (!src)
+		return OBSSource();
+	obs_scene_add(scene, src);
+	blog(LOG_INFO, "[track] created bus track '%s'", QT_TO_UTF8(n));
+	main->SaveProject();
+	return OBSSource(src.Get());
+}
+
+void OpenFx(obs_source_t *source, obs_source_t *filter, bool addFx)
+{
+	OBSBasic *main = OBSBasic::Get();
+	if (!main || !source)
+		return;
+	main->CreateFiltersWindow(source);
+	QPointer<OBSBasicFilters> win = main->GetFiltersWindow();
+	if (!win)
+		return;
+	if (filter)
+		win->SelectFilter(filter);
+	if (addFx) /* after the window is up, so the menu opens over it */
+		QTimer::singleShot(0, win, [win] {
+			if (win)
+				win->PopupAddAudioFilter();
+		});
+}
+
+} // namespace Track
+
+/* ------------------------------------------------------------------------------------------ */
+/* FX slots                                                                                    */
+
+namespace {
+/* painted slot (no theme style: exact size at every zoom) */
+class FxSlot : public QAbstractButton {
+public:
+	enum Kind { On, Off, Add };
+	FxSlot(Kind k, QWidget *parent) : QAbstractButton(parent), kind(k)
+	{
+		setFocusPolicy(Qt::TabFocus);
+		setCursor(Qt::PointingHandCursor);
+		setAttribute(Qt::WA_Hover, true);
+	}
+	QSize sizeHint() const override { return QSize(60, 16); }
+
+protected:
+	void paintEvent(QPaintEvent *) override
+	{
+		QPainter p(this);
+		p.setRenderHint(QPainter::Antialiasing);
+		const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+		const bool hover = underMouse();
+		QColor text;
+		if (kind == Add) {
+			p.setPen(QPen(hover ? QColor(0x6b, 0x76, 0x7d) : QColor(0x3e, 0x47, 0x4d), 1, Qt::DashLine));
+			p.setBrush(Qt::NoBrush);
+			p.drawRoundedRect(r, 2, 2);
+			text = hover ? QColor(0xd8, 0xdd, 0xe0) : QColor(0x7c, 0x86, 0x8d);
+		} else {
+			QLinearGradient g(r.topLeft(), r.bottomLeft());
+			if (kind == On) {
+				g.setColorAt(0, QColor(0x24, 0x34, 0x3a));
+				g.setColorAt(1, QColor(0x17, 0x21, 0x26));
+				text = hover ? QColor(0xd6, 0xff, 0xe0) : QColor(0x9f, 0xe3, 0xb0);
+			} else {
+				g.setColorAt(0, QColor(0x18, 0x1c, 0x1f));
+				g.setColorAt(1, QColor(0x13, 0x16, 0x18));
+				text = hover ? QColor(0x9a, 0xa3, 0xa8) : QColor(0x5d, 0x66, 0x6c);
+			}
+			p.setPen(QPen(QColor(0x0a, 0x0d, 0x0f), 1));
+			p.setBrush(g);
+			p.drawRoundedRect(r, 2, 2);
+			/* on/off lamp dot */
+			const qreal d = std::max(3.0, height() * 0.3);
+			p.setPen(Qt::NoPen);
+			p.setBrush(kind == On ? QColor(0x5d, 0xe0, 0x7a) : QColor(0x3a, 0x40, 0x44));
+			p.drawEllipse(QRectF(r.left() + 3, r.center().y() - d / 2, d, d));
+		}
+		QFont f = Console::LabelFont(std::max(7.0, height() * 0.68), 600);
+		f.setStrikeOut(kind == Off);
+		p.setFont(f);
+		p.setPen(text);
+		QRectF tr = kind == Add ? r : r.adjusted(std::max(3.0, height() * 0.3) + 6, 0, -2, 0);
+		const QString t = QFontMetrics(f).elidedText(this->text(), Qt::ElideRight, (int)tr.width());
+		p.drawText(tr, (kind == Add ? Qt::AlignCenter : Qt::AlignLeft | Qt::AlignVCenter), t);
+		if (hasFocus()) {
+			p.setPen(QPen(QColor(0xf8, 0xac, 0x3d, 140), 1));
+			p.setBrush(Qt::NoBrush);
+			p.drawRoundedRect(r.adjusted(1, 1, -1, -1), 2, 2);
+		}
+	}
+
+private:
+	Kind kind;
+};
+} // namespace
+
+TrackFxBox::TrackFxBox(obs_source_t *source, bool vertical_, QWidget *parent)
+	: QWidget(parent),
+	  weak(OBSGetWeakRef(source)),
+	  vertical(vertical_)
+{
+	box = vertical ? static_cast<QBoxLayout *>(new QVBoxLayout(this))
+		       : static_cast<QBoxLayout *>(new QHBoxLayout(this));
+	box->setContentsMargins(0, 0, 0, 0);
+	box->setSpacing(vertical ? 1 : 3);
+	setSizePolicy(vertical ? QSizePolicy::Fixed : QSizePolicy::Maximum, QSizePolicy::Fixed);
+	Rebuild();
+}
+
+void TrackFxBox::FilterSignal(void *data, calldata_t *)
+{
+	QMetaObject::invokeMethod(static_cast<TrackFxBox *>(data), "Rebuild", Qt::QueuedConnection);
+}
+
+void TrackFxBox::ApplyZoom()
+{
+	Rebuild();
+}
+
+void TrackFxBox::Rebuild()
+{
+	OBSSourceAutoRelease src = OBSGetStrongRef(weak);
+	sigs.clear();
+	for (QAbstractButton *b : fxSlots)
+		b->deleteLater();
+	fxSlots.clear();
+	if (add) {
+		add->deleteLater();
+		add = nullptr;
+	}
+	while (QLayoutItem *item = box->takeAt(0))
+		delete item;
+	if (!src)
+		return;
+
+	std::vector<OBSSource> fx = Track::FxFilters(src);
+	if (!vertical) {
+		/* rows: one compact key, "FX n" (click: open the chain, right-click: each FX on/off) */
+		const int h = 20;
+		auto *b = new FxSlot(fx.empty() ? FxSlot::Add : FxSlot::On, this);
+		b->setText(fx.empty() ? QTStr("Track.FxAdd") : QString("FX %1").arg(fx.size()));
+		QString tip = fx.empty() ? QTStr("Track.FxAddTip") : QString();
+		for (OBSSource &f : fx) {
+			tip += (tip.isEmpty() ? "" : "\n") + QString(obs_source_enabled(f) ? "\u25cf " : "\u25cb ") +
+			       QT_UTF8(obs_source_get_name(f));
+			signal_handler_t *sh = obs_source_get_signal_handler(f);
+			sigs.emplace_back(sh, "enable", FilterSignal, this);
+			sigs.emplace_back(sh, "rename", FilterSignal, this);
+		}
+		b->setToolTip(tip);
+		b->setFixedSize(52, h);
+		const bool empty = fx.empty();
+		connect(b, &QAbstractButton::clicked, this, [this, empty] {
+			OBSSourceAutoRelease s = OBSGetStrongRef(weak);
+			Track::OpenFx(s, nullptr, empty);
+		});
+		b->setContextMenuPolicy(Qt::CustomContextMenu);
+		connect(b, &QWidget::customContextMenuRequested, this, [this, b] {
+			OBSSourceAutoRelease s = OBSGetStrongRef(weak);
+			if (!s)
+				return;
+			QMenu menu(this);
+			for (OBSSource &f : Track::FxFilters(s)) {
+				QAction *a = menu.addAction(QT_UTF8(obs_source_get_name(f)));
+				a->setCheckable(true);
+				a->setChecked(obs_source_enabled(f));
+				OBSSource ff = f;
+				connect(a, &QAction::toggled, this, [ff](bool on) {
+					obs_source_set_enabled(ff, on);
+					if (OBSBasic *main = OBSBasic::Get())
+						main->SaveProject();
+				});
+			}
+			menu.addSeparator();
+			OBSSource src(s.Get());
+			menu.addAction(QTStr("Track.FxAddMenu"), this, [src] { Track::OpenFx(src, nullptr, true); });
+			menu.exec(b->mapToGlobal(QPoint(0, b->height())));
+		});
+		box->addWidget(b);
+		fxSlots.push_back(b);
+		return;
+	}
+
+	/* fixed size: two FX slots and a third row ("+ FX", or "+N more" when there are more), so
+	 * every strip keeps its fader at the same height */
+	const size_t shown = std::min<size_t>(fx.size(), 2);
+	const int w = vertical ? Console::Zi(Console::kStripWidth - 10) : 0;
+	const int h = vertical ? std::max(9, Console::Zi(13)) : 18;
+
+	for (size_t i = 0; i < shown; i++) {
+		obs_source_t *f = fx[i];
+		auto *b = new FxSlot(obs_source_enabled(f) ? FxSlot::On : FxSlot::Off, this);
+		const QString name = QT_UTF8(obs_source_get_name(f));
+		b->setText(name);
+		b->setToolTip(QTStr("Track.FxTip").arg(name, obs_source_enabled(f) ? QTStr("Track.On") : QTStr("Track.Off")));
+		OBSWeakSource wf = OBSGetWeakRef(f);
+		connect(b, &QAbstractButton::clicked, this, [this, wf] {
+			OBSSourceAutoRelease s = OBSGetStrongRef(weak);
+			OBSSourceAutoRelease ff = OBSGetStrongRef(wf);
+			Track::OpenFx(s, ff);
+		});
+		b->setContextMenuPolicy(Qt::CustomContextMenu);
+		connect(b, &QWidget::customContextMenuRequested, this, [this, wf, b] {
+			OBSSourceAutoRelease ff = OBSGetStrongRef(wf);
+			if (ff)
+				SlotMenu(ff, b);
+		});
+		signal_handler_t *sh = obs_source_get_signal_handler(f);
+		sigs.emplace_back(sh, "enable", FilterSignal, this);
+		sigs.emplace_back(sh, "rename", FilterSignal, this);
+		if (vertical)
+			b->setFixedSize(w, h);
+		else
+			b->setFixedSize(std::min(96, QFontMetrics(Console::LabelFont(h * 0.68, 600)).horizontalAdvance(name) + 22), h);
+		box->addWidget(b);
+		fxSlots.push_back(b);
+	}
+
+	const bool more = fx.size() > shown;
+	add = new FxSlot(FxSlot::Add, this);
+	add->setText(more ? QTStr("Track.FxMore").arg(fx.size() - shown)
+			  : (fx.empty() ? QTStr("Track.FxAdd") : QString("+")));
+	add->setToolTip(more ? QTStr("Track.FxMoreTip") : QTStr("Track.FxAddTip"));
+	if (vertical) {
+		add->setFixedSize(w, h);
+	} else {
+		QFontMetrics fm(Console::LabelFont(h * 0.68, 600));
+		add->setFixedSize(std::max(20, fm.horizontalAdvance(add->text()) + 12), h);
+	}
+	connect(add, &QAbstractButton::clicked, this, [this, more] {
+		OBSSourceAutoRelease s = OBSGetStrongRef(weak);
+		Track::OpenFx(s, nullptr, !more);
+	});
+	box->addWidget(add);
+	if (vertical) {
+		box->addStretch(1);
+		setFixedSize(w, 3 * h + 2 * box->spacing());
+	}
+	if (QWidget *p = parentWidget())
+		p->updateGeometry();
+}
+
+void TrackFxBox::SlotMenu(obs_source_t *filter, QAbstractButton *b)
+{
+	OBSSource f(filter);
+	OBSSourceAutoRelease src = OBSGetStrongRef(weak);
+	if (!src)
+		return;
+	OBSSource s(src.Get());
+	QMenu menu(this);
+	QAction *toggle = menu.addAction(obs_source_enabled(f) ? QTStr("Track.FxBypass") : QTStr("Track.FxEnable"));
+	QAction *open = menu.addAction(QTStr("Track.FxOpen"));
+	menu.addSeparator();
+	QAction *remove = menu.addAction(QTStr("Remove"));
+	QAction *picked = menu.exec(b->mapToGlobal(QPoint(0, b->height())));
+	if (!picked)
+		return;
+	if (picked == toggle) {
+		obs_source_set_enabled(f, !obs_source_enabled(f));
+		blog(LOG_INFO, "[track] FX '%s' on '%s' %s", obs_source_get_name(f), obs_source_get_name(s),
+		     obs_source_enabled(f) ? "on" : "bypassed");
+		if (OBSBasic *main = OBSBasic::Get())
+			main->SaveProject();
+	} else if (picked == open) {
+		Track::OpenFx(s, f);
+	} else if (picked == remove) {
+		const QString text =
+			QTStr("ConfirmRemove.Text").arg(QT_UTF8(obs_source_get_name(f)));
+		if (QMessageBox::question(this, QTStr("ConfirmRemove.Title"), text) != QMessageBox::Yes)
+			return;
+		blog(LOG_INFO, "[track] removed FX '%s' from '%s'", obs_source_get_name(f), obs_source_get_name(s));
+		obs_source_filter_remove(s, f);
+		if (OBSBasic *main = OBSBasic::Get())
+			main->SaveProject();
+	}
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* ROUTE window                                                                                */
+
+static std::map<obs_source_t *, QPointer<TrackRouteDialog>> g_routeDialogs;
+
+void TrackRouteDialog::Open(obs_source_t *source, QWidget *parent)
+{
+	auto it = g_routeDialogs.find(source);
+	if (it != g_routeDialogs.end() && it->second) {
+		it->second->show();
+		it->second->raise();
+		it->second->activateWindow();
+		return;
+	}
+	auto *d = new TrackRouteDialog(source, parent);
+	g_routeDialogs[source] = d;
+	d->show();
+}
+
+TrackRouteDialog::~TrackRouteDialog()
+{
+	for (auto it = g_routeDialogs.begin(); it != g_routeDialogs.end();) {
+		if (!it->second || it->second == this)
+			it = g_routeDialogs.erase(it);
+		else
+			++it;
+	}
+}
+
+void TrackRouteDialog::Changed(void *data, calldata_t *)
+{
+	QMetaObject::invokeMethod(static_cast<TrackRouteDialog *>(data), "QueueRebuild", Qt::QueuedConnection);
+}
+
+void TrackRouteDialog::QueueRebuild()
+{
+	if (rebuildQueued)
+		return;
+	rebuildQueued = true;
+	QTimer::singleShot(0, this, [this] {
+		rebuildQueued = false;
+		RebuildSends();
+		RebuildReceives();
+	});
+}
+
+static QLabel *section_note(const QString &text)
+{
+	auto *l = new QLabel(text);
+	l->setWordWrap(true);
+	l->setStyleSheet("QLabel { color: #8c949a; }");
+	return l;
+}
+
+TrackRouteDialog::TrackRouteDialog(obs_source_t *source, QWidget *parent)
+	: QDialog(parent),
+	  weak(OBSGetWeakRef(source))
+{
+	setAttribute(Qt::WA_DeleteOnClose, true);
+	setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+	setWindowTitle(QTStr("Track.RouteTitle").arg(QT_UTF8(obs_source_get_name(source))));
+	setMinimumWidth(560);
+
+	auto *main = new QVBoxLayout(this);
+
+	/* ---- output: master tracks 1-6, pan, monitoring ---- */
+	auto *outBox = new QGroupBox(QTStr("Track.Output"));
+	auto *og = new QGridLayout(outBox);
+	og->addWidget(new QLabel(QTStr("Track.MasterTracks")), 0, 0);
+	auto *tracks = new QHBoxLayout;
+	OBSSource src(source);
+	for (int i = 0; i < 6; i++) {
+		auto *cb = new QCheckBox(QString::number(i + 1));
+		cb->setChecked(obs_source_get_audio_mixers(source) & (1u << i));
+		connect(cb, &QCheckBox::toggled, this, [this, i](bool on) {
+			OBSSourceAutoRelease s = OBSGetStrongRef(weak);
+			if (!s)
+				return;
+			uint32_t m = obs_source_get_audio_mixers(s);
+			m = on ? (m | (1u << i)) : (m & ~(1u << i));
+			obs_source_set_audio_mixers(s, m);
+			if (OBSBasic *mw = OBSBasic::Get())
+				mw->SaveProject();
+		});
+		tracks->addWidget(cb);
+	}
+	tracks->addStretch(1);
+	og->addLayout(tracks, 0, 1);
+
+	og->addWidget(new QLabel(QTStr("Track.Pan")), 1, 0);
+	auto *panRow = new QHBoxLayout;
+	auto *pan = new QSlider(Qt::Horizontal);
+	pan->setRange(-100, 100);
+	pan->setValue((int)std::lround(obs_source_get_balance_value(source) * 200.0 - 100.0));
+	auto *panLabel = new QLabel;
+	panLabel->setMinimumWidth(48);
+	auto panText = [panLabel](int v) {
+		panLabel->setText(v == 0 ? QTStr("Track.PanCenter")
+					 : (v < 0 ? QString("L %1").arg(-v) : QString("R %1").arg(v)));
+	};
+	panText(pan->value());
+	connect(pan, &QSlider::valueChanged, this, [this, panText](int v) {
+		panText(v);
+		OBSSourceAutoRelease s = OBSGetStrongRef(weak);
+		if (s)
+			obs_source_set_balance_value(s, (float)((v + 100) / 200.0));
+	});
+	connect(pan, &QSlider::sliderReleased, this, [] {
+		if (OBSBasic *mw = OBSBasic::Get())
+			mw->SaveProject();
+	});
+	auto *panReset = new QPushButton(QTStr("Track.PanCenter"));
+	panReset->setAutoDefault(false);
+	connect(panReset, &QPushButton::clicked, pan, [pan] { pan->setValue(0); });
+	panRow->addWidget(pan, 1);
+	panRow->addWidget(panLabel);
+	panRow->addWidget(panReset);
+	og->addLayout(panRow, 1, 1);
+
+	og->addWidget(new QLabel(QTStr("Basic.AdvAudio.Monitoring")), 2, 0);
+	auto *mon = new QComboBox;
+	mon->addItem(QTStr("Basic.AdvAudio.Monitoring.None"), (int)OBS_MONITORING_TYPE_NONE);
+	mon->addItem(QTStr("Basic.AdvAudio.Monitoring.MonitorOnly"), (int)OBS_MONITORING_TYPE_MONITOR_ONLY);
+	mon->addItem(QTStr("Basic.AdvAudio.Monitoring.Both"), (int)OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT);
+	mon->setCurrentIndex(mon->findData((int)obs_source_get_monitoring_type(source)));
+	mon->setEnabled(obs_audio_monitoring_available());
+	connect(mon, &QComboBox::currentIndexChanged, this, [this, mon](int) {
+		OBSSourceAutoRelease s = OBSGetStrongRef(weak);
+		if (!s)
+			return;
+		obs_source_set_monitoring_type(s, (obs_monitoring_type)mon->currentData().toInt());
+		if (OBSBasic *mw = OBSBasic::Get())
+			mw->SaveProject();
+	});
+	og->addWidget(mon, 2, 1);
+	main->addWidget(outBox);
+
+	/* ---- sends ---- */
+	auto *sendGroup = new QGroupBox(QTStr("Track.Sends"));
+	auto *sl = new QVBoxLayout(sendGroup);
+	sl->addWidget(section_note(QTStr("Track.SendsNote")));
+	sendsBox = new QVBoxLayout;
+	sl->addLayout(sendsBox);
+	auto *addRow = new QHBoxLayout;
+	auto *addSend = new QPushButton(QTStr("Track.AddSend"));
+	addSend->setAutoDefault(false);
+	connect(addSend, &QPushButton::clicked, this, &TrackRouteDialog::AddSendMenu);
+	addRow->addWidget(addSend);
+	addRow->addStretch(1);
+	sl->addLayout(addRow);
+	main->addWidget(sendGroup);
+
+	/* ---- receives ---- */
+	auto *recvGroup = new QGroupBox(QTStr("Track.Receives"));
+	recvBox = new QVBoxLayout(recvGroup);
+	main->addWidget(recvGroup);
+
+	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
+	connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::close);
+	main->addWidget(buttons);
+
+	signal_handler_t *sh = obs_source_get_signal_handler(source);
+	sigs.emplace_back(sh, "filter_add", Changed, this);
+	sigs.emplace_back(sh, "filter_remove", Changed, this);
+	sigs.emplace_back(sh, "reorder_filters", Changed, this);
+	sigs.emplace_back(sh, "remove", [](void *data, calldata_t *) {
+		QMetaObject::invokeMethod(static_cast<TrackRouteDialog *>(data), "close", Qt::QueuedConnection);
+	}, this);
+
+	RebuildSends();
+	RebuildReceives();
+	/* receives come from other tracks' filters: refresh them while the window is open */
+	auto *poll = new QTimer(this);
+	connect(poll, &QTimer::timeout, this, &TrackRouteDialog::RebuildReceives);
+	poll->start(1500);
+}
+
+static void clear_layout(QLayout *l)
+{
+	while (QLayoutItem *item = l->takeAt(0)) {
+		if (QWidget *w = item->widget())
+			w->deleteLater();
+		else if (QLayout *sub = item->layout())
+			clear_layout(sub);
+		delete item;
+	}
+}
+
+void TrackRouteDialog::RebuildSends()
+{
+	OBSSourceAutoRelease src = OBSGetStrongRef(weak);
+	clear_layout(sendsBox);
+	/* keep only the source's own signals (the first four) */
+	while (sigs.size() > 4)
+		sigs.pop_back();
+	if (!src)
+		return;
+	std::vector<OBSSource> sends = Track::Sends(src);
+	if (sends.empty()) {
+		sendsBox->addWidget(section_note(QTStr("Track.NoSends")));
+		return;
+	}
+	for (OBSSource &f : sends) {
+		obs_source_t *fp = f;
+		OBSWeakSource wf = OBSGetWeakRef(fp);
+		OBSDataAutoRelease st = obs_source_get_settings(fp);
+		auto *row = new QHBoxLayout;
+
+		auto *on = new QCheckBox(QString::fromUtf8("→ ") + Track::SendTargetName(fp));
+		on->setChecked(obs_source_enabled(fp));
+		on->setMinimumWidth(150);
+		connect(on, &QCheckBox::toggled, this, [wf](bool v) {
+			OBSSourceAutoRelease ff = OBSGetStrongRef(wf);
+			if (ff)
+				obs_source_set_enabled(ff, v);
+			if (OBSBasic *mw = OBSBasic::Get())
+				mw->SaveProject();
+		});
+		row->addWidget(on);
+
+		auto *level = new QSlider(Qt::Horizontal);
+		level->setRange(-600, 120); /* 0.1 dB */
+		level->setValue((int)std::lround(obs_data_get_double(st, S_LEVEL) * 10.0));
+		level->setMinimumWidth(120);
+		auto *levelLabel = new QLabel;
+		levelLabel->setMinimumWidth(56);
+		levelLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+		auto levelText = [levelLabel](int v) {
+			levelLabel->setText(v <= -600 ? QString::fromUtf8("-∞ dB")
+						      : QString("%1 dB").arg(v / 10.0, 0, 'f', 1));
+		};
+		levelText(level->value());
+		connect(level, &QSlider::valueChanged, this, [wf, levelText](int v) {
+			levelText(v);
+			OBSSourceAutoRelease ff = OBSGetStrongRef(wf);
+			if (!ff)
+				return;
+			OBSDataAutoRelease s = obs_source_get_settings(ff);
+			obs_data_set_double(s, S_LEVEL, v <= -600 ? -100.0 : v / 10.0);
+			obs_source_update(ff, s);
+		});
+		connect(level, &QSlider::sliderReleased, this, [] {
+			if (OBSBasic *mw = OBSBasic::Get())
+				mw->SaveProject();
+		});
+		row->addWidget(level, 1);
+		row->addWidget(levelLabel);
+
+		auto flag = [this, wf](const char *key, const QString &text, const QString &tip) {
+			auto *cb = new QCheckBox(text);
+			cb->setToolTip(tip);
+			OBSSourceAutoRelease ff = OBSGetStrongRef(wf);
+			OBSDataAutoRelease s = obs_source_get_settings(ff);
+			cb->setChecked(obs_data_get_bool(s, key));
+			std::string k = key;
+			connect(cb, &QCheckBox::toggled, this, [wf, k](bool v) {
+				OBSSourceAutoRelease f2 = OBSGetStrongRef(wf);
+				if (!f2)
+					return;
+				OBSDataAutoRelease s2 = obs_source_get_settings(f2);
+				obs_data_set_bool(s2, k.c_str(), v);
+				obs_source_update(f2, s2);
+				/* "send only" moves the track in or out of a bus folder: relayout the mixer */
+				if (OBSBasic *mw = OBSBasic::Get()) {
+					mw->RequestMixerRelayout();
+					mw->SaveProject();
+				}
+			});
+			return cb;
+		};
+		row->addWidget(flag(S_POST_FADER, QTStr("Track.PostFader"), QTStr("Track.PostFaderTip")));
+		row->addWidget(flag(S_SEND_ONLY, QTStr("Track.SendOnly"), QTStr("Track.SendOnlyTip")));
+
+		auto *edit = new QPushButton(QTStr("Track.SendEdit"));
+		edit->setAutoDefault(false);
+		connect(edit, &QPushButton::clicked, this, [this, wf] {
+			OBSSourceAutoRelease s = OBSGetStrongRef(weak);
+			OBSSourceAutoRelease ff = OBSGetStrongRef(wf);
+			Track::OpenFx(s, ff);
+		});
+		row->addWidget(edit);
+		auto *del = new QPushButton(QString::fromUtf8("✕"));
+		del->setAutoDefault(false);
+		del->setFixedWidth(28);
+		del->setToolTip(QTStr("Remove"));
+		connect(del, &QPushButton::clicked, this, [this, wf] {
+			OBSSourceAutoRelease s = OBSGetStrongRef(weak);
+			OBSSourceAutoRelease ff = OBSGetStrongRef(wf);
+			if (s && ff) {
+				blog(LOG_INFO, "[track] removed send '%s' from '%s'", obs_source_get_name(ff),
+				     obs_source_get_name(s));
+				obs_source_filter_remove(s, ff);
+				if (OBSBasic *mw = OBSBasic::Get())
+					mw->SaveProject();
+			}
+		});
+		row->addWidget(del);
+		sendsBox->addLayout(row);
+
+		signal_handler_t *fsh = obs_source_get_signal_handler(fp);
+		sigs.emplace_back(fsh, "enable", Changed, this);
+		sigs.emplace_back(fsh, "rename", Changed, this);
+	}
+}
+
+void TrackRouteDialog::RebuildReceives()
+{
+	OBSSourceAutoRelease src = OBSGetStrongRef(weak);
+	if (!src)
+		return;
+	struct Rx {
+		QString from;
+		bool on;
+		double db;
+		bool only;
+	};
+	struct Ctx {
+		obs_source_t *self;
+		std::vector<Rx> list;
+	} ctx{src, {}};
+	obs_enum_sources(
+		[](void *param, obs_source_t *s) {
+			auto *c = static_cast<Ctx *>(param);
+			for (OBSSource &f : Track::Sends(s)) {
+				if (Track::SendTarget(f).Get() != c->self)
+					continue;
+				OBSDataAutoRelease st = obs_source_get_settings(f);
+				c->list.push_back({QT_UTF8(obs_source_get_name(s)), obs_source_enabled(f),
+						   obs_data_get_double(st, S_LEVEL), obs_data_get_bool(st, S_SEND_ONLY)});
+			}
+			return true;
+		},
+		&ctx);
+
+	/* unchanged: leave the widgets alone (this runs on a timer) */
+	QString sig;
+	for (const Rx &r : ctx.list)
+		sig += QString("%1|%2|%3|%4;").arg(r.from).arg(r.on).arg(r.db).arg(r.only);
+	if (property("rxSig").toString() == sig && recvBox->count())
+		return;
+	setProperty("rxSig", sig);
+
+	clear_layout(recvBox);
+	if (ctx.list.empty()) {
+		recvBox->addWidget(section_note(QTStr("Track.NoReceives")));
+		return;
+	}
+	for (const Rx &r : ctx.list) {
+		QString line = QString::fromUtf8("← %1   %2 dB").arg(r.from).arg(r.db, 0, 'f', 1);
+		if (r.only)
+			line += "   [" + QTStr("Track.InBus") + "]";
+		if (!r.on)
+			line += "   (" + QTStr("Track.Off") + ")";
+		recvBox->addWidget(new QLabel(line));
+	}
+}
+
+/* would `from` sending into `to` close a loop (to already reaches from)? */
+static bool reaches(obs_source_t *from, obs_source_t *to, std::set<obs_source_t *> &seen)
+{
+	if (from == to)
+		return true;
+	if (!seen.insert(from).second)
+		return false;
+	for (OBSSource &f : Track::Sends(from)) {
+		OBSSource t = Track::SendTarget(f);
+		if (t && reaches(t, to, seen))
+			return true;
+	}
+	return false;
+}
+
+void TrackRouteDialog::AddSendMenu()
+{
+	OBSSourceAutoRelease src = OBSGetStrongRef(weak);
+	if (!src)
+		return;
+	obs_source_t *self = src;
+	struct Ctx {
+		obs_source_t *self;
+		std::vector<OBSSource> list;
+	} ctx{self, {}};
+	obs_enum_sources(
+		[](void *param, obs_source_t *s) {
+			auto *c = static_cast<Ctx *>(param);
+			if (s == c->self || !(obs_source_get_output_flags(s) & OBS_SOURCE_AUDIO))
+				return true;
+			std::set<obs_source_t *> seen;
+			if (reaches(s, c->self, seen))
+				return true; /* it already sends (maybe through others) into this track */
+			c->list.emplace_back(s);
+			return true;
+		},
+		&ctx);
+	std::sort(ctx.list.begin(), ctx.list.end(), [](const OBSSource &a, const OBSSource &b) {
+		return QT_UTF8(obs_source_get_name(a)).localeAwareCompare(QT_UTF8(obs_source_get_name(b))) < 0;
+	});
+
+	QMenu menu(this);
+	for (OBSSource &t : ctx.list) {
+		QAction *a = menu.addAction(QT_UTF8(obs_source_get_name(t)));
+		OBSWeakSource wt = OBSGetWeakRef(t);
+		connect(a, &QAction::triggered, this, [this, wt] {
+			OBSSourceAutoRelease s = OBSGetStrongRef(weak);
+			OBSSourceAutoRelease target = OBSGetStrongRef(wt);
+			if (s && target) {
+				Track::add_send(s, target, false);
+				if (OBSBasic *mw = OBSBasic::Get())
+					mw->SaveProject();
+			}
+		});
+	}
+	if (ctx.list.empty())
+		menu.addAction(QTStr("Track.NoTargets"))->setEnabled(false);
+	menu.addSeparator();
+	QAction *device = menu.addAction(QTStr("Track.SendToDevice"));
+	connect(device, &QAction::triggered, this, [this] {
+		OBSSourceAutoRelease s = OBSGetStrongRef(weak);
+		if (!s)
+			return;
+		OBSDataAutoRelease st = obs_data_create();
+		obs_data_set_int(st, S_KIND, 2);
+		const QString name = Track::unique_filter_name(s, QTStr("Track.DeviceSendName"));
+		OBSSourceAutoRelease f = obs_source_create(SEND_ID, QT_TO_UTF8(name), st, nullptr);
+		if (!f)
+			return;
+		obs_source_filter_add(s, f);
+		Track::OpenFx(s, f); /* pick the device in its settings */
+	});
+	menu.exec(QCursor::pos());
+}

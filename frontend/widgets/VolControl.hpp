@@ -2,6 +2,7 @@
 
 #include <obs.hpp>
 
+#include <QColor>
 #include <QFrame>
 
 #include <memory>
@@ -33,6 +34,15 @@ private:
 	MuteCheckBox *mute;
 	QPushButton *config = nullptr;
 	QPushButton *monitor = nullptr; /* headphone: monitoring on/off */
+	LampKey *routeKey = nullptr;    /* ROUTE: opens the routing window (lit while it sends) */
+	class TrackFxBox *fxBox = nullptr;
+	QPushButton *folderKey = nullptr; /* bus with tracks in it: fold / unfold them */
+	int trackDepth = 0;
+	int trackChildren = 0;
+	bool trackLast = false;
+	bool trackCollapsed = false;
+	QColor trackFolderColor;
+	void UpdateRouteKey();
 
 	/* One toggle per "Bus Send" filter on this source: turns that send filter on/off. */
 	struct BusSendToggle {
@@ -47,6 +57,8 @@ private:
 	QWidget *scaleWidget = nullptr;
 	class QBoxLayout *zoneLayout = nullptr;
 	class QBoxLayout *keysLayout = nullptr;
+	class QBoxLayout *keys2Layout = nullptr;
+	class QBoxLayout *rowLayout = nullptr;
 	class QBoxLayout *stripLayout = nullptr;
 	void ApplyZoom();
 	std::vector<std::unique_ptr<BusSendToggle>> busSends;
@@ -116,4 +128,13 @@ public:
 	void UpdateMonitorButton();
 	inline bool IsVertical() const { return vertical; }
 	void SetChannelNumber(int number);
+	/* track view (StudioPulse DAW): number, folder depth (0 = top level), the folder's colour,
+	 * whether this track is a bus with tracks in it, and whether those are folded away */
+	void SetTrackInfo(int number, int depth, const QColor &folderColor, int children, bool collapsed,
+			  bool lastInFolder);
+	void RefreshTrackColor();
+
+signals:
+	void TrackChanged(); /* folder membership / sends changed: the mixer re-lays out */
+	void FolderToggled(OBSSource bus);
 };

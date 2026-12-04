@@ -51,7 +51,7 @@ QFont MonoFont(qreal px, int weight = 400); /* IBM Plex Mono */
 
 /* Mixer zoom: the vertical console scales as a whole (sizes, fonts, keys, master) when the mixer
  * is lower than its full height, down to 2/3, so it keeps its look instead of squeezing parts. */
-constexpr int kFullMixerHeight = 330;
+constexpr int kFullMixerHeight = 380; /* with the FX slots and the track number */
 /* vertical channel strip width: scale 20 + 2 + meter 12 + 2 + fader 34 = 70, plus 4 px each side */
 constexpr int kStripWidth = 78;
 constexpr double kMinZoom = 2.0 / 3.0;
@@ -142,7 +142,7 @@ private:
 class LampKey : public QPushButton {
 	Q_OBJECT
 public:
-	enum Kind { Mute, Solo, Mon };
+	enum Kind { Mute, Solo, Mon, Route };
 	LampKey(Kind kind, const QString &text, QWidget *parent = nullptr);
 
 protected:

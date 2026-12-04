@@ -832,6 +832,25 @@ static bool QueryRemove(QWidget *parent, obs_source_t *source)
 	return Yes == remove_source.clickedButton();
 }
 
+void OBSBasicFilters::SelectFilter(obs_source_t *filter)
+{
+	for (bool async : {true, false}) {
+		QListWidget *list = async ? ui->asyncFilters : ui->effectFilters;
+		for (int i = 0; i < list->count(); i++) {
+			if (GetFilter(i, async).Get() == filter) {
+				list->setFocus();
+				list->setCurrentRow(i);
+				return;
+			}
+		}
+	}
+}
+
+void OBSBasicFilters::PopupAddAudioFilter()
+{
+	on_addAsyncFilter_clicked();
+}
+
 void OBSBasicFilters::on_addAsyncFilter_clicked()
 {
 	ui->asyncFilters->setFocus();

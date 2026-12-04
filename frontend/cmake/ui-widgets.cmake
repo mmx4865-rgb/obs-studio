@@ -58,6 +58,8 @@ target_sources(
     widgets/OBSQTDisplay.hpp
     widgets/StatusBarWidget.cpp
     widgets/StatusBarWidget.hpp
+    widgets/TrackMixer.cpp
+    widgets/TrackMixer.hpp
     widgets/ConsoleWidgets.cpp
     widgets/ConsoleWidgets.hpp
     widgets/VolControl.cpp

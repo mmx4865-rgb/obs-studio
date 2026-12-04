@@ -18,6 +18,7 @@
 ******************************************************************************/
 
 #include "OBSBasic.hpp"
+#include "TrackMixer.hpp"
 #include "ColorSelect.hpp"
 #include "OBSProjector.hpp"
 #include "VolControl.hpp"
@@ -199,6 +200,12 @@ void OBSBasic::ActivateAudioSource(OBSSource source)
 	connect(vol, &QWidget::customContextMenuRequested, this, &OBSBasic::VolControlContextMenu);
 	connect(vol, &VolControl::ConfigClicked, this, &OBSBasic::VolControlContextMenu);
 	connect(vol, &VolControl::MoveRequested, this, &OBSBasic::MoveVolControl);
+	connect(vol, &VolControl::TrackChanged, this, &OBSBasic::RequestMixerRelayout);
+	connect(vol, &VolControl::FolderToggled, this, [this](OBSSource bus) {
+		Track::SetCollapsed(bus, !Track::Collapsed(bus));
+		LayoutVolControls();
+		SaveProject();
+	});
 
 	InsertVolControlOrdered(vol);
 	LayoutVolControls();
@@ -216,6 +223,7 @@ void OBSBasic::DeactivateAudioSource(OBSSource source)
 		if (volumes[i]->GetSource() == source) {
 			delete volumes[i];
 			volumes.erase(volumes.begin() + i);
+			RequestMixerRelayout(); /* tracks of a bus that left show at the top level again */
 			break;
 		}
 	}

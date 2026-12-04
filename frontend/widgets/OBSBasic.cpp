@@ -1943,7 +1943,7 @@ void OBSBasic::UpdateTitleBar()
 	const char *sceneCollection = config_get_string(App()->GetUserConfig(), "Basic", "SceneCollection");
 
 	/* StudioPulse: based on OBS Studio */
-	name << "StudioPulse " << App()->GetVersionString(false);
+	name << "StudioPulse (DAW) " << App()->GetVersionString(false);
 	if (safe_mode)
 		name << " (" << Str("TitleBar.SafeMode") << ")";
 	if (App()->IsPortableMode())
@@ -1956,7 +1956,7 @@ void OBSBasic::UpdateTitleBar()
 
 	/* console menu-bar title (right): STUDIOPULSE 31.1.2 · VINTAGE CONSOLE · PROFILE: X */
 	if (consoleTitle)
-		consoleTitle->setText(QString("STUDIOPULSE %1 · VINTAGE CONSOLE · %2: %3")
+		consoleTitle->setText(QString("STUDIOPULSE (DAW) %1 · VINTAGE CONSOLE · %2: %3")
 					      .arg(QString::fromStdString(App()->GetVersionString(false)))
 					      .arg(QTStr("TitleBar.Profile"))
 					      .arg(QT_UTF8(profile))

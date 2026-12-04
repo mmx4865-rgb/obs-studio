@@ -128,6 +128,9 @@ public:
 	~OBSBasicFilters();
 
 	void Init();
+	/* StudioPulse (DAW) track FX slots: select a filter (audio list) / pop up "add audio filter" */
+	void SelectFilter(obs_source_t *filter);
+	void PopupAddAudioFilter();
 
 	inline void UpdateSource(obs_source_t *target)
 	{

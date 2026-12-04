@@ -1,0 +1,102 @@
+/******************************************************************************
+    StudioPulse (DAW): the audio mixer as DAW tracks - track colour, insert FX
+    slots, the ROUTE window (output tracks, monitoring, sends, receives) and bus
+    (folder) tracks built on the "send to input device" filter.
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 2 of the License, or
+    (at your option) any later version.
+******************************************************************************/
+#pragma once
+
+#include <obs.hpp>
+
+#include <QColor>
+#include <QDialog>
+#include <QPointer>
+#include <QWidget>
+
+#include <vector>
+
+class QBoxLayout;
+class QPushButton;
+class QVBoxLayout;
+class QGridLayout;
+class QLabel;
+
+namespace Track {
+
+/* track colour (private setting "track_color", saved with the scene collection); invalid = none */
+QColor Color(obs_source_t *source);
+void SetColor(obs_source_t *source, const QColor &color);
+const std::vector<QColor> &Palette();
+
+/* the "send to input device" filter id */
+bool IsSend(obs_source_t *filter);
+/* insert FX: the source's audio filters except sends, in chain order */
+std::vector<OBSSource> FxFilters(obs_source_t *source);
+std::vector<OBSSource> Sends(obs_source_t *source);
+/* where a send goes: the target source (KIND_SOURCE), or null (device / not found) */
+OBSSource SendTarget(obs_source_t *send);
+QString SendTargetName(obs_source_t *send);
+
+/* folder (bus) membership: a track is in the bus it sends to "send only" (it is heard
+ * only through that bus, like a child of a folder track in a DAW) */
+OBSSource FolderParent(obs_source_t *source);
+bool Collapsed(obs_source_t *bus);
+void SetCollapsed(obs_source_t *bus, bool collapsed);
+
+/* put a track into a bus: a post-fader, send-only send at 0 dB (an existing send to that bus is
+ * reused). Leaving the bus removes the send-only sends. */
+void PutIntoBus(obs_source_t *source, obs_source_t *bus);
+void RemoveFromBus(obs_source_t *source);
+/* a new empty bus track (a Bus Return), added to the current scene */
+OBSSource CreateBusTrack(const QString &name);
+
+/* open the filters window of `source` with `filter` selected (null: just open it); addFx: also pop
+ * up the "add audio filter" menu */
+void OpenFx(obs_source_t *source, obs_source_t *filter, bool addFx = false);
+
+} // namespace Track
+
+/* Insert FX slots on a strip / row: one slot per audio filter (lit when on), "+ FX" at the end.
+ * Click: open the filter. Right-click: on/off, open, remove. */
+class TrackFxBox : public QWidget {
+	Q_OBJECT
+public:
+	TrackFxBox(obs_source_t *source, bool vertical, QWidget *parent = nullptr);
+	void Rebuild();
+	void ApplyZoom();
+
+private:
+	OBSWeakSource weak;
+	bool vertical;
+	QBoxLayout *box;
+	std::vector<OBSSignal> sigs;
+	std::vector<class QAbstractButton *> fxSlots;
+	class QAbstractButton *add = nullptr;
+	static void FilterSignal(void *data, calldata_t *);
+	void SlotMenu(obs_source_t *filter, class QAbstractButton *b);
+};
+
+/* ROUTE window of one track: output tracks 1-6 (master), pan, monitoring, sends and receives */
+class TrackRouteDialog : public QDialog {
+	Q_OBJECT
+public:
+	static void Open(obs_source_t *source, QWidget *parent);
+	~TrackRouteDialog();
+
+private:
+	explicit TrackRouteDialog(obs_source_t *source, QWidget *parent);
+	OBSWeakSource weak;
+	QVBoxLayout *sendsBox = nullptr;
+	QVBoxLayout *recvBox = nullptr;
+	std::vector<OBSSignal> sigs;
+	bool rebuildQueued = false;
+	static void Changed(void *data, calldata_t *);
+	void QueueRebuild();
+	void RebuildSends();
+	void RebuildReceives();
+	void AddSendMenu();
+};
