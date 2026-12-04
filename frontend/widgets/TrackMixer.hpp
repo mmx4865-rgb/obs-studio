@@ -49,7 +49,8 @@ void SetCollapsed(obs_source_t *bus, bool collapsed);
 
 /* put a track into a bus: a post-fader, send-only send at 0 dB (an existing send to that bus is
  * reused). Leaving the bus removes the send-only sends. */
-void PutIntoBus(obs_source_t *source, obs_source_t *bus);
+bool CanGoInto(obs_source_t *source, obs_source_t *bus); /* false if it would make a loop */
+bool PutIntoBus(obs_source_t *source, obs_source_t *bus);
 void RemoveFromBus(obs_source_t *source);
 /* a new empty bus track (a Bus Return), added to the current scene */
 OBSSource CreateBusTrack(const QString &name);
@@ -66,7 +67,11 @@ class TrackFxBox : public QWidget {
 	Q_OBJECT
 public:
 	TrackFxBox(obs_source_t *source, bool vertical, QWidget *parent = nullptr);
+
+public slots: /* invoked by name (queued from libobs signals) */
 	void Rebuild();
+
+public:
 	void ApplyZoom();
 
 private:
@@ -95,7 +100,11 @@ private:
 	std::vector<OBSSignal> sigs;
 	bool rebuildQueued = false;
 	static void Changed(void *data, calldata_t *);
+
+private slots: /* invoked by name (queued from libobs signals) */
 	void QueueRebuild();
+
+private:
 	void RebuildSends();
 	void RebuildReceives();
 	void AddSendMenu();

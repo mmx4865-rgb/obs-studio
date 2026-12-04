@@ -201,10 +201,36 @@ static OBSSource add_send(obs_source_t *source, obs_source_t *target, bool sendO
 	return OBSSource(f.Get());
 }
 
-void PutIntoBus(obs_source_t *source, obs_source_t *bus)
+/* does `from` reach `to` through sends (directly or through other tracks)? */
+static bool reaches(obs_source_t *from, obs_source_t *to, std::set<obs_source_t *> &seen)
+{
+	if (from == to)
+		return true;
+	if (!seen.insert(from).second)
+		return false;
+	for (OBSSource &f : Sends(from)) {
+		OBSSource t = SendTarget(f);
+		if (t && reaches(t, to, seen))
+			return true;
+	}
+	return false;
+}
+
+bool CanGoInto(obs_source_t *source, obs_source_t *bus)
 {
 	if (!source || !bus || source == bus)
-		return;
+		return false;
+	std::set<obs_source_t *> seen;
+	return !reaches(bus, source, seen); /* the bus already sends into this track: a loop */
+}
+
+bool PutIntoBus(obs_source_t *source, obs_source_t *bus)
+{
+	if (!CanGoInto(source, bus)) {
+		blog(LOG_WARNING, "[track] '%s' cannot go into '%s': that track sends into it",
+		     source ? obs_source_get_name(source) : "", bus ? obs_source_get_name(bus) : "");
+		return false;
+	}
 	bool done = false;
 	for (OBSSource &s : Sends(source)) {
 		OBSSource t = SendTarget(s);
@@ -215,23 +241,27 @@ void PutIntoBus(obs_source_t *source, obs_source_t *bus)
 			obs_source_update(s, st);
 			obs_source_set_enabled(s, true);
 			done = true;
-		} else if (only) {
-			/* one bus at a time: the earlier bus send becomes an ordinary send */
-			obs_data_set_bool(st, S_SEND_ONLY, false);
-			obs_source_update(s, st);
+		} else if (only && t) {
+			/* one bus at a time: leave the earlier bus (its send goes) */
+			obs_source_filter_remove(source, s);
 		}
 	}
 	if (!done)
 		add_send(source, bus, true);
 	if (OBSBasic *main = OBSBasic::Get())
 		main->SaveProject();
+	return true;
 }
 
 void RemoveFromBus(obs_source_t *source)
 {
+	/* only the send into the bus it is shown in (device sends etc. stay) */
+	OBSSource bus = FolderParent(source);
+	if (!bus)
+		return;
 	for (OBSSource &s : Sends(source)) {
 		OBSDataAutoRelease st = obs_source_get_settings(s);
-		if (obs_data_get_bool(st, S_SEND_ONLY))
+		if (obs_data_get_bool(st, S_SEND_ONLY) && SendTarget(s).Get() == bus.Get())
 			obs_source_filter_remove(source, s);
 	}
 	if (OBSBasic *main = OBSBasic::Get())
@@ -377,10 +407,13 @@ void TrackFxBox::Rebuild()
 {
 	OBSSourceAutoRelease src = OBSGetStrongRef(weak);
 	sigs.clear();
-	for (QAbstractButton *b : fxSlots)
+	for (QAbstractButton *b : fxSlots) {
+		b->hide();
 		b->deleteLater();
+	}
 	fxSlots.clear();
 	if (add) {
+		add->hide();
 		add->deleteLater();
 		add = nullptr;
 	}
@@ -415,7 +448,7 @@ void TrackFxBox::Rebuild()
 			OBSSourceAutoRelease s = OBSGetStrongRef(weak);
 			if (!s)
 				return;
-			QMenu menu(this);
+			QMenu menu; /* no parent: the strip may be deleted while it is open */
 			for (OBSSource &f : Track::FxFilters(s)) {
 				QAction *a = menu.addAction(QT_UTF8(obs_source_get_name(f)));
 				a->setCheckable(true);
@@ -503,7 +536,7 @@ void TrackFxBox::SlotMenu(obs_source_t *filter, QAbstractButton *b)
 	if (!src)
 		return;
 	OBSSource s(src.Get());
-	QMenu menu(this);
+	QMenu menu; /* no parent: the strip may be deleted while it is open */
 	QAction *toggle = menu.addAction(obs_source_enabled(f) ? QTStr("Track.FxBypass") : QTStr("Track.FxEnable"));
 	QAction *open = menu.addAction(QTStr("Track.FxOpen"));
 	menu.addSeparator();
@@ -522,7 +555,7 @@ void TrackFxBox::SlotMenu(obs_source_t *filter, QAbstractButton *b)
 	} else if (picked == remove) {
 		const QString text =
 			QTStr("ConfirmRemove.Text").arg(QT_UTF8(obs_source_get_name(f)));
-		if (QMessageBox::question(this, QTStr("ConfirmRemove.Title"), text) != QMessageBox::Yes)
+		if (QMessageBox::question(OBSBasic::Get(), QTStr("ConfirmRemove.Title"), text) != QMessageBox::Yes)
 			return;
 		blog(LOG_INFO, "[track] removed FX '%s' from '%s'", obs_source_get_name(f), obs_source_get_name(s));
 		obs_source_filter_remove(s, f);
@@ -888,21 +921,6 @@ void TrackRouteDialog::RebuildReceives()
 	}
 }
 
-/* would `from` sending into `to` close a loop (to already reaches from)? */
-static bool reaches(obs_source_t *from, obs_source_t *to, std::set<obs_source_t *> &seen)
-{
-	if (from == to)
-		return true;
-	if (!seen.insert(from).second)
-		return false;
-	for (OBSSource &f : Track::Sends(from)) {
-		OBSSource t = Track::SendTarget(f);
-		if (t && reaches(t, to, seen))
-			return true;
-	}
-	return false;
-}
-
 void TrackRouteDialog::AddSendMenu()
 {
 	OBSSourceAutoRelease src = OBSGetStrongRef(weak);
@@ -919,7 +937,7 @@ void TrackRouteDialog::AddSendMenu()
 			if (s == c->self || !(obs_source_get_output_flags(s) & OBS_SOURCE_AUDIO))
 				return true;
 			std::set<obs_source_t *> seen;
-			if (reaches(s, c->self, seen))
+			if (Track::reaches(s, c->self, seen))
 				return true; /* it already sends (maybe through others) into this track */
 			c->list.emplace_back(s);
 			return true;
@@ -929,7 +947,7 @@ void TrackRouteDialog::AddSendMenu()
 		return QT_UTF8(obs_source_get_name(a)).localeAwareCompare(QT_UTF8(obs_source_get_name(b))) < 0;
 	});
 
-	QMenu menu(this);
+	QMenu menu; /* no parent: the window may close (source removed) while it is open */
 	for (OBSSource &t : ctx.list) {
 		QAction *a = menu.addAction(QT_UTF8(obs_source_get_name(t)));
 		OBSWeakSource wt = OBSGetWeakRef(t);

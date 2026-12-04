@@ -694,6 +694,7 @@ void VolControl::ApplyZoom()
 void VolControl::RefreshBusSends()
 {
 	UpdateRouteKey();
+	emit TrackChanged(); /* "send only" may have changed: bus membership (coalesced relayout) */
 	if (!busBox || busSends.empty())
 		return;
 

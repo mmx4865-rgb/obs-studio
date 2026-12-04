@@ -157,6 +157,7 @@ void OBSBasic::LockVolumeControl(bool lock)
 void OBSBasic::VolControlContextMenu()
 {
 	VolControl *vol = reinterpret_cast<VolControl *>(sender());
+	QPointer<VolControl> volGuard(vol); /* the strip may go while the menu (or a dialog in it) is open */
 
 	/* ------------------- */
 
@@ -292,14 +293,7 @@ void OBSBasic::VolControlContextMenu()
 			if (b == trackSrc.Get())
 				continue;
 			/* a bus inside this track (directly or deeper) cannot hold it */
-			bool inside = false;
-			std::set<obs_source_t *> seen;
-			for (OBSSource p = Track::FolderParent(b); p && !inside; p = Track::FolderParent(p)) {
-				if (!seen.insert(p.Get()).second)
-					break;
-				inside = p.Get() == trackSrc.Get();
-			}
-			if (inside)
+			if (!Track::CanGoInto(trackSrc, b)) /* it sends into this track: a loop */
 				continue;
 			QAction *a = busMenu->addAction(QT_UTF8(obs_source_get_name(b)));
 			a->setCheckable(true);
@@ -354,7 +348,7 @@ void OBSBasic::VolControlContextMenu()
 
 	// toggleControlLayoutAction deletes and re-creates the volume controls
 	// meaning that "vol" would be pointing to freed memory.
-	if (popup.exec(QCursor::pos()) != &toggleControlLayoutAction)
+	if (popup.exec(QCursor::pos()) != &toggleControlLayoutAction && volGuard)
 		vol->SetContextMenu(nullptr);
 }
 
@@ -622,7 +616,8 @@ void OBSBasic::LayoutVolControls()
 		while (parentOf.count(cur)) {
 			cur = parentOf[cur];
 			if (!seen.insert(cur).second) {
-				parentOf.erase(v);
+				if (cur == v) /* v is on the circle: cut its own link */
+					parentOf.erase(v);
 				break;
 			}
 		}
