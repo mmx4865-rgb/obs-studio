@@ -516,22 +516,22 @@ void OBSBasic::StoreMixerOrder()
 {
 	/* Sources that are placed but not shown right now (hidden, inactive) keep their place
 	 * relative to the others: merge them back in at their old index, then number everything. */
-	std::vector<obs_source_t *> order;
+	std::vector<OBSSource> order; /* strong refs: enum_sources releases its own */
 	for (VolControl *v : volumes)
 		order.push_back(v->GetSource());
 
-	std::vector<std::pair<long long, obs_source_t *>> others;
+	std::vector<std::pair<long long, OBSSource>> others;
 	auto collect = [](void *param, obs_source_t *src) {
-		auto *ctx = static_cast<std::pair<std::vector<obs_source_t *> *,
-						  std::vector<std::pair<long long, obs_source_t *>> *> *>(param);
+		auto *ctx = static_cast<std::pair<std::vector<OBSSource> *,
+						  std::vector<std::pair<long long, OBSSource>> *> *>(param);
 		if (std::find(ctx->first->begin(), ctx->first->end(), src) != ctx->first->end())
 			return true;
 		OBSDataAutoRelease priv = obs_source_get_private_settings(src);
 		if (obs_data_has_user_value(priv, "mixer_order"))
-			ctx->second->emplace_back(obs_data_get_int(priv, "mixer_order"), src);
+			ctx->second->emplace_back(obs_data_get_int(priv, "mixer_order"), OBSSource(src));
 		return true;
 	};
-	std::pair<std::vector<obs_source_t *> *, std::vector<std::pair<long long, obs_source_t *>> *> ctx{&order,
+	std::pair<std::vector<OBSSource> *, std::vector<std::pair<long long, OBSSource>> *> ctx{&order,
 													  &others};
 	obs_enum_sources(collect, &ctx);
 	std::sort(others.begin(), others.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
