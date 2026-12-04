@@ -22,6 +22,7 @@ target_sources(
     limiter-filter.c
     luma-key-filter.c
     mask-filter.c
+    maximizer-filter.c
     noise-gate-filter.c
     obs-filters.c
     scale-filter.c
