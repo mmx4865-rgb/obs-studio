@@ -1,0 +1,49 @@
+name: ClearMax VST
+on:
+  push:
+    paths:
+      - 'clearmax-vst/**'
+      - '.github/workflows/clearmax-vst.yaml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    name: Windows x64 (MSVC) build + tests
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: clearmax-vst
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            clearmax-vst
+            .github
+      - name: Configure
+        run: cmake -S . -B build -A x64
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Test (DSP + load the DLL in a test host, drive the GUI)
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Collect
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item build/Release/ClearMax.dll dist/
+          Copy-Item README.md dist/
+          if (Test-Path build/editor.bmp) { Copy-Item build/editor.bmp dist/editor-screenshot.bmp }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClearMax-windows-x64
+          path: clearmax-vst/dist
+  linux:
+    name: Linux build + sanitizer tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            clearmax-vst
+            .github
+      - run: clearmax-vst/scripts/build.sh

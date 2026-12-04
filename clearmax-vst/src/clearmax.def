@@ -1,0 +1,4 @@
+LIBRARY ClearMax
+EXPORTS
+	VSTPluginMain
+	main=VSTPluginMain
