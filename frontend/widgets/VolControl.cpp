@@ -253,7 +253,7 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 {
 	nameLabel = new TapeLabel(source);
 	volLabel = new QLabel();
-	mute = new MuteCheckBox();
+	mute = new MuteCheckBox(this); /* parented: not in a layout, deleted with the strip */
 	mute->setVisible(false); /* state holder; the console MUTE key is the control */
 
 	volLabel->setObjectName("volLabel");
