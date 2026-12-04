@@ -327,7 +327,9 @@ OBSSource Master()
 	OBSSource found;
 	obs_enum_sources(
 		[](void *param, obs_source_t *src) {
-			if (!IsMaster(src))
+			/* a removed one may still be alive (a window holding it) while another scene
+			 * collection loads: never pick that */
+			if (!IsMaster(src) || obs_source_removed(src))
 				return true;
 			*static_cast<OBSSource *>(param) = src;
 			return false;
@@ -914,6 +916,10 @@ void TrackRouteDialog::RebuildSends()
 			OBSSourceAutoRelease ff = OBSGetStrongRef(wf);
 			if (ff)
 				obs_source_set_enabled(ff, v);
+			/* a "send only" send switched on puts the track into that bus: it leaves MASTER */
+			if (ff && v)
+				if (OBSSource parent = obs_filter_get_parent(ff); parent && Track::FolderParent(parent))
+					Track::SetMasterSend(parent, false);
 			if (OBSBasic *mw = OBSBasic::Get())
 				mw->SaveProject();
 		});
@@ -961,6 +967,11 @@ void TrackRouteDialog::RebuildSends()
 				OBSDataAutoRelease s2 = obs_source_get_settings(f2);
 				obs_data_set_bool(s2, k.c_str(), v);
 				obs_source_update(f2, s2);
+				/* into a bus now: it leaves MASTER (the bus track's Master send decides),
+				 * or it would be heard twice - through the bus and through MASTER */
+				if (k == S_SEND_ONLY && v)
+					if (OBSSource parent = obs_filter_get_parent(f2); parent && Track::FolderParent(parent))
+						Track::SetMasterSend(parent, false);
 				/* "send only" moves the track in or out of a bus folder: relayout the mixer */
 				if (OBSBasic *mw = OBSBasic::Get()) {
 					mw->RequestMixerRelayout();
