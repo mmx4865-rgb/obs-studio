@@ -508,8 +508,10 @@ WASAPISource::UpdateParams WASAPISource::BuildUpdateParams(obs_data_t *settings)
 	WASAPISource::UpdateParams params;
 	params.device_id = obs_data_get_string(settings, OPT_DEVICE_ID);
 	params.useDeviceTiming = obs_data_get_bool(settings, OPT_USE_DEVICE_TIMING);
-	params.exclusive = sourceType == SourceType::Input && obs_data_get_bool(settings, OPT_EXCLUSIVE);
-	params.directMonitor = sourceType == SourceType::Input && obs_data_get_bool(settings, OPT_DIRECT);
+	/* exclusive mode and direct monitoring were removed from the properties (ASIO covers low
+	 * latency): settings saved with them on are ignored */
+	params.exclusive = false;
+	params.directMonitor = false;
 	params.directDevice = obs_data_get_string(settings, OPT_DIRECT_DEVICE);
 	params.isDefaultDevice = _strcmpi(params.device_id.c_str(), "default") == 0;
 	params.priority = (window_priority)obs_data_get_int(settings, "priority");
@@ -1645,19 +1647,6 @@ static obs_properties_t *GetWASAPIPropertiesInput(void *)
 	}
 
 	obs_properties_add_bool(props, OPT_USE_DEVICE_TIMING, obs_module_text("UseDeviceTiming"));
-	obs_property_t *ex = obs_properties_add_bool(props, OPT_EXCLUSIVE, obs_module_text("ExclusiveMode"));
-	obs_property_set_long_description(ex, obs_module_text("ExclusiveMode.Description"));
-
-	obs_property_t *dm = obs_properties_add_bool(props, OPT_DIRECT, obs_module_text("DirectMonitor"));
-	obs_property_set_long_description(dm, obs_module_text("DirectMonitor.Description"));
-	obs_property_t *dd = obs_properties_add_list(props, OPT_DIRECT_DEVICE, obs_module_text("DirectMonitor.Device"),
-						     OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-	obs_property_list_add_string(dd, obs_module_text("DirectMonitor.Device.Monitoring"),
-				     DIRECT_MONITOR_DEVICE_MONITORING);
-	vector<AudioDeviceInfo> outs;
-	GetWASAPIAudioDevices(outs, false);
-	for (auto &o : outs)
-		obs_property_list_add_string(dd, o.name.c_str(), o.id.c_str());
 
 	return props;
 }
