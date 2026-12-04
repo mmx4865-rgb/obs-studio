@@ -1347,7 +1347,11 @@ static struct obs_audio_data *send_filter_audio(void *data, struct obs_audio_dat
 		}
 	}
 
-	if (s->send_only && parent) {
+	/* A target that stays missing (deleted, or a scene collection from a build without it, e.g.
+	 * the MASTER bus) must not silence the track for good: after a few retries (scene loading
+	 * resolves within a second or two) the track is heard directly again. */
+	const bool target_lost = !bus && s->target_pending && s->retries >= 3;
+	if (s->send_only && parent && !target_lost) {
 		if (!(obs_source_get_output_flags(parent) & OBS_SOURCE_COMPOSITE)) {
 			/* out of the mix only: monitoring, direct monitoring and the filters after this
 			 * one still get the sound (a reverb return can be monitored) */
