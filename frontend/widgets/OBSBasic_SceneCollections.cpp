@@ -19,6 +19,7 @@
 
 #include <dialogs/OBSMissingFiles.hpp>
 #include <widgets/ConsoleWidgets.hpp>
+#include <widgets/TrackMixer.hpp>
 #include <importer/OBSImporter.hpp>
 #include <models/SceneCollection.hpp>
 #include <utility/item-widget-helpers.hpp>
@@ -823,6 +824,9 @@ static obs_data_t *GenerateSaveData(obs_data_array_t *sceneOrder, obs_data_array
 	SaveAudioDevice(AUX_AUDIO_2, 4, saveData, audioSources);
 	SaveAudioDevice(AUX_AUDIO_3, 5, saveData, audioSources);
 	SaveAudioDevice(AUX_AUDIO_4, 6, saveData, audioSources);
+	/* the MASTER bus: in no scene, so it is kept like a global audio device (a source no
+	 * scene references would be dropped right after loading) */
+	SaveAudioDevice("StudioPulseMaster", Track::kMasterChannel, saveData, audioSources);
 
 	/* -------------------------------- */
 	/* save non-group sources           */
@@ -1127,11 +1131,14 @@ void OBSBasic::Load(SceneCollection &collection)
 		bool hasFirstRun = config_get_bool(App()->GetUserConfig(), "General", "FirstRun");
 
 		CreateDefaultScene(!hasFirstRun);
+		Track::EnsureMaster();
 		SaveProject();
 		return;
 	}
 
 	LoadData(data, collection);
+	/* the MASTER bus (saved with the collection, or new): back on its output channel */
+	Track::EnsureMaster();
 }
 
 static inline void AddMissingFiles(void *data, obs_source_t *source)
@@ -1212,6 +1219,7 @@ void OBSBasic::LoadData(obs_data_t *data, SceneCollection &collection)
 	LoadAudioDevice(AUX_AUDIO_2, 4, data);
 	LoadAudioDevice(AUX_AUDIO_3, 5, data);
 	LoadAudioDevice(AUX_AUDIO_4, 6, data);
+	LoadAudioDevice("StudioPulseMaster", Track::kMasterChannel, data);
 
 	if (collection_canvases)
 		canvases = OBS::Canvas::LoadCanvases(collection_canvases);

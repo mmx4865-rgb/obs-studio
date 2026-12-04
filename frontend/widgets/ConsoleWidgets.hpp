@@ -9,6 +9,8 @@
 ******************************************************************************/
 #pragma once
 
+#include <functional>
+
 #include <components/OBSSourceLabel.hpp>
 #include <components/VolumeSlider.hpp>
 
@@ -163,6 +165,17 @@ public:
 	explicit MasterStrip(QWidget *parent = nullptr);
 	void SetOrientation(Qt::Orientation o);
 	void SetPfl(bool on);
+	/* MASTER bus FX key (DAW build): shown once a provider is set. The provider returns the
+	 * number of FX and how many of them are on, and their names for the tooltip. */
+	struct FxState {
+		int count = 0;
+		int on = 0;
+		QString names;
+	};
+	void SetFxProvider(std::function<FxState()> provider);
+
+signals:
+	void FxClicked();
 
 protected:
 	void paintEvent(QPaintEvent *) override;
@@ -183,6 +196,11 @@ private:
 	qint64 lastTick = 0;
 	QTimer timer;
 	LampKey *muteKey;
+	LampKey *fxKey;
+	std::function<FxState()> fxProvider;
+	int fxPoll = 0;
+	void RefreshFx();
+	QRect fxRect;
 	QRect tapeRect, scaleRect, meterRect[2], faderRect, readoutRect, numberRect;
 
 	void Tick();

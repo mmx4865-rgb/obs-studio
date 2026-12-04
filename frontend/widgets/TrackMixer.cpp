@@ -155,7 +155,7 @@ OBSSource FolderParent(obs_source_t *source)
 		if (!obs_data_get_bool(st, S_SEND_ONLY))
 			continue;
 		OBSSource t = SendTarget(s);
-		if (t && t.Get() != source)
+		if (t && t.Get() != source && !IsMaster(t)) /* MASTER is not a folder */
 			return t;
 	}
 	return OBSSource();
@@ -265,7 +265,7 @@ void RemoveFromBus(obs_source_t *source)
 	for (OBSSource &s : Sends(source)) {
 		OBSDataAutoRelease st = obs_source_get_settings(s);
 		OBSSource t = SendTarget(s);
-		if (obs_data_get_bool(st, S_SEND_ONLY) && t && t.Get() != source)
+		if (obs_data_get_bool(st, S_SEND_ONLY) && t && t.Get() != source && !IsMaster(t))
 			obs_source_filter_remove(source, s);
 	}
 	if (OBSBasic *main = OBSBasic::Get())
@@ -301,6 +301,109 @@ OBSSource CreateBusTrack(const QString &name)
 	blog(LOG_INFO, "[track] created bus track '%s'", QT_TO_UTF8(n));
 	main->SaveProject();
 	return OBSSource(src.Get());
+}
+
+/* ---- MASTER bus ---- */
+
+#define P_MASTER "studiopulse_master"
+#define MASTER_BUS_NAME "StudioPulse MASTER"
+
+bool IsMaster(obs_source_t *source)
+{
+	if (!source)
+		return false;
+	const char *id = obs_source_get_unversioned_id(source);
+	if (!id || strcmp(id, RETURN_ID) != 0)
+		return false;
+	OBSDataAutoRelease priv = obs_source_get_private_settings(source);
+	return obs_data_get_bool(priv, P_MASTER);
+}
+
+OBSSource Master()
+{
+	OBSSourceAutoRelease ch = obs_get_output_source(kMasterChannel);
+	if (IsMaster(ch))
+		return OBSSource(ch.Get());
+	OBSSource found;
+	obs_enum_sources(
+		[](void *param, obs_source_t *src) {
+			if (!IsMaster(src))
+				return true;
+			*static_cast<OBSSource *>(param) = src;
+			return false;
+		},
+		&found);
+	return found;
+}
+
+OBSSource EnsureMaster()
+{
+	OBSSource m = Master();
+	if (!m) {
+		QString name = "MASTER";
+		for (int i = 2;; i++) {
+			OBSSourceAutoRelease existing = obs_get_source_by_name(QT_TO_UTF8(name));
+			if (!existing)
+				break;
+			name = QString("MASTER %1").arg(i);
+		}
+		OBSDataAutoRelease st = obs_data_create();
+		obs_data_set_string(st, S_BUS, MASTER_BUS_NAME);
+		OBSSourceAutoRelease src = obs_source_create(RETURN_ID, QT_TO_UTF8(name), st, nullptr);
+		if (!src)
+			return OBSSource();
+		OBSDataAutoRelease priv = obs_source_get_private_settings(src);
+		obs_data_set_bool(priv, P_MASTER, true);
+		blog(LOG_INFO, "[track] created the MASTER bus '%s'", QT_TO_UTF8(name));
+		m = src.Get();
+	}
+	OBSSourceAutoRelease ch = obs_get_output_source(kMasterChannel);
+	if (ch.Get() != m.Get())
+		obs_set_output_source(kMasterChannel, m);
+	return m;
+}
+
+bool MasterSend(obs_source_t *source)
+{
+	for (OBSSource &s : Sends(source)) {
+		if (!obs_source_enabled(s))
+			continue;
+		OBSDataAutoRelease st = obs_source_get_settings(s);
+		if (obs_data_get_bool(st, S_SEND_ONLY) && IsMaster(SendTarget(s)))
+			return true;
+	}
+	return false;
+}
+
+bool SetMasterSend(obs_source_t *source, bool on)
+{
+	if (!source || IsMaster(source))
+		return false;
+	if (on && FolderParent(source))
+		return false; /* in a bus: the bus track's own Master send decides */
+	OBSSource master = on ? EnsureMaster() : Master();
+	if (!master)
+		return !on;
+	bool have = false;
+	for (OBSSource &s : Sends(source)) {
+		if (SendTarget(s).Get() != master.Get())
+			continue;
+		if (on && !have) {
+			OBSDataAutoRelease st = obs_source_get_settings(s);
+			obs_data_set_bool(st, S_SEND_ONLY, true);
+			obs_source_update(s, st);
+			obs_source_set_enabled(s, true);
+			have = true;
+		} else {
+			obs_source_filter_remove(source, s); /* off, or a second send to MASTER */
+		}
+	}
+	if (on && !have)
+		add_send(source, master, true);
+	blog(LOG_INFO, "[track] '%s' Master send %s", obs_source_get_name(source), on ? "on" : "off");
+	if (OBSBasic *main = OBSBasic::Get())
+		main->SaveProject();
+	return true;
 }
 
 void OpenFx(obs_source_t *source, obs_source_t *filter, bool addFx)
@@ -710,6 +813,17 @@ TrackRouteDialog::TrackRouteDialog(obs_source_t *source, QWidget *parent)
 			mw->SaveProject();
 	});
 	og->addWidget(mon, 2, 1);
+
+	/* MASTER bus: off by default - the track goes straight to the output tracks */
+	if (!Track::IsMaster(source)) {
+		masterSend = new QCheckBox(QTStr("Track.MasterSend"));
+		connect(masterSend, &QCheckBox::clicked, this, [this](bool on) {
+			OBSSourceAutoRelease s = OBSGetStrongRef(weak);
+			if (s && !Track::SetMasterSend(s, on))
+				masterSend->setChecked(Track::MasterSend(s));
+		});
+		og->addWidget(masterSend, 3, 1);
+	}
 	main->addWidget(outBox);
 
 	/* ---- sends ---- */
@@ -772,7 +886,17 @@ void TrackRouteDialog::RebuildSends()
 		sigs.pop_back();
 	if (!src)
 		return;
+	if (masterSend) {
+		const bool inBus = (bool)Track::FolderParent(src);
+		masterSend->setChecked(Track::MasterSend(src));
+		masterSend->setEnabled(inBus ? masterSend->isChecked() : true);
+		masterSend->setToolTip(QTStr(inBus ? "Track.MasterSendInBus" : "Track.MasterSendTip"));
+	}
 	std::vector<OBSSource> sends = Track::Sends(src);
+	/* the send into MASTER is the "Master send" check above, not a send of its own */
+	sends.erase(std::remove_if(sends.begin(), sends.end(),
+				   [](const OBSSource &f) { return Track::IsMaster(Track::SendTarget(f)); }),
+		    sends.end());
 	if (sends.empty()) {
 		sendsBox->addWidget(section_note(QTStr("Track.NoSends")));
 		return;
@@ -947,6 +1071,8 @@ void TrackRouteDialog::AddSendMenu()
 			auto *c = static_cast<Ctx *>(param);
 			if (s == c->self || !(obs_source_get_output_flags(s) & OBS_SOURCE_AUDIO))
 				return true;
+			if (Track::IsMaster(s))
+				return true; /* MASTER: the "Master send" check */
 			std::set<obs_source_t *> seen;
 			if (Track::reaches(s, c->self, seen))
 				return true; /* it already sends (maybe through others) into this track */

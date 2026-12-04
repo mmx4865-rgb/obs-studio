@@ -28,6 +28,7 @@
 #include <widgets/TrackMixer.hpp>
 #include <dialogs/OBSBasicFilters.hpp>
 #include <QInputDialog>
+#include <QMenu>
 #include <QPainter>
 #include <map>
 #include <set>
@@ -325,6 +326,14 @@ void OBSBasic::VolControlContextMenu()
 		RequestMixerRelayout();
 	});
 	outOfBus->setEnabled(Track::FolderParent(trackSrc) != nullptr);
+	QAction *masterSend = popup.addAction(QTStr("Track.MasterSend"), this, [this, trackSrc](bool on) {
+		Track::SetMasterSend(trackSrc, on);
+		RequestMixerRelayout();
+	});
+	masterSend->setCheckable(true);
+	masterSend->setChecked(Track::MasterSend(trackSrc));
+	/* in a bus: the bus track's own Master send decides (it can still be switched off) */
+	masterSend->setEnabled(!Track::FolderParent(trackSrc) || masterSend->isChecked());
 	popup.addSeparator();
 
 	popup.addAction(&lockAction);
@@ -492,6 +501,60 @@ void OBSBasic::SetupConsoleMixer()
 	bl->addWidget(area, 1);
 	masterStrip = new MasterStrip;
 	bl->addWidget(masterStrip);
+	/* MASTER bus FX: the filters of the MASTER Bus Return (tracks with "Master send") */
+	masterStrip->SetFxProvider([] {
+		MasterStrip::FxState st;
+		OBSSource m = Track::Master();
+		if (!m)
+			return st;
+		for (OBSSource &f : Track::FxFilters(m)) {
+			st.count++;
+			const bool on = obs_source_enabled(f);
+			st.on += on ? 1 : 0;
+			st.names += QString(st.names.isEmpty() ? "" : "\n") + (on ? "\u25cf " : "\u25cb ") +
+				    QT_UTF8(obs_source_get_name(f));
+		}
+		return st;
+	});
+	/* right-click: the output tracks the MASTER bus goes to (the tracks with Master send are
+	 * recorded / streamed there, whatever their own 1-6 checks), and its FX */
+	masterStrip->setContextMenuPolicy(Qt::CustomContextMenu);
+	connect(masterStrip, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+		OBSSource m = Track::EnsureMaster();
+		if (!m)
+			return;
+		QMenu menu; /* no parent: nothing of this window is used after exec() */
+		menu.addAction(QTStr("Console.MasterTracks"))->setEnabled(false); /* sections are unstyled */
+		menu.addSeparator();
+		const uint32_t mixers = obs_source_get_audio_mixers(m);
+		OBSWeakSource wm = OBSGetWeakRef(m);
+		for (int i = 0; i < 6; i++) {
+			QAction *a = menu.addAction(QTStr("Console.MasterTrackN").arg(i + 1));
+			a->setCheckable(true);
+			a->setChecked(mixers & (1u << i));
+			connect(a, &QAction::toggled, this, [this, wm, i](bool on) {
+				OBSSourceAutoRelease s = OBSGetStrongRef(wm);
+				if (!s)
+					return;
+				uint32_t mx = obs_source_get_audio_mixers(s);
+				mx = on ? (mx | (1u << i)) : (mx & ~(1u << i));
+				obs_source_set_audio_mixers(s, mx);
+				SaveProject();
+			});
+		}
+		menu.addSeparator();
+		menu.addAction(QTStr("Console.MasterFxOpen"), this, [wm] {
+			OBSSourceAutoRelease s = OBSGetStrongRef(wm);
+			if (s)
+				Track::OpenFx(s, nullptr, Track::FxFilters(s).empty());
+		});
+		menu.exec(masterStrip->mapToGlobal(pos));
+	});
+	connect(masterStrip, &MasterStrip::FxClicked, this, [] {
+		OBSSource m = Track::EnsureMaster();
+		if (m)
+			Track::OpenFx(m, nullptr, Track::FxFilters(m).empty());
+	});
 	mixerBodyLayout = bl;
 	/* the mixer zoom follows the body's height (ConsoleBus watches its resizes) */
 	body->setProperty("consoleVertical",

@@ -165,6 +165,8 @@ void OBSBasic::ActivateAudioSource(OBSSource source)
 {
 	if (SourceMixerHidden(source))
 		return;
+	if (Track::IsMaster(source)) /* the MASTER bus is the master strip, not a channel */
+		return;
 	if (!obs_source_active(source))
 		return;
 	if (!obs_source_audio_active(source))

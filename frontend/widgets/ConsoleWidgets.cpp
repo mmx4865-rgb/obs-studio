@@ -634,6 +634,14 @@ MasterStrip::MasterStrip(QWidget *parent) : QWidget(parent)
 	muteKey->setChecked(muted);
 	Apply();
 
+	fxKey = new LampKey(LampKey::Mon, "FX", this);
+	fxKey->setCheckable(true);
+	fxKey->setVisible(false);
+	connect(fxKey, &QPushButton::clicked, this, [this] {
+		RefreshFx(); /* the lamp shows the FX state, not the click */
+		emit FxClicked();
+	});
+
 	setToolTip(QTStr("Console.MasterTip"));
 	timer.setInterval(16);
 	connect(&timer, &QTimer::timeout, this, &MasterStrip::Tick);
@@ -650,6 +658,7 @@ void MasterStrip::ApplyZoom()
 		/* constant minimum (the 2/3 size): the height decides the zoom, not the other way round */
 		setMinimumHeight((int)std::ceil(kMinStripHeight * kMinZoom));
 		muteKey->setFixedSize(Zi(92), Zi(24));
+		fxKey->setFixedSize(Zi(92), Zi(22));
 	}
 	DoLayout();
 	update();
@@ -676,12 +685,35 @@ void MasterStrip::SetOrientation(Qt::Orientation o)
 		setMinimumWidth(0);
 		setMaximumWidth(QWIDGETSIZE_MAX);
 		muteKey->setFixedSize(58, 22);
+		fxKey->setFixedSize(58, 22);
 	}
 	DoLayout();
 	update();
 }
 
 void MasterStrip::SetPfl(bool) {}
+
+void MasterStrip::SetFxProvider(std::function<FxState()> provider)
+{
+	fxProvider = std::move(provider);
+	fxKey->setVisible((bool)fxProvider);
+	RefreshFx();
+	DoLayout();
+	update();
+}
+
+void MasterStrip::RefreshFx()
+{
+	if (!fxProvider)
+		return;
+	const FxState st = fxProvider();
+	fxKey->setChecked(st.on > 0);
+	fxKey->setText(st.count ? QString("FX %1").arg(st.count) : QString("+ FX"));
+	QString tip = QTStr("Console.MasterFxTip");
+	if (!st.names.isEmpty())
+		tip += "\n\n" + st.names;
+	fxKey->setToolTip(tip);
+}
 
 void MasterStrip::Apply()
 {
@@ -700,6 +732,10 @@ static constexpr double kMeterDecayFast = 23.53; /* dB/s, OBS "Fast" meter decay
 
 void MasterStrip::Tick()
 {
+	if (fxProvider && ++fxPoll >= 30) { /* ~0.5 s: FX added, removed or switched elsewhere */
+		fxPoll = 0;
+		RefreshFx();
+	}
 	float pk[2];
 	obs_get_master_peak(pk);
 	const qint64 now = QDateTime::currentMSecsSinceEpoch();
@@ -741,11 +777,17 @@ void MasterStrip::DoLayout()
 	/* vertical: laid out at full size and painted scaled by z */
 	const int W = (int)std::lround(width() / z), H = (int)std::lround(height() / z);
 	auto placeKey = [this](int x, int y) { muteKey->move((int)std::lround(x * z), (int)std::lround(y * z)); };
+	auto placeFx = [this](int x, int y) { fxKey->move((int)std::lround(x * z), (int)std::lround(y * z)); };
+	const bool fx = (bool)fxProvider;
 	if (orient == Qt::Vertical) {
 		tapeRect = QRect((W - 92) / 2, 8, 92, 24);
+		/* MASTER bus FX key under the tape (DAW build) */
+		fxRect = fx ? QRect((W - 92) / 2, tapeRect.bottom() + 6, 92, 22) : QRect();
+		if (fx)
+			placeFx(fxRect.left(), fxRect.top());
 		/* same top as the channel strips: tape, 7 px gap, 4 px zone margin (no "L · R" line,
 		 * as the strips have no source type line) */
-		const int zoneTop = tapeRect.top() + tapeRect.height() + 7 + 4;
+		const int zoneTop = (fx ? fxRect.bottom() + 1 : tapeRect.top() + tapeRect.height()) + 7 + 4;
 		const int zoneBottom = H - 8 - 26 - 7 - 20 - 7 - 4; /* (no "MST" label) */
 		const int zw = 20 + 2 + 12 + 2 + 12 + 2 + 40;
 		int x = (W - zw) / 2;
@@ -765,13 +807,16 @@ void MasterStrip::DoLayout()
 		numberRect = QRect();
 		tapeRect = QRect(10, cy - 11, 118, 22);
 		const int x0 = tapeRect.right() + 10;
-		const int x1 = W - 10 - 58 - 10 - 58 - 10;
+		const int x1 = W - 10 - 58 - 10 - 58 - 10 - (fx ? 58 + 10 : 0);
 		meterRect[0] = QRect(x0 + kp, 7, std::max(10, x1 - x0 - 2 * kp), 7);
 		meterRect[1] = QRect(x0 + kp, 15, std::max(10, x1 - x0 - 2 * kp), 7);
 		faderRect = QRect(x0, 22, std::max(20, x1 - x0), 20);
 		scaleRect = QRect(x0, 42, std::max(20, x1 - x0), 11);
 		readoutRect = QRect(x1 + 10, cy - 10, 58, 20);
 		placeKey(readoutRect.right() + 11, cy - 11);
+		fxRect = fx ? QRect(readoutRect.right() + 11 + 58 + 10, cy - 11, 58, 22) : QRect();
+		if (fx)
+			placeFx(fxRect.left(), fxRect.top());
 	}
 }
 

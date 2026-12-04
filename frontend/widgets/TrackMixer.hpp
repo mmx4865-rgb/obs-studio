@@ -55,6 +55,17 @@ void RemoveFromBus(obs_source_t *source);
 /* a new empty bus track (a Bus Return), added to the current scene */
 OBSSource CreateBusTrack(const QString &name);
 
+/* MASTER bus: a Bus Return on output channel kMasterChannel (always in the mix, whatever the
+ * scene). Tracks with "Master send" go through it - and its FX - instead of straight to the
+ * output tracks; the others go out directly, as before. */
+constexpr uint32_t kMasterChannel = 7;
+bool IsMaster(obs_source_t *source);
+OBSSource Master();       /* null if not created yet */
+OBSSource EnsureMaster(); /* find (loaded collection) or create, and put it on its channel */
+bool MasterSend(obs_source_t *source);
+/* false if not possible (the track is in a bus: the bus decides) */
+bool SetMasterSend(obs_source_t *source, bool on);
+
 /* open the filters window of `source` with `filter` selected (null: just open it); addFx: also pop
  * up the "add audio filter" menu */
 void OpenFx(obs_source_t *source, obs_source_t *filter, bool addFx = false);
@@ -95,6 +106,7 @@ public:
 private:
 	explicit TrackRouteDialog(obs_source_t *source, QWidget *parent);
 	OBSWeakSource weak;
+	class QCheckBox *masterSend = nullptr;
 	QVBoxLayout *sendsBox = nullptr;
 	QVBoxLayout *recvBox = nullptr;
 	std::vector<OBSSignal> sigs;
