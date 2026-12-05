@@ -25,9 +25,11 @@
 #include <QLabel>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSlider>
+#include <QThread>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -423,6 +425,7 @@ bool SetMasterSend(obs_source_t *source, bool on)
 #define P_BYPASS "fx_bypass"
 #define P_BYPASS_LIST "fx_bypass_list"
 #define P_BYPASS_CHILDREN "fx_bypass_children"
+#define P_BYPASS_OWNER "fx_bypass_owner" /* uuid of the bus that made the record */
 
 bool IsBus(obs_source_t *source)
 {
@@ -508,20 +511,95 @@ static OBSSource filter_by_uuid(obs_source_t *parent, const char *uuid)
 static void set_fx_bypass(obs_source_t *bus, bool on, bool withChildren, bool save);
 
 /* a bypassed bus removed: its tracks' FX must not stay off with nobody to turn them back on */
-static void bus_removed(void *, calldata_t *cd)
+static void bus_removed(void *removed, calldata_t *cd)
 {
 	obs_source_t *src = static_cast<obs_source_t *>(calldata_ptr(cd, "source"));
 	if (!IsBus(src) || !FxBypassed(src))
 		return;
 	/* the whole collection is being cleared (closing, switching, loading): the bypass stays
 	 * saved as it is */
-	OBSBasic *m = OBSBasic::Get();
-	if (!m || m->SavingDisabled())
+	OBSBasic *main = OBSBasic::Get();
+	if (!main || main->SavingDisabled())
 		return;
+	if (removed && QThread::currentThread() != main->thread()) {
+		/* removed by a script / websocket: the UI may read the bus's settings right now, so
+		 * restore on the UI thread (the reference keeps the bus alive until then) */
+		OBSSourceAutoRelease ref = obs_source_get_ref(src);
+		if (!ref)
+			return;
+		OBSSource keep(ref.Get());
+		QTimer::singleShot(0, main, [main, keep] {
+			if (main->SavingDisabled())
+				return;
+			set_fx_bypass(keep, false, false, false);
+			main->SaveProject();
+		});
+		return;
+	}
+	/* source_destroy runs on libobs' destroy thread, when nothing else can reach the bus */
 	set_fx_bypass(src, false, false, false);
-	/* may run outside the UI thread (last reference released): save from there */
-	if (OBSBasic *main = OBSBasic::Get())
-		QTimer::singleShot(0, main, [main] { main->SaveProject(); });
+	QTimer::singleShot(0, main, [main] { main->SaveProject(); });
+}
+
+void CheckFxBypass(obs_source_t *bus)
+{
+	if (!IsBus(bus) || !FxBypassed(bus))
+		return;
+	OBSDataAutoRelease priv = obs_source_get_private_settings(bus);
+	OBSDataArrayAutoRelease list = obs_data_get_array(priv, P_BYPASS_LIST);
+	const size_t n = list ? obs_data_array_count(list) : 0;
+	const char *owner = obs_data_get_string(priv, P_BYPASS_OWNER);
+	const char *self = obs_source_get_uuid(bus);
+	if (*owner && self && strcmp(owner, self) != 0) {
+		/* a copy of a bypassed bus (paste / duplicate): the record names the original's FX.
+		 * The copy is not bypassed: turn its own copied FX back on (matched by name) */
+		int restored = 0;
+		for (size_t i = 0; i < n; i++) {
+			OBSDataAutoRelease item = obs_data_array_item(list, i);
+			if (strcmp(obs_data_get_string(item, "src"), owner) != 0)
+				continue; /* the original's tracks: not the copy's business */
+			OBSSourceAutoRelease orig = obs_get_source_by_uuid(owner);
+			OBSSource of = orig ? filter_by_uuid(orig, obs_data_get_string(item, "fx")) : OBSSource();
+			if (!of)
+				continue;
+			OBSSourceAutoRelease mine = obs_source_get_filter_by_name(bus, obs_source_get_name(of));
+			if (mine && !obs_source_enabled(mine)) {
+				obs_source_set_enabled(mine, true);
+				restored++;
+			}
+		}
+		obs_data_erase(priv, P_BYPASS_LIST);
+		obs_data_erase(priv, P_BYPASS_CHILDREN);
+		obs_data_erase(priv, P_BYPASS_OWNER);
+		obs_data_set_bool(priv, P_BYPASS, false);
+		blog(LOG_INFO, "[track] '%s' is a copy of a bypassed bus: not bypassed, %d FX back on",
+		     obs_source_get_name(bus), restored);
+		return;
+	}
+	if (!n)
+		return;
+	/* drop entries whose FX is on again (turned on by hand, or the bus came back by undo after
+	 * its deletion turned them on): ending the bypass must not touch them */
+	OBSDataArrayAutoRelease kept = obs_data_array_create();
+	for (size_t i = 0; i < n; i++) {
+		OBSDataAutoRelease item = obs_data_array_item(list, i);
+		OBSSourceAutoRelease t = obs_get_source_by_uuid(obs_data_get_string(item, "src"));
+		OBSSource f = t ? filter_by_uuid(t, obs_data_get_string(item, "fx")) : OBSSource();
+		if (f && !obs_source_enabled(f))
+			obs_data_array_push_back(kept, item);
+	}
+	const size_t left = obs_data_array_count(kept);
+	if (left == n)
+		return;
+	if (left) {
+		obs_data_set_array(priv, P_BYPASS_LIST, kept);
+		return;
+	}
+	obs_data_erase(priv, P_BYPASS_LIST);
+	obs_data_erase(priv, P_BYPASS_CHILDREN);
+	obs_data_erase(priv, P_BYPASS_OWNER);
+	obs_data_set_bool(priv, P_BYPASS, false);
+	blog(LOG_INFO, "[track] FX bypass of bus '%s' ended: its FX are all on again", obs_source_get_name(bus));
 }
 
 void WatchBypassedBuses()
@@ -531,12 +609,14 @@ void WatchBypassedBuses()
 		return;
 	connected = true;
 	/* removed from the source list, or destroyed (its last scene item deleted) */
-	signal_handler_connect(obs_get_signal_handler(), "source_remove", bus_removed, nullptr);
+	static int removed = 1;
+	signal_handler_connect(obs_get_signal_handler(), "source_remove", bus_removed, &removed);
 	signal_handler_connect(obs_get_signal_handler(), "source_destroy", bus_removed, nullptr);
 }
 
 void SetFxBypass(obs_source_t *bus, bool on, bool withChildren)
 {
+	CheckFxBypass(bus);
 	set_fx_bypass(bus, on, withChildren, true);
 }
 
@@ -563,6 +643,7 @@ static void set_fx_bypass(obs_source_t *bus, bool on, bool withChildren, bool sa
 		}
 		obs_data_set_array(priv, P_BYPASS_LIST, list);
 		obs_data_set_bool(priv, P_BYPASS_CHILDREN, withChildren);
+		obs_data_set_string(priv, P_BYPASS_OWNER, obs_source_get_uuid(bus));
 		obs_data_set_bool(priv, P_BYPASS, true);
 	} else {
 		OBSDataArrayAutoRelease list = obs_data_get_array(priv, P_BYPASS_LIST);
@@ -580,6 +661,7 @@ static void set_fx_bypass(obs_source_t *bus, bool on, bool withChildren, bool sa
 		}
 		obs_data_erase(priv, P_BYPASS_LIST);
 		obs_data_erase(priv, P_BYPASS_CHILDREN);
+		obs_data_erase(priv, P_BYPASS_OWNER);
 		obs_data_set_bool(priv, P_BYPASS, false);
 	}
 	blog(LOG_INFO, "[track] FX bypass of bus '%s' %s%s: %d FX turned %s", obs_source_get_name(bus),
@@ -877,6 +959,7 @@ QAbstractButton *TrackFxBox::MakeBypassKey(obs_source_t *src)
 {
 	if (!Track::IsBus(src))
 		return nullptr;
+	Track::CheckFxBypass(src); /* a copy, an undo, or FX turned on by hand */
 	const bool on = Track::FxBypassed(src);
 	auto *b = new FxSlot(on ? FxSlot::BypassOn : FxSlot::BypassOff, this);
 	b->setText(QStringLiteral("BYP"));
@@ -885,7 +968,11 @@ QAbstractButton *TrackFxBox::MakeBypassKey(obs_source_t *src)
 				   .arg(Track::FxBypassedCount(src))
 			 : QTStr("Track.BypassOffTip"));
 	fxSlots.push_back(b); /* deleted with the slots on the next rebuild */
-	auto refresh = [this] { QMetaObject::invokeMethod(this, "Rebuild", Qt::QueuedConnection); };
+	/* QPointer: the strip may be gone after a context menu's own event loop */
+	auto refresh = [self = QPointer<TrackFxBox>(this)] {
+		if (self)
+			QMetaObject::invokeMethod(self, "Rebuild", Qt::QueuedConnection);
+	};
 	connect(b, &QAbstractButton::clicked, this, [this, refresh] {
 		OBSSourceAutoRelease s = OBSGetStrongRef(weak);
 		if (!s)
@@ -895,7 +982,7 @@ QAbstractButton *TrackFxBox::MakeBypassKey(obs_source_t *src)
 	});
 	b->setContextMenuPolicy(Qt::CustomContextMenu);
 	connect(b, &QWidget::customContextMenuRequested, this, [this, b, refresh] {
-		OBSSourceAutoRelease s = OBSGetStrongRef(weak);
+		OBSSourceAutoRelease s = OBSGetStrongRef(weak); /* before the menu: `this` is alive here */
 		if (!s)
 			return;
 		OBSSource src(s.Get());

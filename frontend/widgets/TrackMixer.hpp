@@ -76,6 +76,8 @@ bool FxBypassed(obs_source_t *bus);
 int FxBypassedCount(obs_source_t *bus);
 bool FxBypassChildren(obs_source_t *bus);
 void SetFxBypass(obs_source_t *bus, bool on, bool withChildren = true);
+/* fix a bus's bypass record that no longer matches (a pasted copy, an undo, FX on again) */
+void CheckFxBypass(obs_source_t *bus);
 /* once: a bypassed bus that is removed turns its FX back on first */
 void WatchBypassedBuses();
 
