@@ -423,9 +423,18 @@ static struct obs_audio_data *ec_filter_audio(void *data, struct obs_audio_data 
 		ec->in_ts = audio->timestamp - (uint64_t)(ec->in_fifo.size / sizeof(float)) * 1000000000ULL / ec->rate;
 		ec->in_ts_set = true;
 	}
-	for (size_t i = 0; i < n; i++) {
-		const float v = (l == r) ? l[i] : 0.5f * (l[i] + r[i]);
-		deque_push_back(&ec->in_fifo, &v, sizeof(float));
+	if (l == r) {
+		deque_push_back(&ec->in_fifo, l, n * sizeof(float));
+	} else {
+		/* downmix in small blocks: one deque push per block, not one per sample */
+		float mono[256];
+		for (size_t i = 0; i < n;) {
+			const size_t m = n - i < 256 ? n - i : 256;
+			for (size_t k = 0; k < m; k++)
+				mono[k] = 0.5f * (l[i + k] + r[i + k]);
+			deque_push_back(&ec->in_fifo, mono, m * sizeof(float));
+			i += m;
+		}
 	}
 
 	const uint64_t wait_bytes = (uint64_t)ec->rate * WAIT_MS / 1000 * sizeof(float);

@@ -289,7 +289,10 @@ static void *vx_thread(void *data)
 				obs_source_output_audio(s->source, &a);
 			}
 		}
-		os_sleepto_ns(start_ns + util_mul_div64(produced + rate / 200, 1000000000ULL, rate));
+		/* _fast: on Windows os_sleepto_ns spins (YieldProcessor) for the last millisecond of
+		 * every wait - 20-40 % of a core at this 5 ms pace. Waking a little late is harmless:
+		 * the timestamps come from the sample count and the next pass catches up. */
+		os_sleepto_ns_fast(start_ns + util_mul_div64(produced + rate / 200, 1000000000ULL, rate));
 	}
 	bfree(planes[0]);
 	bfree(planes[1]);

@@ -650,7 +650,6 @@ MasterStrip::MasterStrip(QWidget *parent) : QWidget(parent)
 	setToolTip(QTStr("Console.MasterTip"));
 	timer.setInterval(16);
 	connect(&timer, &QTimer::timeout, this, &MasterStrip::Tick);
-	timer.start();
 	connect(ConsoleBus::Get(), &ConsoleBus::ZoomChanged, this, &MasterStrip::ApplyZoom);
 	SetOrientation(Qt::Vertical);
 }
@@ -819,6 +818,23 @@ void MasterStrip::Save()
 
 static constexpr double kMeterDecayFast = 23.53; /* dB/s, OBS "Fast" meter decay */
 
+/* the 60 Hz meter timer runs only while the strip is shown (mixer dock closed or another
+ * layout: nothing to animate) */
+void MasterStrip::showEvent(QShowEvent *e)
+{
+	QWidget::showEvent(e);
+	lastTick = 0;
+	fxPoll = busPoll = 29; /* catch up at once on what changed while hidden */
+	decayPoll = 0;
+	timer.start();
+}
+
+void MasterStrip::hideEvent(QHideEvent *e)
+{
+	QWidget::hideEvent(e);
+	timer.stop();
+}
+
 void MasterStrip::Tick()
 {
 	if (fxProvider && ++fxPoll >= 30) { /* ~0.5 s: FX added, removed or switched elsewhere */
@@ -842,9 +858,13 @@ void MasterStrip::Tick()
 	lastTick = now;
 	/* same ballistics as the channel meters: rise at once, fall at the decay rate set in
 	 * Settings > Audio (Fast by default) */
-	OBSBasic *main = OBSBasic::Get();
-	const double rate = main && main->Config() ? config_get_double(main->Config(), "Audio", "MeterDecayRate")
+	if (decayPoll-- <= 0) { /* not every frame: a config read takes a lock and parses */
+		decayPoll = 30;
+		OBSBasic *main = OBSBasic::Get();
+		decayRate = main && main->Config() ? config_get_double(main->Config(), "Audio", "MeterDecayRate")
 						   : kMeterDecayFast;
+	}
+	const double rate = decayRate;
 	const float decay = float((rate > 0.0 ? rate : kMeterDecayFast) * dt);
 	for (int c = 0; c < 2; c++) {
 		if (!std::isfinite(level[c]))

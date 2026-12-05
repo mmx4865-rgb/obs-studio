@@ -186,6 +186,8 @@ signals:
 	void FxClicked();
 
 protected:
+	void showEvent(QShowEvent *) override;
+	void hideEvent(QHideEvent *) override;
 	void paintEvent(QPaintEvent *) override;
 	void resizeEvent(QResizeEvent *) override;
 	void mousePressEvent(QMouseEvent *) override;
@@ -212,6 +214,8 @@ private:
 	obs_volmeter_t *busMeter = nullptr;
 	std::atomic<float> busPeak[2] = {-1.0f, -1.0f}; /* linear; -1 = nothing new */
 	int busPoll = 0;
+	double decayRate = 0.0; /* Settings > Audio meter decay, re-read every ~0.5 s */
+	int decayPoll = 0;
 	void AttachBus();
 	void SyncFromBus();
 	static void BusMeterCallback(void *param, const float magnitude[MAX_AUDIO_CHANNELS],

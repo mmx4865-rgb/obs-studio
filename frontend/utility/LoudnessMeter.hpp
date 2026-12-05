@@ -74,10 +74,12 @@ private:
 		double sum = 0.0; /* sum of squares in the current 100 ms sub-block */
 		std::vector<float> hist; /* true peak interpolator: 2 * taps, newest written twice */
 		int histPos = 0;
+		/* samples in a row too small to beat the current true peak (see Oversampled) */
+		int quietRun = 0;
 	};
 
 	void SubBlockDone(); /* audio thread, under the lock */
-	float Oversampled(Channel &ch, float x);
+	float Oversampled(Channel &ch, float x, float bound);
 
 	std::mutex mutex;
 
@@ -92,6 +94,9 @@ private:
 	int factor = 4; /* oversampling, 1 = sample peak */
 	int taps = 0;   /* per phase */
 	std::vector<float> coeffs; /* phase-major: coeffs[p * taps + k] */
+	std::vector<float> coeffs4; /* factor 4, tap-major: coeffs4[k * 4 + p] (4 phases at once, SIMD) */
+	float firGain = 1.0f;      /* max over phases of sum |coeff|: |output| <= firGain * max |input| */
+	float lastBound = 0.0f;    /* audio thread: the true peak bound of the previous block */
 
 	/* shared (under the lock) */
 	size_t subSinceReset = 0;

@@ -96,6 +96,22 @@ void LoudnessMeter::Configure(uint32_t sampleRate, const std::vector<double> &we
 	} else {
 		coeffs[0] = 1.0f;
 	}
+	firGain = 0.0f;
+	for (int p = 0; p < factor; p++) {
+		float g = 0.0f;
+		for (int k = 0; k < taps; k++)
+			g += std::fabs(coeffs[(size_t)p * taps + k]);
+		firGain = std::max(firGain, g);
+	}
+	firGain *= 1.001f; /* float rounding margin */
+	coeffs4.clear();
+	if (factor == 4) {
+		coeffs4.resize((size_t)taps * 4);
+		for (int k = 0; k < taps; k++)
+			for (int p = 0; p < 4; p++)
+				coeffs4[(size_t)k * 4 + p] = coeffs[(size_t)p * taps + k];
+	}
+	lastBound = 0.0f;
 
 	chans.assign(weights.size(), Channel());
 	for (size_t c = 0; c < weights.size(); c++) {
@@ -130,15 +146,35 @@ void LoudnessMeter::Reset()
 	resetUi = true;
 }
 
-float LoudnessMeter::Oversampled(Channel &ch, float x)
+/* `bound`: the true peak found so far (it only matters whether the result beats it). While the
+ * last `taps` inputs were all at most bound / firGain, no interpolated value can exceed bound,
+ * so the filter is skipped - the measured peak is exactly the same, at a fraction of the cost
+ * (most audio sits well below its own peaks). */
+float LoudnessMeter::Oversampled(Channel &ch, float x, float bound)
 {
 	if (factor == 1)
 		return std::fabs(x);
 	ch.histPos = ch.histPos + 1 == taps ? 0 : ch.histPos + 1;
 	ch.hist[ch.histPos] = x;
 	ch.hist[ch.histPos + taps] = x;
+	if (std::fabs(x) * firGain > bound)
+		ch.quietRun = 0;
+	else if (++ch.quietRun >= taps)
+		return 0.0f;
 	/* newest first: hist[histPos + taps - k] for k = 0 .. taps-1 */
 	const float *newest = ch.hist.data() + ch.histPos + taps;
+	if (factor == 4) {
+		/* the 4 phases side by side: independent lanes, so the compiler vectorizes this
+		 * without reordering any sum (results identical to the loop below) */
+		float y[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+		const float *c = coeffs4.data();
+		for (int k = 0; k < taps; k++, c += 4) {
+			const float h = newest[-k];
+			for (int p = 0; p < 4; p++)
+				y[p] += c[p] * h;
+		}
+		return std::max(std::max(std::fabs(y[0]), std::fabs(y[1])), std::max(std::fabs(y[2]), std::fabs(y[3])));
+	}
 	float m = 0.0f;
 	for (int p = 0; p < factor; p++) {
 		const float *c = coeffs.data() + (size_t)p * taps;
@@ -159,6 +195,12 @@ void LoudnessMeter::Process(const float *const *planes, size_t frames)
 	const size_t nch = chans.size();
 	size_t done = 0;
 	float pk = 0.0f;
+	/* the bound only grows within a block; after Read() reset the peak it starts lower, and
+	 * what counted as quiet before must be checked again */
+	const float bound0 = (float)peak;
+	if (bound0 < lastBound)
+		for (Channel &ch : chans)
+			ch.quietRun = 0;
 	while (done < frames) {
 		const size_t n = std::min(frames - done, subLen - subPos);
 		for (size_t c = 0; c < nch; c++) {
@@ -169,7 +211,7 @@ void LoudnessMeter::Process(const float *const *planes, size_t frames)
 				float x = in[i];
 				if (!std::isfinite(x))
 					x = 0.0f;
-				pk = std::max(pk, Oversampled(ch, x));
+				pk = std::max(pk, Oversampled(ch, x, std::max(pk, bound0)));
 				if (ch.weight > 0.0) {
 					const double y = ch.highpass.Run(ch.shelf.Run(x));
 					sum += y * y;
@@ -186,6 +228,7 @@ void LoudnessMeter::Process(const float *const *planes, size_t frames)
 	}
 	peak = std::max(peak, (double)pk);
 	peakMax = std::max(peakMax, (double)pk);
+	lastBound = (float)peak;
 }
 
 void LoudnessMeter::SubBlockDone()

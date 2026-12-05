@@ -351,10 +351,10 @@ WASAPISource::WASAPISource(obs_data_t *settings, obs_source_t *source_, SourceTy
 	  sampleReady(this),
 	  restart(this)
 {
-	if (type == SourceType::Input) {
-		direct = std::make_unique<DirectMonitor>(source);
+	/* direct monitoring was removed from the properties (UpdateSettings forces it off): no
+	 * DirectMonitor, so no capture callback and no bus_send_tap copy per block for nothing */
+	if (type == SourceType::Input)
 		MigrateRemovedOptions(settings);
-	}
 	mmdevapi_module = LoadLibrary(L"Mmdevapi");
 	if (mmdevapi_module) {
 		activate_audio_interface_async =
