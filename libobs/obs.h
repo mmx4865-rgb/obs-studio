@@ -1147,6 +1147,18 @@ EXPORT void obs_source_set_balance_value(obs_source_t *source, float balance);
 /** Gets the balance value for a stereo audio source */
 EXPORT float obs_source_get_balance_value(const obs_source_t *source);
 
+/** StudioPulse: input channels of an audio source (applied to its audio as it comes in, before
+ * balance, filters and sends). Mono modes give the same signal on both front channels:
+ * like a mono input on a DAW track (no FX: centred mono; a stereo FX makes it stereo). */
+enum obs_input_channels {
+	OBS_INPUT_CHANNELS_STEREO = 0,     /* as the source delivers it */
+	OBS_INPUT_CHANNELS_MONO_LEFT = 1,  /* input 1 (left) on both channels, same level */
+	OBS_INPUT_CHANNELS_MONO_RIGHT = 2, /* input 2 (right) on both channels, same level */
+	OBS_INPUT_CHANNELS_MONO_SUM = 3,   /* (1 + 2) / 2 on both channels */
+};
+EXPORT void obs_source_set_input_channels(obs_source_t *source, enum obs_input_channels mode);
+EXPORT enum obs_input_channels obs_source_get_input_channels(const obs_source_t *source);
+
 /** Sets the audio sync offset (in nanoseconds) for a source */
 EXPORT void obs_source_set_sync_offset(obs_source_t *source, int64_t offset);
 

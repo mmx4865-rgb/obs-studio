@@ -1103,6 +1103,34 @@ TrackRouteDialog::TrackRouteDialog(obs_source_t *source, QWidget *parent)
 
 	auto *main = new QVBoxLayout(this);
 
+	/* ---- input channels (sources whose audio comes in through libobs: not scenes, not MASTER) ---- */
+	const uint32_t oflags = obs_source_get_output_flags(source);
+	if ((oflags & OBS_SOURCE_AUDIO) && !(oflags & OBS_SOURCE_COMPOSITE) && !Track::IsMaster(source)) {
+		auto *inBox = new QGroupBox(QTStr("Track.Input"));
+		auto *ig = new QGridLayout(inBox);
+		ig->addWidget(new QLabel(QTStr("Track.InputChannels")), 0, 0);
+		auto *chans = new QComboBox;
+		chans->addItem(QTStr("Track.InputStereo"), (int)OBS_INPUT_CHANNELS_STEREO);
+		chans->addItem(QTStr("Track.InputMonoLeft"), (int)OBS_INPUT_CHANNELS_MONO_LEFT);
+		chans->addItem(QTStr("Track.InputMonoRight"), (int)OBS_INPUT_CHANNELS_MONO_RIGHT);
+		chans->addItem(QTStr("Track.InputMonoSum"), (int)OBS_INPUT_CHANNELS_MONO_SUM);
+		chans->setCurrentIndex(std::max(0, chans->findData((int)obs_source_get_input_channels(source))));
+		connect(chans, &QComboBox::currentIndexChanged, this, [this, chans](int) {
+			OBSSourceAutoRelease s = OBSGetStrongRef(weak);
+			if (!s)
+				return;
+			const auto mode = (obs_input_channels)chans->currentData().toInt();
+			obs_source_set_input_channels(s, mode);
+			blog(LOG_INFO, "[track] '%s' input channels: %d", obs_source_get_name(s), (int)mode);
+			if (OBSBasic *mw = OBSBasic::Get())
+				mw->SaveProject();
+		});
+		ig->addWidget(chans, 0, 1);
+		ig->addWidget(section_note(QTStr("Track.InputNote")), 1, 0, 1, 2);
+		ig->setColumnStretch(1, 1);
+		main->addWidget(inBox);
+	}
+
 	/* ---- output: master tracks 1-6, pan, monitoring ---- */
 	auto *outBox = new QGroupBox(QTStr("Track.Output"));
 	auto *og = new QGridLayout(outBox);

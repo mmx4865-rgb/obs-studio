@@ -26,6 +26,7 @@ private:
 	std::vector<OBSSignal> sigs;
 	TapeLabel *nameLabel;
 	QLabel *numberLabel = nullptr; /* channel number 01, 02, ... */
+	QLabel *inputBadge = nullptr;  /* M1 / M2 / M+: mono input */
 	LampKey *muteKey = nullptr;
 	LampKey *soloKey = nullptr;
 	QLabel *volLabel;
@@ -84,6 +85,7 @@ private:
 	void EmitConfigClicked();
 
 private slots:
+	void UpdateInputBadge();
 	void VolumeChanged();
 	void VolumeMuted(bool muted);
 	void MixersOrMonitoringChanged();

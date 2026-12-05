@@ -94,6 +94,7 @@ static const char *source_signals[] = {
 	"void update_flags(ptr source, int flags)",
 	"void audio_sync(ptr source, int out int offset)",
 	"void audio_balance(ptr source, in out float balance)",
+	"void input_channels(ptr source, int mode)",
 	"void audio_mixers(ptr source, in out int mixers)",
 	"void audio_monitoring(ptr source, int type)",
 	"void audio_activate(ptr source)",
@@ -563,6 +564,7 @@ obs_source_t *obs_source_duplicate(obs_source_t *source, const char *new_name, b
 	new_source->volume = source->volume;
 	new_source->muted = source->muted;
 	new_source->flags = source->flags;
+	os_atomic_set_long(&new_source->input_channels, os_atomic_load_long(&source->input_channels));
 
 	obs_data_apply(new_source->private_settings, source->private_settings);
 
@@ -3875,6 +3877,34 @@ static void downmix_to_mono_planar(struct obs_source *source, uint32_t frames)
 	}
 }
 
+/* StudioPulse: one input channel (or both, averaged) on both front channels, at the same level */
+static void apply_input_channels(struct obs_source *source, uint32_t frames)
+{
+	const long mode = os_atomic_load_long(&source->input_channels);
+	if (mode == OBS_INPUT_CHANNELS_STEREO)
+		return;
+	float **data = (float **)source->audio_data.data;
+	if (!data[0] || !data[1])
+		return;
+	switch (mode) {
+	case OBS_INPUT_CHANNELS_MONO_LEFT:
+		memcpy(data[1], data[0], frames * sizeof(float));
+		break;
+	case OBS_INPUT_CHANNELS_MONO_RIGHT:
+		memcpy(data[0], data[1], frames * sizeof(float));
+		break;
+	case OBS_INPUT_CHANNELS_MONO_SUM:
+		for (uint32_t i = 0; i < frames; i++) {
+			const float m = 0.5f * (data[0][i] + data[1][i]);
+			data[0][i] = m;
+			data[1][i] = m;
+		}
+		break;
+	default:
+		break;
+	}
+}
+
 static void process_audio_balancing(struct obs_source *source, uint32_t frames, float balance,
 				    enum obs_balance_type type)
 {
@@ -3931,6 +3961,10 @@ static void process_audio(obs_source_t *source, const struct obs_source_audio *a
 	}
 
 	mono_output = audio_output_get_channels(obs->audio.audio) == 1;
+
+	/* before balance: a mono input can still be panned */
+	if (!mono_output)
+		apply_input_channels(source, frames);
 
 	if (!mono_output && source->sample_info.speakers == SPEAKERS_STEREO &&
 	    (source->balance > 0.51f || source->balance < 0.49f)) {
@@ -5641,6 +5675,30 @@ void obs_source_set_balance_value(obs_source_t *source, float balance)
 float obs_source_get_balance_value(const obs_source_t *source)
 {
 	return obs_source_valid(source, "obs_source_get_balance_value") ? source->balance : 0.5f;
+}
+
+void obs_source_set_input_channels(obs_source_t *source, enum obs_input_channels mode)
+{
+	if (!obs_source_valid(source, "obs_source_set_input_channels"))
+		return;
+	if (mode < OBS_INPUT_CHANNELS_STEREO || mode > OBS_INPUT_CHANNELS_MONO_SUM)
+		mode = OBS_INPUT_CHANNELS_STEREO;
+	if (os_atomic_set_long(&source->input_channels, (long)mode) == (long)mode)
+		return;
+
+	struct calldata data;
+	uint8_t stack[128];
+	calldata_init_fixed(&data, stack, sizeof(stack));
+	calldata_set_ptr(&data, "source", source);
+	calldata_set_int(&data, "mode", (long long)mode);
+	signal_handler_signal(source->context.signals, "input_channels", &data);
+}
+
+enum obs_input_channels obs_source_get_input_channels(const obs_source_t *source)
+{
+	return obs_source_valid(source, "obs_source_get_input_channels")
+		       ? (enum obs_input_channels)os_atomic_load_long(&source->input_channels)
+		       : OBS_INPUT_CHANNELS_STEREO;
 }
 
 void obs_source_set_audio_active(obs_source_t *source, bool active)

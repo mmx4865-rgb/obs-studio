@@ -2291,6 +2291,7 @@ static obs_source_t *obs_load_source_type(obs_data_t *source_data, bool is_priva
 	obs_data_set_default_double(source_data, "balance", 0.5);
 	balance = obs_data_get_double(source_data, "balance");
 	obs_source_set_balance_value(source, (float)balance);
+	obs_source_set_input_channels(source, (enum obs_input_channels)obs_data_get_int(source_data, "input_channels"));
 
 	sync = obs_data_get_int(source_data, "sync");
 	obs_source_set_sync_offset(source, sync);
@@ -2466,6 +2467,10 @@ obs_data_t *obs_save_source(obs_source_t *source)
 	obs_data_set_int(source_data, "flags", flags);
 	obs_data_set_double(source_data, "volume", volume);
 	obs_data_set_double(source_data, "balance", balance);
+	if (obs_source_get_input_channels(source) != OBS_INPUT_CHANNELS_STEREO)
+		obs_data_set_int(source_data, "input_channels", (long long)obs_source_get_input_channels(source));
+	else
+		obs_data_erase(source_data, "input_channels");
 	obs_data_set_bool(source_data, "enabled", enabled);
 	obs_data_set_bool(source_data, "muted", muted);
 	obs_data_set_bool(source_data, "push-to-mute", push_to_mute);

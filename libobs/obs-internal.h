@@ -852,6 +852,7 @@ struct obs_source {
 	int64_t sync_offset;
 	int64_t last_sync_offset;
 	float balance;
+	volatile long input_channels; /* enum obs_input_channels */
 
 	/* async video data */
 	gs_texture_t *async_textures[MAX_AV_PLANES];

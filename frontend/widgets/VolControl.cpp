@@ -310,6 +310,11 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 	numberLabel->setStyleSheet("QLabel { color: #8a949a; background: transparent; }");
 	numberLabel->setToolTip(QTStr("Track.NumberTip"));
 	numberLabel->setAlignment(Qt::AlignCenter);
+	/* mono input badge (M1 / M2 / M+), shown when the track's input is not stereo */
+	inputBadge = new QLabel;
+	inputBadge->setAlignment(Qt::AlignCenter);
+	inputBadge->setStyleSheet("QLabel { color: #f8ac3d; background: transparent; }");
+	inputBadge->setVisible(false);
 
 	setAcceptDrops(true);
 
@@ -376,6 +381,7 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 		foot->addStretch(1);
 		foot->addWidget(folderKey);
 		foot->addWidget(numberLabel);
+		foot->addWidget(inputBadge);
 		foot->addStretch(1);
 		mainLayout->addLayout(foot);
 
@@ -411,6 +417,7 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 		numCol->setSpacing(0);
 		numCol->addWidget(folderKey);
 		numCol->addWidget(numberLabel);
+		numCol->addWidget(inputBadge);
 		row->addLayout(numCol);
 		auto *nameCol = new QVBoxLayout;
 		nameCol->setContentsMargins(0, 0, 0, 0);
@@ -486,6 +493,13 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 	};
 	sigs.emplace_back(obs_source_get_signal_handler(source), "deactivate", dropSolo, this);
 	sigs.emplace_back(obs_source_get_signal_handler(source), "remove", dropSolo, this);
+	sigs.emplace_back(
+		obs_source_get_signal_handler(source), "input_channels",
+		[](void *data, calldata_t *) {
+			QMetaObject::invokeMethod(static_cast<VolControl *>(data), "UpdateInputBadge",
+						  Qt::QueuedConnection);
+		},
+		this);
 	sigs.emplace_back(obs_source_get_signal_handler(source), "filter_add", OBSFiltersChanged, this);
 	sigs.emplace_back(obs_source_get_signal_handler(source), "filter_remove", OBSFiltersChanged, this);
 	sigs.emplace_back(obs_source_get_signal_handler(source), "reorder_filters", OBSFiltersChanged, this);
@@ -501,6 +515,7 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 	UpdateMonitorButton();
 	RebuildBusSends();
 	UpdateRouteKey();
+	UpdateInputBadge();
 }
 
 void VolControl::UpdateMonitorButton()
@@ -672,6 +687,7 @@ void VolControl::ApplyZoom()
 					   .arg(std::max(7, Zi(11))));
 	folderKey->setFixedSize(Zi(14), Zi(14));
 	folderKey->setFont(Console::LabelFont(11 * z, 700));
+	inputBadge->setFont(Console::LabelFont(9 * z, 700));
 	fxBox->ApplyZoom();
 	volMeter->setFixedWidth(Zi(12));
 	slider->setFixedWidth(Zi(34));
@@ -989,6 +1005,19 @@ void VolControl::refreshColors()
 	volMeter->setForegroundNominalColor(volMeter->getForegroundNominalColor());
 	volMeter->setForegroundWarningColor(volMeter->getForegroundWarningColor());
 	volMeter->setForegroundErrorColor(volMeter->getForegroundErrorColor());
+}
+
+void VolControl::UpdateInputBadge()
+{
+	if (!inputBadge)
+		return;
+	const enum obs_input_channels mode = obs_source_get_input_channels(source);
+	static const char *const text[] = {"", "M1", "M2", "M+"};
+	static const char *const tip[] = {"", "Track.InputMonoLeft", "Track.InputMonoRight", "Track.InputMonoSum"};
+	const int i = (int)mode >= 0 && (int)mode <= 3 ? (int)mode : 0;
+	inputBadge->setText(text[i]);
+	inputBadge->setToolTip(i ? QTStr("Track.InputBadgeTip").arg(QTStr(tip[i])) : QString());
+	inputBadge->setVisible(i != 0);
 }
 
 void VolControl::UpdateRouteKey()
