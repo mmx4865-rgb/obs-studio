@@ -10,23 +10,27 @@
 #include <obs-module.h>
 #include <util/platform.h>
 #include <util/threading.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
 
-/* Same as OBS_DECLARE_MODULE(), but reports libobs 30.0 instead of the libobs it is built with:
- * libobs (and PRISM Live Studio, whose engine is 31.0) refuses modules built with a NEWER libobs.
- * This module uses only API that exists unchanged since libobs 30.0 (struct obs_source_info has
- * the same layout there; later versions only append fields), so the same DLL also loads in a
- * regular OBS Studio 30-33 and in PRISM Live Studio. */
+/* Same as OBS_DECLARE_MODULE(), but reports libobs 25.0 instead of the libobs it is built with, so
+ * the same DLL loads in every OBS Studio from 25.0 to 33 and later, and in PRISM Live Studio:
+ * - OBS 32+ refuse modules built with a NEWER libobs (OBS 25-31 do not check the version).
+ * - OBS before 30 refuse an obs_source_info larger than theirs: it is registered with the 25.0
+ *   size (see obs_module_load; later versions only appended fields, which this source leaves 0).
+ * - API newer than 25.0 (os_sleepto_ns_fast, obs_property_text_set_info_word_wrap, OBS_TEXT_INFO)
+ *   is looked up in the running libobs and skipped / replaced when it is not there. */
 static obs_module_t *obs_module_pointer;
 MODULE_EXPORT void obs_module_set_pointer(obs_module_t *module);
 void obs_module_set_pointer(obs_module_t *module)
@@ -40,9 +44,37 @@ obs_module_t *obs_current_module(void)
 MODULE_EXPORT uint32_t obs_module_ver(void);
 uint32_t obs_module_ver(void)
 {
-	return MAKE_SEMANTIC_VERSION(30, 0, 0);
+	return MAKE_SEMANTIC_VERSION(25, 0, 0);
 }
 OBS_MODULE_USE_DEFAULT_LOCALE("obs-voxdsp", "en-US")
+
+/* libobs functions newer than 25.0, resolved in the running libobs (NULL when it is older) */
+typedef bool (*sleepto_fn)(uint64_t time_target);
+typedef void (*word_wrap_fn)(obs_property_t *p, bool word_wrap);
+static sleepto_fn host_sleepto_fast;
+static word_wrap_fn host_text_word_wrap;
+
+static void *host_symbol(const char *name)
+{
+#ifdef _WIN32
+	/* the libobs this module is loaded into (also when a host renamed obs.dll) */
+	HMODULE obs = NULL;
+	if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+				(LPCWSTR)(void *)obs_get_version, &obs))
+		return NULL;
+	return (void *)GetProcAddress(obs, name);
+#else
+	return dlsym(RTLD_DEFAULT, name);
+#endif
+}
+
+static void vx_sleepto(uint64_t time_target)
+{
+	if (host_sleepto_fast)
+		host_sleepto_fast(time_target);
+	else
+		os_sleepto_ns(time_target);
+}
 
 /* Must match VoxDSP src/shm.rs / src/ring.rs (#[repr(C)]). */
 #define RING_FRAMES 16384
@@ -308,10 +340,10 @@ static void *vx_thread(void *data)
 				obs_source_output_audio(s->source, &a);
 			}
 		}
-		/* _fast: on Windows os_sleepto_ns spins (YieldProcessor) for the last millisecond of
+		/* _fast (OBS 28+): on Windows os_sleepto_ns spins (YieldProcessor) for the last millisecond of
 		 * every wait - 20-40 % of a core at this 5 ms pace. Waking a little late is harmless:
 		 * the timestamps come from the sample count and the next pass catches up. */
-		os_sleepto_ns_fast(start_ns + util_mul_div64(produced + rate / 200, 1000000000ULL, rate));
+		vx_sleepto(start_ns + util_mul_div64(produced + rate / 200, 1000000000ULL, rate));
 	}
 	bfree(planes[0]);
 	bfree(planes[1]);
@@ -369,8 +401,11 @@ static obs_properties_t *vx_properties(void *data)
 	}
 	obs_property_list_add_int(p, obs_module_text("Loopback1"), 0);
 	obs_property_list_add_int(p, obs_module_text("Loopback2"), 1);
-	obs_property_t *info = obs_properties_add_text(props, "info", obs_module_text("Info"), OBS_TEXT_INFO);
-	obs_property_text_set_info_word_wrap(info, true);
+	/* OBS_TEXT_INFO and its word wrap came with OBS 28: older hosts get no info text */
+	if (host_text_word_wrap) {
+		obs_property_t *info = obs_properties_add_text(props, "info", obs_module_text("Info"), OBS_TEXT_INFO);
+		host_text_word_wrap(info, true);
+	}
 	return props;
 }
 
@@ -387,6 +422,10 @@ bool obs_module_load(void)
 	info.update = vx_update;
 	info.get_defaults = vx_defaults;
 	info.get_properties = vx_properties;
-	obs_register_source(&info);
+	host_sleepto_fast = (sleepto_fn)host_symbol("os_sleepto_ns_fast");
+	host_text_word_wrap = (word_wrap_fn)host_symbol("obs_property_text_set_info_word_wrap");
+	/* size of obs_source_info in libobs 25.0 (it ends with unversioned_id): accepted by every
+	 * libobs from 25.0 on, newer ones zero the fields after it */
+	obs_register_source_s(&info, offsetof(struct obs_source_info, missing_files));
 	return true;
 }

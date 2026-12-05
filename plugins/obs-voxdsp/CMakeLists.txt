@@ -13,7 +13,7 @@ add_library(OBS::voxdsp ALIAS obs-voxdsp)
 target_sources(obs-voxdsp PRIVATE voxdsp-source.c)
 target_link_libraries(obs-voxdsp PRIVATE OBS::libobs)
 if(NOT WIN32)
-  target_link_libraries(obs-voxdsp PRIVATE rt)
+  target_link_libraries(obs-voxdsp PRIVATE rt ${CMAKE_DL_LIBS})
 endif()
 
 set_target_properties_obs(obs-voxdsp PROPERTIES FOLDER plugins PREFIX "")
