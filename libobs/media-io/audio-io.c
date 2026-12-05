@@ -506,13 +506,15 @@ int audio_output_open(audio_t **audio, struct audio_output_info *info)
 		goto fail0;
 	if (os_event_init(&out->stop_event, OS_EVENT_TYPE_MANUAL) != 0)
 		goto fail1;
+	/* counted before the audio thread starts: from here on the block size is frozen
+	 * (audio_output_close undoes it) */
+	os_atomic_inc_long(&open_outputs);
+	out->counted_open = true;
 	if (pthread_create(&out->thread, NULL, audio_thread, out) != 0)
 		goto fail2;
 
 	out->initialized = true;
 	*audio = out;
-	os_atomic_inc_long(&open_outputs);
-	out->counted_open = true;
 	return AUDIO_OUTPUT_SUCCESS;
 
 fail2:

@@ -96,6 +96,9 @@ private:
 	/* shared (under the lock) */
 	size_t subSinceReset = 0;
 	std::vector<double> newBlocks, newShorts; /* gating blocks / short-term energies, not read yet */
+	/* UI thread: what Read() took last time, emptied and swapped back in so the audio thread
+	 * always appends into reserved capacity (no allocation there) */
+	std::vector<double> readBlocks, readShorts;
 	double momentary = -HUGE_VAL, shortTerm = -HUGE_VAL;
 	double momentaryMax = -HUGE_VAL, shortTermMax = -HUGE_VAL;
 	double peak = 0.0, peakMax = 0.0; /* linear */

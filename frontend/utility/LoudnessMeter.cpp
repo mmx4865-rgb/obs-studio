@@ -109,6 +109,11 @@ void LoudnessMeter::Configure(uint32_t sampleRate, const std::vector<double> &we
 	subSinceReset = 0;
 	newBlocks.clear();
 	newShorts.clear();
+	/* 100 ms blocks, read every 100 ms: plenty of room even if the UI stalls for seconds */
+	newBlocks.reserve(256);
+	newShorts.reserve(256);
+	readBlocks.reserve(256);
+	readShorts.reserve(256);
 	momentary = shortTerm = momentaryMax = shortTermMax = -HUGE_VAL;
 	peak = peakMax = 0.0;
 	resetUi = true;
@@ -353,7 +358,9 @@ double LoudnessMeter::Histogram::Range() const
 LoudnessMeter::Values LoudnessMeter::Read()
 {
 	Values v;
-	std::vector<double> nb, ns;
+	std::vector<double> &nb = readBlocks, &ns = readShorts;
+	nb.clear();
+	ns.clear();
 	bool reset = false;
 	{
 		/* only swaps under the lock: the audio thread never waits for the bookkeeping */

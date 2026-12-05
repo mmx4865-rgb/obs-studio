@@ -694,8 +694,26 @@ void VolControl::ApplyZoom()
 void VolControl::RefreshBusSends()
 {
 	UpdateRouteKey();
-	emit TrackChanged(); /* "send only" may have changed: bus membership (coalesced relayout) */
-	if (!busBox || busSends.empty())
+
+	/* "send only" / on-off / target may have changed bus membership: relayout (coalesced) -
+	 * but only then: "update" also fires for every move of a send level in the ROUTE window */
+	QString state;
+	for (auto &t : busSends) {
+		obs_source_t *f = t->filter;
+		OBSDataAutoRelease st = obs_source_get_settings(f);
+		state += QString("%1|%2|%3|%4|%5;")
+				 .arg(obs_source_enabled(f) ? 1 : 0)
+				 .arg(obs_data_get_bool(st, "send_only") ? 1 : 0)
+				 .arg(obs_data_get_int(st, "target_kind"))
+				 .arg(QT_UTF8(obs_data_get_string(st, "target_name")))
+				 .arg(QT_UTF8(obs_data_get_string(st, "device_name")));
+	}
+	if (state != busSendsState) {
+		busSendsState = state;
+		emit TrackChanged();
+	}
+	/* the send buttons are not shown (the ROUTE key and window took their place) */
+	if (!busBox || busSends.empty() || busBox->isHidden())
 		return;
 
 	const QPalette pal = palette();

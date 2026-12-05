@@ -757,7 +757,7 @@ ComPtr<IAudioClient> WASAPISource::InitExclusive(IMMDevice *device, const WAVEFO
 
 			REFERENCE_TIME def = 0, minp = 0;
 			client->GetDevicePeriod(&def, &minp);
-			/* one OBS audio block (1024 frames) of time, never below the device minimum */
+			/* one OBS audio block (AUDIO_OUTPUT_FRAMES) of time, never below the device minimum */
 			REFERENCE_TIME period = (REFERENCE_TIME)util_mul_div64(AUDIO_OUTPUT_FRAMES, 10000000ULL, rate);
 			period = std::max(period, minp);
 			HRESULT res = client->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,

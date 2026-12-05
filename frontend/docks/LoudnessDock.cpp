@@ -121,9 +121,11 @@ LoudnessPanel::LoudnessPanel(QWidget *parent) : QWidget(parent)
 	connect(trackBox, &QComboBox::currentIndexChanged, this, [this](int i) {
 		if (i < 0)
 			return;
+		const bool was = connected;
 		Disconnect();
 		mix = (size_t)i;
-		Connect();
+		if (was)
+			Connect();
 		SaveSettings();
 	});
 	connect(targetBox, &QComboBox::currentIndexChanged, this, [this](int i) {
@@ -135,7 +137,7 @@ LoudnessPanel::LoudnessPanel(QWidget *parent) : QWidget(parent)
 	connect(resetButton, &QPushButton::clicked, this, &LoudnessPanel::Reset);
 	connect(autoReset, &QCheckBox::toggled, this, [this] { SaveSettings(); });
 
-	Connect();
+	/* measuring starts on the first tick (only while shown or on air, see Tick) */
 	obs_frontend_add_event_callback(FrontendEvent, this);
 
 	connect(&timer, &QTimer::timeout, this, &LoudnessPanel::Tick);
@@ -240,6 +242,19 @@ void LoudnessPanel::Reset()
 
 void LoudnessPanel::Tick()
 {
+	/* Measure only while the dock is shown, or while streaming / recording (the integrated
+	 * loudness of the broadcast): otherwise the meter's filters and 4x oversampled true peak
+	 * would run on the audio thread all session for nothing. */
+	const bool wanted = isVisible() || obs_frontend_streaming_active() || obs_frontend_recording_active();
+	if (!wanted) {
+		Disconnect();
+		return;
+	}
+	if (!connected) {
+		Connect();
+		if (!connected)
+			return;
+	}
 	/* the audio callback dies with the audio output (sample rate / channel change in the
 	 * settings): no packets for a second -> connect again to the current one */
 	const uint64_t n = packets.load(std::memory_order_relaxed);

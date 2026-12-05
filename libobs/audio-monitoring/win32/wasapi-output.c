@@ -642,6 +642,8 @@ static void ll_stop(struct audio_monitor *monitor)
 		monitor->ll_event = NULL;
 	}
 	deque_free(&monitor->ll_fifo);
+	os_atomic_set_long(&monitor->ll_chunk, 0); /* a reconnect primes from scratch */
+	monitor->ll_primed = false;
 	monitor->ll = false;
 	/* the failure was handled by tearing the stream down: let the next callback re-open it */
 	os_atomic_set_long(&monitor->ll_failed, 0);
@@ -921,12 +923,17 @@ static void on_audio_playback(void *param, obs_source_t *source, const struct au
 			for (size_t i = 0; i < count; i++)
 				data[i] *= vol;
 		}
-		if ((long)resample_frames > os_atomic_load_long(&monitor->ll_chunk))
-			os_atomic_set_long(&monitor->ll_chunk, (long)resample_frames);
+		/* the cushion follows the largest chunk, but never beyond 100 ms: one burst (a stalled
+		 * bus or media source catching up) must not hold the headphones late for seconds */
+		const long chunk_max = (long)(monitor->sample_rate / 10);
+		const long chunk = (long)resample_frames < chunk_max ? (long)resample_frames : chunk_max;
+		if (chunk > os_atomic_load_long(&monitor->ll_chunk))
+			os_atomic_set_long(&monitor->ll_chunk, chunk);
 		AcquireSRWLockExclusive(&monitor->ll_lock);
 		deque_push_back(&monitor->ll_fifo, data, count * sizeof(float));
-		/* never more than 1 s queued: if the output stalls, the oldest audio goes */
-		const size_t cap = (size_t)monitor->sample_rate * monitor->channels * sizeof(float);
+		/* never more than 300 ms queued: if the output stalls or a burst arrives, the oldest
+		 * audio goes (the trim in the render thread then brings it back to the cushion) */
+		const size_t cap = (size_t)monitor->sample_rate * 3 / 10 * monitor->channels * sizeof(float);
 		if (monitor->ll_fifo.size > cap)
 			deque_pop_front(&monitor->ll_fifo, NULL, monitor->ll_fifo.size - cap);
 		ReleaseSRWLockExclusive(&monitor->ll_lock);

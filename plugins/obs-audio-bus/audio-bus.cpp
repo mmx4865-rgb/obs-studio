@@ -86,8 +86,13 @@ struct SendState {
 	uint64_t last_write_wall = 0;
 	/* extra delay (samples) for a send whose audio arrives after the bus already emitted that
 	 * time - e.g. a capture card, Bluetooth, a source delivering in large chunks, or a feedback
-	 * route. Its audio is placed this much later instead of being dropped. Only grows. */
+	 * route. Its audio is placed this much later instead of being dropped. It shrinks again
+	 * once the send has stayed well ahead of the bus for a while (see Bus::write), so a one-off
+	 * stall or a clock jump does not leave it - and everything downstream - late for good. */
 	int64_t offset = 0;
+	/* smallest lead over the bus (samples) since window_start, for shrinking `offset` */
+	int64_t min_slack = INT64_MAX;
+	uint64_t window_start = 0;
 };
 
 class Bus {
@@ -172,6 +177,9 @@ public:
 	void noteUpstream(const std::shared_ptr<Bus> &up)
 	{
 		std::lock_guard<std::mutex> g(up_mutex);
+		upstream.erase(std::remove_if(upstream.begin(), upstream.end(),
+					      [](const std::weak_ptr<Bus> &w) { return w.expired(); }),
+			       upstream.end());
 		for (auto &w : upstream)
 			if (w.lock() == up)
 				return;
@@ -207,6 +215,8 @@ private:
 		for (auto &[k, s] : sends) {
 			s.written_end = -1;
 			s.offset = 0;
+			s.min_slack = INT64_MAX;
+			s.window_start = 0;
 		}
 	}
 	void emit(size_t channels, uint32_t rate);
@@ -229,6 +239,7 @@ private:
 	uint64_t dropped_frames = 0;                      // for the log only
 	uint64_t last_drop_log = 0;
 	uint64_t last_offset_log = 0;
+	uint64_t last_prune = 0; // under mutex
 };
 
 static inline uint64_t frames_to_ns(uint64_t frames, uint32_t rate)
@@ -268,8 +279,40 @@ void Bus::write(const void *key, uint64_t ts, const obs_audio_data *audio, size_
 			base_ts = ts;
 		}
 
+		/* forget sends that stopped writing long ago (removed filters whose last block
+		 * arrived after removeSend, sources that went away) */
+		if (now - last_prune >= 5000000000ULL) {
+			for (auto it = sends.begin(); it != sends.end();)
+				it = (it->first != key && now - it->second.last_write_wall >= 10000000000ULL)
+					     ? sends.erase(it)
+					     : std::next(it);
+			last_prune = now;
+		}
+
 		SendState &s = sends[key];
 		int64_t start = ns_to_samples((int64_t)(ts - base_ts), rate) + s.offset; // ts >= base_ts - 1 s
+		int64_t overlap = 0; /* frames this send already wrote (after its offset shrank) */
+		if (s.written_end >= 0 && start >= emitted) {
+			/* Shrink a send offset that is no longer needed: over a 3 s window the send was
+			 * always comfortably ahead of the bus, so it was placed later than it has to be. */
+			s.min_slack = std::min(s.min_slack, start - emitted);
+			if (!s.window_start)
+				s.window_start = now;
+			if (now - s.window_start >= 3000000000ULL) {
+				const int64_t keep = 256 + (int64_t)audio->frames;
+				const int64_t spare = s.min_slack - keep;
+				if (s.offset > 0 && spare >= (int64_t)(rate / 100)) { /* at least 10 ms */
+					const int64_t back = std::min(s.offset, spare);
+					s.offset -= back;
+					start -= back;
+					overlap = std::max<int64_t>(0, s.written_end - start);
+					blog(LOG_INFO, "[audio-bus] '%s': a send is on time again, now placed %.1f ms later",
+					     name.c_str(), (double)s.offset * 1000.0 / rate);
+				}
+				s.min_slack = INT64_MAX;
+				s.window_start = now;
+			}
+		}
 		if (start < emitted && s.written_end >= 0) {
 			/* arrived after the bus emitted this time: move this send later (once) rather than
 			 * lose its audio, with a little reserve so jitter does not trigger it again */
@@ -287,7 +330,8 @@ void Bus::write(const void *key, uint64_t ts, const obs_audio_data *audio, size_
 				}
 			}
 		}
-		const int64_t skip = std::max<int64_t>(0, emitted - start); // still too late: drop
+		/* still too late: drop; after a shrink, skip what this send already wrote there */
+		const int64_t skip = std::min<int64_t>(std::max<int64_t>(emitted - start, overlap), (int64_t)audio->frames);
 		const int64_t n = (int64_t)audio->frames - skip;
 		if (n > 0) {
 			const size_t at = (size_t)(start + skip - emitted);
@@ -349,6 +393,14 @@ void Bus::mixInto(uint64_t ts, struct obs_audio_data *a, size_t channels, uint32
 		/* the target's clock jumped back by more than a second: start over */
 		resetLocked();
 		return;
+	} else if (pos + (int64_t)(rate / 50) < emitted) {
+		/* The target's clock stepped back (libobs re-anchors a drifting device clock in steps
+		 * of 70 ms or more). Follow it: otherwise the timeline would stay ahead, every send
+		 * would arrive "late" and get placed later for good. The gap is silence. */
+		const size_t back = (size_t)(emitted - pos);
+		for (size_t c = 0; c < channels; c++)
+			acc[c].insert(acc[c].begin(), back, 0.0f);
+		emitted = pos;
 	}
 	/* a block slightly behind the timeline (jitter) just continues from where we are */
 	const size_t n = a->frames;
@@ -705,6 +757,29 @@ static void receiver_prefilter(void *param, obs_source_t *, struct obs_audio_dat
 	r->bus->mixInto(ts, audio, channels, rate);
 }
 
+/* receivers of destroyed targets, kept a moment (see receiver_release); g_receivers_mutex */
+static std::vector<std::pair<uint64_t, std::shared_ptr<Receiver>>> g_receivers_kept;
+
+static void receivers_prune()
+{
+	std::vector<std::shared_ptr<Receiver>> expired; /* freed outside the lock */
+	{
+		std::lock_guard<std::mutex> g(g_receivers_mutex);
+		if (g_receivers_kept.empty())
+			return;
+		const uint64_t now = os_gettime_ns();
+		auto it = g_receivers_kept.begin();
+		while (it != g_receivers_kept.end()) {
+			if (now - it->first >= 5000000000ULL) {
+				expired.push_back(std::move(it->second));
+				it = g_receivers_kept.erase(it);
+			} else {
+				++it;
+			}
+		}
+	}
+}
+
 static std::shared_ptr<Receiver> receiver_acquire(const std::string &uuid)
 {
 	std::lock_guard<std::mutex> g(g_receivers_mutex);
@@ -756,12 +831,13 @@ static void receiver_release(const std::string &uuid)
 		obs_source_remove_audio_prefilter(src, receiver_prefilter, r.get()); /* waits for a block in progress */
 		obs_source_release(src);
 	} else {
-		/* The target is being or was destroyed: its hooks go with it, but for a moment its
-		 * audio thread may still call ours. Keep the receiver (a few bytes) instead of
-		 * freeing memory that call could still use. */
-		static std::vector<std::shared_ptr<Receiver>> keep;
+		/* The target is being or was destroyed: its hooks go with it (obs_source_destroy
+		 * frees the prefilter list right after the last reference, waiting for a call in
+		 * progress), but for that moment its audio thread may still call ours. Keep the
+		 * receiver - and its bus - for a few seconds instead of freeing memory that call could
+		 * still use; receivers_prune() lets it go. */
 		std::lock_guard<std::mutex> g(g_receivers_mutex);
-		keep.push_back(r);
+		g_receivers_kept.emplace_back(os_gettime_ns(), r);
 	}
 	std::lock_guard<std::mutex> g(g_receivers_mutex); /* the drive thread reads `weak` under it */
 	/* a new receiver for the same target may have been made meanwhile (undo, paste): it shares
@@ -788,6 +864,7 @@ static void drive_once()
 	constexpr uint64_t kDelay = 30000000ULL;           /* output what the sends wrote up to now - 30 ms */
 	static std::vector<float> buf[MAX_AUDIO_CHANNELS]; /* drive thread only */
 
+	receivers_prune();
 	audio_t *audio = obs_get_audio();
 	if (!audio)
 		return; /* audio being reset */
@@ -1594,6 +1671,11 @@ bool obs_module_load(void)
 void obs_module_unload(void)
 {
 	drive_stop();
+	{
+		std::vector<std::pair<uint64_t, std::shared_ptr<Receiver>>> kept;
+		std::lock_guard<std::mutex> g(g_receivers_mutex);
+		kept.swap(g_receivers_kept);
+	}
 	std::lock_guard<std::mutex> g(g_buses_mutex);
 	g_buses.clear();
 }

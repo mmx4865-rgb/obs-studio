@@ -62,6 +62,7 @@ private:
 	class QBoxLayout *stripLayout = nullptr;
 	void ApplyZoom();
 	std::vector<std::unique_ptr<BusSendToggle>> busSends;
+	QString busSendsState; /* what bus membership depends on, to relayout only on a change */
 	QPoint dragStart;
 	bool dragArmed = false;
 	int dropSide = 0; /* drag & drop indicator: 0 none, -1 before, 1 after */

@@ -965,7 +965,6 @@ OBSBasicSettings::OBSBasicSettings(QWidget *parent)
 	channelIndex = ui->channelSetup->currentIndex();
 	sampleRateIndex = ui->sampleRate->currentIndex();
 	llBufferingEnabled = ui->lowLatencyBuffering->isChecked();
-	audioBlockSizeIndex = ui->audioBlockSize->currentIndex();
 
 	QRegularExpression rx("\\d{1,5}x\\d{1,5}");
 	QValidator *validator = new QRegularExpressionValidator(rx, this);
@@ -2548,6 +2547,9 @@ void OBSBasicSettings::LoadAudioSettings()
 	/* Audio block size (takes effect after a restart). 512 is StudioPulse's default; 1024 is
 	 * OBS's own size, for systems where 512 crackles. */
 	uint32_t blockSize = (uint32_t)config_get_uint(App()->GetUserConfig(), "Audio", "AudioBlockSize");
+	/* shown as audio_output_set_block_frames applies it (multiple of 64, 64..1024) */
+	blockSize = (blockSize + AUDIO_OUTPUT_FRAMES_STEP / 2) / AUDIO_OUTPUT_FRAMES_STEP * AUDIO_OUTPUT_FRAMES_STEP;
+	blockSize = std::clamp<uint32_t>(blockSize, AUDIO_OUTPUT_FRAMES_MIN, AUDIO_OUTPUT_FRAMES_MAX);
 	ui->audioBlockSize->clear();
 	for (uint32_t f : {256u, 512u, 1024u}) {
 		double ms = f * 1000.0 / (sampleRate ? sampleRate : 48000);
@@ -3637,7 +3639,11 @@ void OBSBasicSettings::SaveAudioSettings()
 
 	if (WidgetChanged(ui->audioBlockSize)) {
 		uint32_t blockSize = ui->audioBlockSize->currentData().toUInt();
-		config_set_uint(App()->GetUserConfig(), "Audio", "AudioBlockSize", blockSize);
+		/* the default is not stored, so a later default reaches this user too */
+		if (blockSize == config_get_default_uint(App()->GetUserConfig(), "Audio", "AudioBlockSize"))
+			config_remove_value(App()->GetUserConfig(), "Audio", "AudioBlockSize");
+		else
+			config_set_uint(App()->GetUserConfig(), "Audio", "AudioBlockSize", blockSize);
 	}
 
 	for (auto &audioSource : audioSources) {
@@ -3769,7 +3775,7 @@ void OBSBasicSettings::SaveSettings()
 	bool langChanged = (ui->language->currentIndex() != prevLangIndex);
 	bool audioRestart =
 		(ui->channelSetup->currentIndex() != channelIndex || ui->sampleRate->currentIndex() != sampleRateIndex ||
-		 ui->audioBlockSize->currentIndex() != audioBlockSizeIndex);
+		 ui->audioBlockSize->currentData().toUInt() != audio_output_get_block_frames());
 	bool browserHWAccelChanged = (ui->browserHWAccel && ui->browserHWAccel->isChecked() != prevBrowserAccel);
 
 	if (langChanged || audioRestart || browserHWAccelChanged)
@@ -4238,10 +4244,13 @@ void OBSBasicSettings::AudioChangedRestart()
 		int currentChannelIndex = ui->channelSetup->currentIndex();
 		int currentSampleRateIndex = ui->sampleRate->currentIndex();
 		bool currentLLAudioBufVal = ui->lowLatencyBuffering->isChecked();
-		int currentBlockSizeIndex = ui->audioBlockSize->currentIndex();
+		/* compared with the size audio runs at now (a change saved earlier without a restart
+		 * still needs one) */
+		const bool blockSizeChanged = ui->audioBlockSize->currentData().toUInt() !=
+					      audio_output_get_block_frames();
 
 		if (currentChannelIndex != channelIndex || currentSampleRateIndex != sampleRateIndex ||
-		    currentLLAudioBufVal != llBufferingEnabled || currentBlockSizeIndex != audioBlockSizeIndex) {
+		    currentLLAudioBufVal != llBufferingEnabled || blockSizeChanged) {
 			ui->audioMsg->setText(QTStr("Basic.Settings.ProgramRestart"));
 			ui->audioMsg->setVisible(true);
 		} else {
