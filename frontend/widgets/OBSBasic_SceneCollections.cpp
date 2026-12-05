@@ -826,7 +826,12 @@ static obs_data_t *GenerateSaveData(obs_data_array_t *sceneOrder, obs_data_array
 	SaveAudioDevice(AUX_AUDIO_4, 6, saveData, audioSources);
 	/* the MASTER bus: in no scene, so it is kept like a global audio device (a source no
 	 * scene references would be dropped right after loading) */
-	SaveAudioDevice("StudioPulseMaster", Track::kMasterChannel, saveData, audioSources);
+	/* the MASTER bus itself (whatever is on its channel) */
+	if (OBSSource master = Track::Master()) {
+		audioSources.push_back(master);
+		OBSDataAutoRelease data = obs_save_source(master);
+		obs_data_set_obj(saveData, "StudioPulseMaster", data);
+	}
 
 	/* -------------------------------- */
 	/* save non-group sources           */
@@ -1219,7 +1224,19 @@ void OBSBasic::LoadData(obs_data_t *data, SceneCollection &collection)
 	LoadAudioDevice(AUX_AUDIO_2, 4, data);
 	LoadAudioDevice(AUX_AUDIO_3, 5, data);
 	LoadAudioDevice(AUX_AUDIO_4, 6, data);
-	LoadAudioDevice("StudioPulseMaster", Track::kMasterChannel, data);
+	if (OBSDataAutoRelease md = obs_data_get_obj(data, "StudioPulseMaster")) {
+		OBSSourceAutoRelease master = obs_load_source(md);
+		if (master && Track::IsMaster(master)) {
+			obs_set_output_source(Track::kMasterChannel, master);
+			blog(LOG_INFO, "[Loaded MASTER bus]: '%s'", obs_source_get_name(master));
+			obs_source_enum_filters(master, LogFilter, (void *)(intptr_t)1);
+		} else if (master) {
+			/* an older save could hold another channel's source here: leave it out (no scene
+			 * holds it, so it goes with the unused sources after loading) */
+			blog(LOG_WARNING, "[track] '%s' saved as MASTER is not the MASTER bus: skipped",
+			     obs_source_get_name(master));
+		}
+	}
 
 	if (collection_canvases)
 		canvases = OBS::Canvas::LoadCanvases(collection_canvases);

@@ -58,7 +58,8 @@ OBSSource CreateBusTrack(const QString &name);
 /* MASTER bus: a Bus Return on output channel kMasterChannel (always in the mix, whatever the
  * scene). Tracks with "Master send" go through it - and its FX - instead of straight to the
  * output tracks; the others go out directly, as before. */
-constexpr uint32_t kMasterChannel = 7;
+/* a high channel: the low ones (7 and up) are taken by plug-ins such as downstream keyers */
+constexpr uint32_t kMasterChannel = 62;
 bool IsMaster(obs_source_t *source);
 OBSSource Master();       /* null if not created yet */
 OBSSource EnsureMaster(); /* find (loaded collection) or create, and put it on its channel */

@@ -360,8 +360,12 @@ OBSSource EnsureMaster()
 		m = src.Get();
 	}
 	OBSSourceAutoRelease ch = obs_get_output_source(kMasterChannel);
-	if (ch.Get() != m.Get())
+	if (ch.Get() != m.Get()) {
+		if (ch)
+			blog(LOG_WARNING, "[track] output channel %u held '%s': MASTER takes it", kMasterChannel,
+			     obs_source_get_name(ch));
 		obs_set_output_source(kMasterChannel, m);
+	}
 	return m;
 }
 
@@ -386,6 +390,12 @@ bool SetMasterSend(obs_source_t *source, bool on)
 	OBSSource master = on ? EnsureMaster() : Master();
 	if (!master)
 		return !on;
+	if (on) { /* MASTER (its FX) sending to this track: that would be a loop, the plug-in refuses
+		   * it and the send-only send would silence the track */
+		std::set<obs_source_t *> seen;
+		if (reaches(master, source, seen))
+			return false;
+	}
 	bool have = false;
 	for (OBSSource &s : Sends(source)) {
 		if (SendTarget(s).Get() != master.Get())
