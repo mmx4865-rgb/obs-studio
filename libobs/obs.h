@@ -1332,6 +1332,10 @@ EXPORT void obs_source_set_monitor_solo(obs_source_t *source, bool solo);
 EXPORT bool obs_source_get_monitor_solo(const obs_source_t *source);
 EXPORT bool obs_source_monitor_silenced(const obs_source_t *source);
 EXPORT bool obs_monitor_solo_active(void);
+/** Monitoring (headphone) volume, 0..1 (default 1): scales what the audio monitoring device
+ * plays, on top of each source's own volume. Streams and recordings are not affected. */
+EXPORT void obs_set_monitoring_volume(float volume);
+EXPORT float obs_get_monitoring_volume(void);
 /** Master fader: gain (linear, 0..1) applied to every audio mix sent to the outputs. */
 EXPORT void obs_set_master_volume(float volume);
 EXPORT float obs_get_master_volume(void);

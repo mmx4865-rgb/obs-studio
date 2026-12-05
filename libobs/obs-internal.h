@@ -398,6 +398,9 @@ struct obs_core_audio {
 	 * both atomically so no peak is lost in between. -1 = nothing mixed since the last read. */
 	volatile long master_peak[2];
 	volatile long monitor_solo_count;
+	/* StudioPulse: gain of the monitoring (headphone) output only, as 1 - multiplier so that
+	 * the zeroed state is unity. Never applied to the outputs. */
+	volatile float monitoring_cut;
 
 	DARRAY(struct obs_source *) render_order;
 	DARRAY(struct obs_source *) root_nodes;

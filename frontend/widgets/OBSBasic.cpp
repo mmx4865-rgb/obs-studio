@@ -28,6 +28,7 @@
 #ifdef YOUTUBE_ENABLED
 #include <docks/YouTubeAppDock.hpp>
 #endif
+#include <docks/LoudnessDock.hpp>
 #include <dialogs/NameDialog.hpp>
 #include <dialogs/OBSAbout.hpp>
 #include <dialogs/OBSBasicAdvAudio.hpp>
@@ -300,6 +301,17 @@ OBSBasic::OBSBasic(QWidget *parent) : OBSMainWindow(parent), undo_s(ui), ui(new 
 	statsDock->setFloating(true);
 	statsDock->resize(700, 200);
 
+	/* StudioPulse: loudness (LUFS) of an output track; its panel comes in OBSInit (audio up) */
+	loudnessDock = new OBSDock();
+	loudnessDock->setObjectName(QStringLiteral("loudnessDock"));
+	loudnessDock->setFeatures(QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable |
+				  QDockWidget::DockWidgetFloatable);
+	loudnessDock->setWindowTitle(QTStr("Loudness.Title"));
+	addDockWidget(Qt::BottomDockWidgetArea, loudnessDock);
+	loudnessDock->setVisible(false);
+	loudnessDock->setFloating(true);
+	loudnessDock->resize(420, 260);
+
 	copyActionsDynamicProperties();
 
 	qRegisterMetaType<int64_t>("int64_t");
@@ -453,6 +465,7 @@ OBSBasic::OBSBasic(QWidget *parent) : OBSMainWindow(parent), undo_s(ui), ui(new 
 	SETUP_DOCK(ui->transitionsDock);
 	SETUP_DOCK(controlsDock);
 	SETUP_DOCK(statsDock);
+	SETUP_DOCK(loudnessDock);
 #undef SETUP_DOCK
 
 	// Register shortcuts for Undo/Redo
@@ -1126,6 +1139,7 @@ void OBSBasic::OBSInit()
 	/* setup stats dock */
 	OBSBasicStats *statsDlg = new OBSBasicStats(statsDock, false);
 	statsDock->setWidget(statsDlg);
+	loudnessDock->setWidget(new LoudnessPanel(loudnessDock));
 
 	/* ----------------------------- */
 	/* add custom browser docks      */

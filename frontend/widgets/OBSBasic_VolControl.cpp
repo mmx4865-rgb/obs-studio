@@ -25,6 +25,7 @@
 
 #include <widgets/VolControl.hpp>
 #include <widgets/ConsoleWidgets.hpp>
+#include <widgets/MonitorVolume.hpp>
 #include <widgets/TrackMixer.hpp>
 #include <dialogs/OBSBasicFilters.hpp>
 #include <QInputDialog>
@@ -445,6 +446,9 @@ void OBSBasic::SetupConsoleMixer()
 	auto *hl = new QHBoxLayout(header);
 	hl->setContentsMargins(6, 0, 6, 0);
 	hl->setSpacing(6);
+	/* headphone level: the monitoring device only, never the stream / recording */
+	hl->addWidget(new MonitorVolume);
+	hl->addSpacing(8);
 	pflLamp = new QLabel("SOLO");
 	pflLamp->setCursor(Qt::PointingHandCursor);
 	pflLamp->installEventFilter(ConsoleBus::Get()); /* click: release every solo */

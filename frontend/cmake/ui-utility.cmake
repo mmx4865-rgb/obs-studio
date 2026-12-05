@@ -6,6 +6,8 @@ target_sources(
     utility/audio-encoders.cpp
     utility/audio-encoders.hpp
     utility/BaseLexer.hpp
+    utility/LoudnessMeter.cpp
+    utility/LoudnessMeter.hpp
     utility/BasicOutputHandler.cpp
     utility/BasicOutputHandler.hpp
     utility/display-helpers.hpp

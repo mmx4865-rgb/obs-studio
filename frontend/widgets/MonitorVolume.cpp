@@ -1,0 +1,143 @@
+/******************************************************************************
+    StudioPulse: monitor (headphone) volume.
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 2 of the License, or
+    (at your option) any later version.
+******************************************************************************/
+#include "MonitorVolume.hpp"
+#include "ConsoleWidgets.hpp"
+
+#include <OBSApp.hpp>
+
+#include <obs.h>
+#include <util/config-file.h>
+
+#include <QEvent>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QMouseEvent>
+#include <QSlider>
+#include <QWheelEvent>
+
+#include <cmath>
+
+#include "moc_MonitorVolume.cpp"
+
+namespace {
+constexpr const char *kSection = "StudioPulse";
+constexpr const char *kKey = "MonitorVolumeDb";
+
+double SavedDb()
+{
+	config_t *cfg = App()->GetUserConfig();
+	if (!cfg || !config_has_user_value(cfg, kSection, kKey))
+		return 0.0;
+	const double db = config_get_double(cfg, kSection, kKey);
+	if (!(db <= 0.0)) /* also NaN */
+		return 0.0;
+	return db < MonitorVolume::kMinDb ? -HUGE_VAL : db;
+}
+
+float DbToMul(double db)
+{
+	return std::isinf(db) ? 0.0f : (float)std::pow(10.0, db / 20.0);
+}
+} // namespace
+
+MonitorVolume::MonitorVolume(QWidget *parent) : QWidget(parent)
+{
+	auto *hl = new QHBoxLayout(this);
+	hl->setContentsMargins(0, 0, 0, 0);
+	hl->setSpacing(4);
+
+	icon = new QLabel("PHONES");
+	icon->setFont(Console::LabelFont(10, 700));
+	icon->setStyleSheet("QLabel { color: #8c939b; background: transparent; }");
+	icon->setCursor(Qt::PointingHandCursor);
+	icon->installEventFilter(this);
+	hl->addWidget(icon);
+
+	slider = new QSlider(Qt::Horizontal);
+	slider->setObjectName("monitorVolumeSlider");
+	slider->setRange(kMinDb - 1, 0); /* kMinDb - 1 = off */
+	slider->setSingleStep(1);
+	slider->setPageStep(6);
+	slider->setFixedWidth(96);
+	slider->setFocusPolicy(Qt::NoFocus);
+	slider->installEventFilter(this);
+	hl->addWidget(slider);
+
+	readout = new QLabel;
+	readout->setFont(Console::LabelFont(11, 700));
+	readout->setMinimumWidth(QFontMetrics(readout->font()).horizontalAdvance("-60 dB") + 4);
+	readout->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+	readout->installEventFilter(this);
+	hl->addWidget(readout);
+
+	const QString tip = QTStr("Console.MonitorVolumeTip");
+	for (QWidget *w : {(QWidget *)icon, (QWidget *)slider, (QWidget *)readout})
+		w->setToolTip(tip);
+
+	auto toDb = [](int v) { return v < kMinDb ? -HUGE_VAL : (double)v; };
+	/* applied live while dragging, saved once let go */
+	connect(slider, &QSlider::valueChanged, this,
+		[this, toDb](int v) { SetDb(toDb(v), !slider->isSliderDown()); });
+	connect(slider, &QSlider::sliderReleased, this, [this, toDb] { SetDb(toDb(slider->value()), true); });
+
+	const double db = SavedDb();
+	{
+		QSignalBlocker b(slider);
+		slider->setValue(std::isinf(db) ? kMinDb - 1 : (int)std::lround(db));
+	}
+	SetDb(db, false);
+}
+
+void MonitorVolume::Show(double db)
+{
+	const bool off = std::isinf(db);
+	readout->setText(off ? QTStr("Console.MonitorVolumeOff")
+			     : (db > -0.5 ? QStringLiteral("0 dB") : QString("%1 dB").arg((int)std::lround(db))));
+	/* lit amber while the headphones are turned down, so nobody wonders where the sound went */
+	const char *color = off ? "#e0533d" : (db > -0.5 ? "#8c939b" : "#f8ac3d");
+	readout->setStyleSheet(QString("QLabel { color: %1; background: transparent; }").arg(color));
+}
+
+void MonitorVolume::SetDb(double db, bool save)
+{
+	obs_set_monitoring_volume(DbToMul(db));
+	Show(db);
+	if (!save)
+		return;
+	config_t *cfg = App()->GetUserConfig();
+	if (!cfg)
+		return;
+	config_set_double(cfg, kSection, kKey, std::isinf(db) ? -100.0 : db);
+	config_save_safe(cfg, "tmp", nullptr);
+}
+
+bool MonitorVolume::eventFilter(QObject *obj, QEvent *event)
+{
+	/* double-click (slider or readout): back to 0 dB; click on the headphones: off / back */
+	if (event->type() == QEvent::MouseButtonDblClick && (obj == slider || obj == readout)) {
+		slider->setValue(0);
+		return true;
+	}
+	if (event->type() == QEvent::MouseButtonPress && obj == icon &&
+	    static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton) {
+		if (slider->value() >= kMinDb) {
+			lastOn = slider->value();
+			slider->setValue(kMinDb - 1);
+		} else {
+			slider->setValue(lastOn);
+		}
+		return true;
+	}
+	if (event->type() == QEvent::Wheel && obj == readout) {
+		const int d = static_cast<QWheelEvent *>(event)->angleDelta().y();
+		slider->setValue(slider->value() + (d > 0 ? 1 : d < 0 ? -1 : 0));
+		return true;
+	}
+	return QWidget::eventFilter(obj, event);
+}

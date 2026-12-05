@@ -849,7 +849,7 @@ static void on_audio_playback(void *param, obs_source_t *source, const struct au
 		muted = true;
 	struct audio_monitor *monitor = param;
 	uint8_t *resample_data[MAX_AV_PLANES];
-	float vol = source->user_volume;
+	float vol = source->user_volume * obs_get_monitoring_volume(); /* + monitor volume */
 	uint32_t resample_frames;
 	uint64_t ts_offset;
 	bool success;

@@ -79,8 +79,12 @@ QString FormatDb(double db)
 	return QString::number(db, 'f', 1);
 }
 
-static QColor Seg(double db, bool lit)
+static QColor Seg(double db, bool lit, bool grey = false)
 {
+	if (grey) /* muted: the level still shows (is anything coming in?), in greys */
+		return db >= -9.0    ? (lit ? QColor(0xc4, 0xc7, 0xcc) : QColor(0x24, 0x25, 0x28))
+		       : db >= -20.0 ? (lit ? QColor(0x9c, 0xa0, 0xa6) : QColor(0x1f, 0x20, 0x23))
+				     : (lit ? QColor(0x76, 0x7a, 0x80) : QColor(0x1a, 0x1b, 0x1e));
 	if (db >= -9.0)
 		return lit ? QColor(0xff, 0x5a, 0x3c) : QColor(0x3a, 0x17, 0x12);
 	if (db >= -20.0)
@@ -121,8 +125,8 @@ void PaintLedMeter(QPainter &p, const QRect &r, int n, const float *level, const
 	/* centre the column of segments along the track */
 	const int lead = pad + ((along - pad * 2) - segN * seg) / 2;
 	for (int c = 0; c < n; c++) {
-		const double lp = dim ? 0.0 : DbToPos(level[c]);
-		const double pp = dim ? 0.0 : DbToPos(peak[c]);
+		const double lp = DbToPos(level[c]);
+		const double pp = DbToPos(peak[c]);
 		const int pk = std::min(segN - 1, (int)std::floor(pp * segN));
 		for (int i = 0; i < segN; i++) {
 			const double db = PosToDb((i + .5) / segN);
@@ -130,7 +134,7 @@ void PaintLedMeter(QPainter &p, const QRect &r, int n, const float *level, const
 			const int a = lead + i * seg, b = pad + c * (bw + gap);
 			QRect s = horiz ? QRect(R.left() + a, R.top() + b, lit_px, bw)
 					: QRect(R.left() + b, R.top() + R.height() - a - lit_px, bw, lit_px);
-			p.fillRect(s, Seg(db, lit));
+			p.fillRect(s, Seg(db, lit, dim));
 		}
 	}
 	p.restore();
@@ -970,7 +974,7 @@ void MasterStrip::paintEvent(QPaintEvent *)
 
 	/* meters */
 	for (int c = 0; c < 2; c++)
-		PaintLedMeter(p, meterRect[c], 1, &level[c], &peak[c], orient, false);
+		PaintLedMeter(p, meterRect[c], 1, &level[c], &peak[c], orient, busProvider && muted);
 
 	/* fader */
 	PaintFader(p, faderRect, orient, DbToPos(volDb), true, dragging);

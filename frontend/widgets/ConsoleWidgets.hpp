@@ -41,7 +41,8 @@ inline int TrackPad(Qt::Orientation o, double zoom = 1.0)
 	return o == Qt::Horizontal ? 10 : (int)(21.0 * zoom + 0.5) + 2;
 }
 
-/* Stereo LED bar: 3 px segment pitch (2 lit + 1 gap); levels / peaks in dBFS. */
+/* Stereo LED bar: 3 px segment pitch (2 lit + 1 gap); levels / peaks in dBFS. dim (muted):
+ * the level still moves, in greys. */
 void PaintLedMeter(QPainter &p, const QRect &r, int channels, const float *levelDb, const float *peakDb,
 		   Qt::Orientation o, bool dim);
 

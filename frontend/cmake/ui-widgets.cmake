@@ -62,6 +62,8 @@ target_sources(
     widgets/TrackMixer.hpp
     widgets/ConsoleWidgets.cpp
     widgets/ConsoleWidgets.hpp
+    widgets/MonitorVolume.cpp
+    widgets/MonitorVolume.hpp
     widgets/VolControl.cpp
     widgets/VolControl.hpp
     widgets/VolumeAccessibleInterface.cpp

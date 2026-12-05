@@ -949,11 +949,13 @@ static void obs_free_audio(void)
 	const float master_volume = audio->master_volume;
 	const bool master_volume_set = audio->master_volume_set;
 	const long monitor_solo_count = audio->monitor_solo_count;
+	const float monitoring_cut = audio->monitoring_cut;
 	memset(audio, 0, sizeof(struct obs_core_audio));
 	audio->monitoring_exclusive = monitoring_exclusive;
 	audio->master_volume = master_volume;
 	audio->master_volume_set = master_volume_set;
 	audio->monitor_solo_count = monitor_solo_count;
+	audio->monitoring_cut = monitoring_cut;
 }
 
 static bool obs_init_data(void)
@@ -3507,4 +3509,20 @@ void obs_get_master_peak(float peak[2])
 bool obs_monitor_solo_active(void)
 {
 	return obs && os_atomic_load_long(&obs->audio.monitor_solo_count) > 0;
+}
+
+void obs_set_monitoring_volume(float volume)
+{
+	if (!obs)
+		return;
+	if (!(volume >= 0.0f)) /* also NaN */
+		volume = 0.0f;
+	if (volume > 1.0f)
+		volume = 1.0f;
+	obs->audio.monitoring_cut = 1.0f - volume;
+}
+
+float obs_get_monitoring_volume(void)
+{
+	return obs ? 1.0f - obs->audio.monitoring_cut : 1.0f;
 }
