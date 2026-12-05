@@ -267,6 +267,10 @@ void OBSApp::InitUserConfigDefaults()
 
 	config_set_default_string(userConfig, "General", "HotkeyFocusType", "NeverDisableHotkeys");
 
+	/* StudioPulse: audio is processed in 512-frame blocks (~10.7 ms at 48 kHz) unless the
+	 * user picks another size in Settings > Audio */
+	config_set_default_uint(userConfig, "Audio", "AudioBlockSize", 512);
+
 	config_set_default_bool(userConfig, "BasicWindow", "PreviewEnabled", true);
 	config_set_default_bool(userConfig, "BasicWindow", "PreviewProgramMode", false);
 	config_set_default_bool(userConfig, "BasicWindow", "SceneDuplicationMode", true);

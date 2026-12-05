@@ -1627,11 +1627,13 @@ bool OBSBasic::ResetAudio()
 		ai.fixed_buffering = true;
 	}
 
-	/* the audio buffer size setting of earlier builds is gone (always 1024 frames now) */
-	if (config_has_user_value(App()->GetUserConfig(), "Audio", "AudioBlockSize")) {
-		config_remove_value(App()->GetUserConfig(), "Audio", "AudioBlockSize");
-		config_save_safe(App()->GetUserConfig(), "tmp", nullptr);
-	}
+	/* Audio block size (Settings > Audio, default 512 frames). It can only change while no
+	 * audio output is open, i.e. at startup; a change in Settings asks for a restart. */
+	uint32_t blockSize = (uint32_t)config_get_uint(App()->GetUserConfig(), "Audio", "AudioBlockSize");
+	if (!blockSize)
+		blockSize = 512;
+	if (!audio_output_set_block_frames(blockSize))
+		blog(LOG_WARNING, "Audio buffer size %u not applied (audio is running); restart to use it", blockSize);
 
 	return obs_reset_audio2(&ai);
 }

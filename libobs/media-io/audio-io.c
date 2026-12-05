@@ -129,6 +129,27 @@ static inline void audio_input_free(struct audio_input *input)
 	audio_resampler_destroy(input->resampler);
 }
 
+static volatile long open_outputs = 0;
+static uint32_t block_frames = AUDIO_OUTPUT_FRAMES_MAX;
+
+uint32_t audio_output_get_block_frames(void)
+{
+	return block_frames;
+}
+
+bool audio_output_set_block_frames(uint32_t frames)
+{
+	if (os_atomic_load_long(&open_outputs) > 0)
+		return false;
+	frames = (frames + AUDIO_OUTPUT_FRAMES_STEP / 2) / AUDIO_OUTPUT_FRAMES_STEP * AUDIO_OUTPUT_FRAMES_STEP;
+	if (frames < AUDIO_OUTPUT_FRAMES_MIN)
+		frames = AUDIO_OUTPUT_FRAMES_MIN;
+	if (frames > AUDIO_OUTPUT_FRAMES_MAX)
+		frames = AUDIO_OUTPUT_FRAMES_MAX;
+	block_frames = frames;
+	return true;
+}
+
 struct audio_mix {
 	DARRAY(struct audio_input) inputs;
 	float buffer[MAX_AUDIO_CHANNELS][AUDIO_OUTPUT_FRAMES_MAX];
@@ -137,6 +158,7 @@ struct audio_mix {
 
 struct audio_output {
 	struct audio_output_info info;
+	bool counted_open; /* contributes to open_outputs */
 	size_t block_size;
 	size_t channels;
 	size_t planes;
@@ -489,6 +511,8 @@ int audio_output_open(audio_t **audio, struct audio_output_info *info)
 
 	out->initialized = true;
 	*audio = out;
+	os_atomic_inc_long(&open_outputs);
+	out->counted_open = true;
 	return AUDIO_OUTPUT_SUCCESS;
 
 fail2:
@@ -513,6 +537,10 @@ void audio_output_close(audio_t *audio)
 		os_event_destroy(audio->stop_event);
 		pthread_mutex_destroy(&audio->input_mutex);
 	}
+
+	/* only now may the block size change: the audio thread has stopped */
+	if (audio->counted_open)
+		os_atomic_dec_long(&open_outputs);
 
 	for (size_t mix_idx = 0; mix_idx < MAX_AUDIO_MIXES; mix_idx++) {
 		struct audio_mix *mix = &audio->mixes[mix_idx];
