@@ -46,6 +46,11 @@ float DbToMul(double db)
 }
 } // namespace
 
+void MonitorVolume::ApplySaved()
+{
+	obs_set_monitoring_volume(DbToMul(SavedDb()));
+}
+
 MonitorVolume::MonitorVolume(QWidget *parent) : QWidget(parent)
 {
 	auto *hl = new QHBoxLayout(this);
@@ -134,7 +139,7 @@ bool MonitorVolume::eventFilter(QObject *obj, QEvent *event)
 		}
 		return true;
 	}
-	if (event->type() == QEvent::Wheel && obj == readout) {
+	if (event->type() == QEvent::Wheel && (obj == readout || obj == slider)) {
 		const int d = static_cast<QWheelEvent *>(event)->angleDelta().y();
 		slider->setValue(slider->value() + (d > 0 ? 1 : d < 0 ? -1 : 0));
 		return true;

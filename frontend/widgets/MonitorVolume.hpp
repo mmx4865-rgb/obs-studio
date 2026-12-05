@@ -17,8 +17,9 @@ class QSlider;
 class MonitorVolume : public QWidget {
 	Q_OBJECT
 public:
-	/* applies the saved volume to libobs */
 	explicit MonitorVolume(QWidget *parent = nullptr);
+	/* the saved level into libobs (at startup, right after the audio is set up) */
+	static void ApplySaved();
 
 	static constexpr int kMinDb = -60; /* the bottom of the slider is "off" */
 

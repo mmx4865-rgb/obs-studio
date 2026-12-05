@@ -12,7 +12,6 @@
 
 namespace {
 constexpr double kPi = 3.14159265358979323846;
-constexpr double kAbsGateLufs = -70.0;
 
 double LufsToEnergy(double lufs)
 {
@@ -277,26 +276,92 @@ double LoudnessMeter::GatedRange(const std::vector<double> &e)
 	return pct(0.95) - pct(0.10);
 }
 
+/* Histograms of gating-block / short-term loudness (0.01 LU bins from the absolute gate up):
+ * integrated and range cost the same after a minute or a day of audio. Each bin also sums the
+ * energies, so the integrated mean stays energy-exact; only the relative gate is placed to the
+ * 0.01 LU bin. */
+void LoudnessMeter::Histogram::Clear()
+{
+	count.assign(kBins, 0);
+	energy.assign(kBins, 0.0);
+	total = 0.0;
+	n = 0;
+}
+
+void LoudnessMeter::Histogram::Add(double e)
+{
+	const double l = EnergyToLufs(e);
+	if (!(l > kAbsGateLufs)) /* below the absolute gate (or silence): never counted */
+		return;
+	const int b = std::min(kBins - 1, (int)((l - kAbsGateLufs) / kBinLu));
+	if (count.empty())
+		Clear();
+	count[b]++;
+	energy[b] += e;
+	total += e;
+	n++;
+}
+
+double LoudnessMeter::Histogram::Integrated() const
+{
+	if (!n)
+		return -HUGE_VAL;
+	const double gate = EnergyToLufs(total / n * 0.1); /* relative gate: -10 LU */
+	double sum = 0.0;
+	uint64_t cnt = 0;
+	for (int b = 0; b < kBins; b++) {
+		if (!count[b] || kAbsGateLufs + (b + 0.5) * kBinLu <= gate)
+			continue;
+		sum += energy[b];
+		cnt += count[b];
+	}
+	return cnt ? EnergyToLufs(sum / cnt) : -HUGE_VAL;
+}
+
+double LoudnessMeter::Histogram::Range() const
+{
+	if (!n)
+		return 0.0;
+	const double gate = EnergyToLufs(total / n * 0.01); /* relative gate: -20 LU */
+	int first = 0;
+	while (first < kBins && kAbsGateLufs + (first + 0.5) * kBinLu <= gate)
+		first++;
+	uint64_t cnt = 0;
+	for (int b = first; b < kBins; b++)
+		cnt += count[b];
+	if (cnt < 2)
+		return 0.0;
+	/* the value at a fractional rank of the sorted list, as in GatedRange() */
+	auto at = [&](double rank) {
+		uint64_t seen = 0;
+		for (int b = first; b < kBins; b++) {
+			seen += count[b];
+			if ((double)seen > rank)
+				return kAbsGateLufs + (b + 0.5) * kBinLu;
+		}
+		return kAbsGateLufs + (kBins - 0.5) * kBinLu;
+	};
+	auto pct = [&](double p) {
+		const double idx = p * (double)(cnt - 1);
+		const double lo = std::floor(idx);
+		const double a = at(lo), b = at(std::min(lo + 1.0, (double)(cnt - 1)));
+		return a + (b - a) * (idx - lo);
+	};
+	return pct(0.95) - pct(0.10);
+}
+
 LoudnessMeter::Values LoudnessMeter::Read()
 {
 	Values v;
-	size_t nb = 0, ns = 0;
+	std::vector<double> nb, ns;
+	bool reset = false;
 	{
+		/* only swaps under the lock: the audio thread never waits for the bookkeeping */
 		std::lock_guard<std::mutex> lock(mutex);
-		if (resetUi) {
-			blocks.clear();
-			shorts.clear();
-			integrated = -HUGE_VAL;
-			range = 0.0;
-			shortsAtRange = 0;
-			resetUi = false;
-		}
-		nb = newBlocks.size();
-		ns = newShorts.size();
-		blocks.insert(blocks.end(), newBlocks.begin(), newBlocks.end());
-		shorts.insert(shorts.end(), newShorts.begin(), newShorts.end());
-		newBlocks.clear();
-		newShorts.clear();
+		reset = resetUi;
+		resetUi = false;
+		nb.swap(newBlocks);
+		ns.swap(newShorts);
 		v.momentary = momentary;
 		v.shortTerm = shortTerm;
 		v.momentaryMax = momentaryMax;
@@ -306,13 +371,25 @@ LoudnessMeter::Values LoudnessMeter::Read()
 		peak = 0.0;
 		v.seconds = subSinceReset / 10.0;
 	}
+	if (reset) {
+		blockHist.Clear();
+		shortHist.Clear();
+		integrated = -HUGE_VAL;
+		range = 0.0;
+		shortsSinceRange = 0;
+	}
 
-	if (nb)
-		integrated = GatedIntegrated(blocks);
-	/* the range sorts every short-term value: once a second is plenty */
-	if (ns && shorts.size() >= shortsAtRange + 10) {
-		range = GatedRange(shorts);
-		shortsAtRange = shorts.size();
+	for (double e : nb)
+		blockHist.Add(e);
+	for (double e : ns)
+		shortHist.Add(e);
+	if (!nb.empty())
+		integrated = blockHist.Integrated();
+	/* the range once a second is plenty */
+	shortsSinceRange += ns.size();
+	if (shortsSinceRange >= 10) {
+		range = shortHist.Range();
+		shortsSinceRange = 0;
 	}
 	v.integrated = integrated;
 	v.range = range;

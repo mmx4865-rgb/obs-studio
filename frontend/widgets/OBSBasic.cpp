@@ -29,6 +29,7 @@
 #include <docks/YouTubeAppDock.hpp>
 #endif
 #include <docks/LoudnessDock.hpp>
+#include <widgets/MonitorVolume.hpp>
 #include <dialogs/NameDialog.hpp>
 #include <dialogs/OBSAbout.hpp>
 #include <dialogs/OBSBasicAdvAudio.hpp>
@@ -931,6 +932,8 @@ void OBSBasic::OBSInit()
 		throw "Failed to load basic.ini";
 	if (!ResetAudio())
 		throw "Failed to initialize audio";
+	/* the saved headphone level, before any source can be monitored */
+	MonitorVolume::ApplySaved();
 
 	int ret = 0;
 

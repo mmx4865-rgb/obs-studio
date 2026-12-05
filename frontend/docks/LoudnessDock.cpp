@@ -40,15 +40,19 @@ std::vector<double> Weights(enum speaker_layout layout, size_t channels)
 		if (channels > 2)
 			w[2] = 0.0;
 		break;
-	case SPEAKERS_4POINT0: /* FL FR FC RC */
-		if (channels > 3)
-			w[3] = 1.41;
-		break;
+	/* 1.41 only for channels at 60-120 degrees (BS.1770-4 table 3): the 5.1 surrounds and the
+	 * 7.1 sides; rear centre and the 7.1 backs count 1.0 */
 	case SPEAKERS_4POINT1: /* FL FR FC LFE RC */
+		if (channels > 3)
+			w[3] = 0.0;
+		break;
 	case SPEAKERS_5POINT1: /* FL FR FC LFE RL RR */
-	case SPEAKERS_7POINT1: /* FL FR FC LFE RL RR SL SR */
 		for (size_t c = 3; c < channels; c++)
 			w[c] = c == 3 ? 0.0 : 1.41;
+		break;
+	case SPEAKERS_7POINT1: /* FL FR FC LFE RL RR SL SR */
+		for (size_t c = 3; c < channels; c++)
+			w[c] = c == 3 ? 0.0 : c >= 6 ? 1.41 : 1.0;
 		break;
 	default:
 		break;
@@ -153,6 +157,7 @@ void LoudnessPanel::SaveSettings()
 	config_set_int(cfg, kSection, "LoudnessTrack", trackBox->currentIndex());
 	config_set_double(cfg, kSection, "LoudnessTarget", kTargets[std::max(0, targetBox->currentIndex())]);
 	config_set_bool(cfg, kSection, "LoudnessAutoReset", autoReset->isChecked());
+	config_save_safe(cfg, "tmp", nullptr);
 }
 
 void LoudnessPanel::Connect()

@@ -102,7 +102,20 @@ private:
 	bool resetUi = false; /* Read() drops its gating history */
 
 	/* UI thread */
-	std::vector<double> blocks, shorts;
+	static constexpr double kAbsGateLufs = -70.0;
+	static constexpr double kBinLu = 0.01;
+	static constexpr int kBins = 8000; /* -70 .. +10 LUFS */
+	struct Histogram {
+		std::vector<uint32_t> count;
+		std::vector<double> energy;
+		double total = 0.0; /* every value above the absolute gate */
+		uint64_t n = 0;
+		void Clear();
+		void Add(double energy);
+		double Integrated() const; /* BS.1770-4 relative gate */
+		double Range() const;      /* EBU Tech 3342 */
+	};
+	Histogram blockHist, shortHist;
 	double integrated = -HUGE_VAL, range = 0.0;
-	size_t shortsAtRange = 0;
+	size_t shortsSinceRange = 0;
 };
