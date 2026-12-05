@@ -76,7 +76,8 @@ juce_add_plugin(ZeroRes
 
 target_sources(ZeroRes PRIVATE
   source/PluginProcessor.cpp source/PluginProcessor.h
-  source/PluginEditor.cpp source/PluginEditor.h)
+  source/PluginEditor.cpp source/PluginEditor.h source/Presets.h
+  source/ui/GraphView.cpp source/ui/GraphView.h source/ui/Theme.h source/ui/Widgets.h)
 
 target_compile_definitions(ZeroRes PUBLIC
   JUCE_WEB_BROWSER=0

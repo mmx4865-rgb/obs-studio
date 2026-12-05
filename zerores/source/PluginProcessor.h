@@ -40,12 +40,24 @@ public:
     // ---- for the editor
     juce::AudioProcessorValueTreeState apvts;
     const zerores::Engine& engine() const { return engine_; }
+    zerores::Params readParams() const;
+    bool isSidechainConnected() const;
+
+    // factory presets (message thread)
+    void applyPreset(int index);
+    int currentPreset() const { return (int)apvts.state.getProperty("preset", 0); }
+
+    // A/B compare (message thread)
+    int abSlot() const { return abSlot_; }
+    void selectAB(int slot);
+    void copyABToOther();
 
     static constexpr int kStateVersion = 1;
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
-    zerores::Params readParams() const;
+    juce::ValueTree abState_[2];
+    int abSlot_ = 0;
     void processChunk(juce::AudioBuffer<float>& buffer, int start, int n);
 
     zerores::Engine engine_;

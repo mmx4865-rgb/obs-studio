@@ -45,6 +45,10 @@ local function renderCase(name, wav, params)
 end
 
 os.remove(logf)
+-- pin the project rate: otherwise REAPER follows the audio device (e.g. 44.1 kHz)
+-- and resamples the 48 kHz test files, which breaks the bit-exact null checks
+reaper.GetSetProjectInfo(0, "PROJECT_SRATE", 48000, true)
+reaper.GetSetProjectInfo(0, "PROJECT_SRATE_USE", 1, true)
 log("start " .. fxname)
 -- depth/detail are 0..10, maxCut 0..40 dB -> normalised 0..1
 renderCase("null", "res.wav", {["Max Cut"] = 0.0})

@@ -4,28 +4,50 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "PluginProcessor.h"
+#include "ui/GraphView.h"
+#include "ui/Theme.h"
+#include "ui/Widgets.h"
 
-// Live reduction graph: desired cut per frequency (log axis), ~30 fps.
-class ReductionView final : public juce::Component, private juce::Timer {
+class ZeroResEditor final : public juce::AudioProcessorEditor, private juce::Timer {
 public:
-    explicit ReductionView(const ZeroResProcessor& p);
+    explicit ZeroResEditor(ZeroResProcessor& p);
+    ~ZeroResEditor() override;
     void paint(juce::Graphics& g) override;
+    void resized() override;
 
 private:
     void timerCallback() override;
-    const ZeroResProcessor& proc_;
-    std::vector<float> curve_, peak_;
-};
+    void refreshAB();
 
-// First version: live graph + host-generic controls. Custom UI comes later.
-class ZeroResEditor final : public juce::AudioProcessorEditor {
-public:
-    explicit ZeroResEditor(ZeroResProcessor& p);
-    void resized() override;
-    void paint(juce::Graphics& g) override;
+    ZeroResProcessor& proc;
+    zrui::LookAndFeel lnf;
+    juce::TooltipWindow tooltips{this, 600};
 
-private:
-    ReductionView graph_;
-    juce::GenericAudioProcessorEditor generic_;
-    juce::Viewport viewport_;
+    // header
+    juce::Label title;
+    zrui::Segmented mode;
+    juce::ComboBox presets;
+    juce::TextButton abA{"A"}, abB{"B"}, abCopy{"A>B"};
+    zrui::Toggle sidechain;
+    juce::Label scStatus;
+
+    // main controls
+    zrui::Knob depth, detail, attack, release;
+    zrui::GraphView graph;
+    juce::ComboBox range;
+
+    // side panel
+    zrui::Section secStereo{"Stereo"}, secTilt{"Tilt  (low / high)"}, secScale{"Scale"};
+    zrui::Segmented stereoMode;
+    zrui::BarSlider link;
+    juce::Label tiltLabels[3];
+    zrui::BarSlider tDetLo, tDetHi, tAtkLo, tAtkHi, tRelLo, tRelHi;
+    zrui::BarSlider maxCut;
+
+    // footer
+    zrui::Toggle bypass, delta;
+    zrui::BarSlider mix, out;
+    juce::Label status;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ZeroResEditor)
 };

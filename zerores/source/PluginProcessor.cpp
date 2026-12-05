@@ -1,6 +1,7 @@
 #include "PluginProcessor.h"
 
 #include "PluginEditor.h"
+#include "Presets.h"
 
 using namespace juce;
 
@@ -214,6 +215,52 @@ void ZeroResProcessor::processChunk(AudioBuffer<float>& buffer, int start, int n
             io[c][s] = y * g;
         }
     }
+}
+
+bool ZeroResProcessor::isSidechainConnected() const
+{
+    if (getBusCount(true) < 2) return false;
+    auto* bus = getBus(true, 1);
+    return bus != nullptr && bus->isEnabled() && bus->getNumberOfChannels() > 0;
+}
+
+void ZeroResProcessor::applyPreset(int index)
+{
+    const auto& list = factoryPresets();
+    if (index < 0 || index >= (int)list.size()) return;
+    for (auto* param : getParameters())
+        if (auto* rp = dynamic_cast<RangedAudioParameter*>(param))
+            if (rp->getParameterID() != "bypass") {
+                rp->beginChangeGesture();
+                rp->setValueNotifyingHost(rp->getDefaultValue());
+                rp->endChangeGesture();
+            }
+    for (const auto& [id, value] : list[(size_t)index].values)
+        if (auto* rp = apvts.getParameter(id)) {
+            rp->beginChangeGesture();
+            rp->setValueNotifyingHost(rp->convertTo0to1(value));
+            rp->endChangeGesture();
+        }
+    apvts.state.setProperty("preset", index, nullptr);
+}
+
+void ZeroResProcessor::selectAB(int slot)
+{
+    slot = jlimit(0, 1, slot);
+    if (slot == abSlot_) return;
+    abState_[abSlot_] = apvts.copyState();
+    if (abState_[slot].isValid()) {
+        // keep host bypass out of the comparison
+        const bool bypassed = bypassParam_->get();
+        apvts.replaceState(abState_[slot].createCopy());
+        bypassParam_->setValueNotifyingHost(bypassed ? 1.0f : 0.0f);
+    }
+    abSlot_ = slot;
+}
+
+void ZeroResProcessor::copyABToOther()
+{
+    abState_[1 - abSlot_] = apvts.copyState();
 }
 
 AudioProcessorEditor* ZeroResProcessor::createEditor() { return new ZeroResEditor(*this); }
