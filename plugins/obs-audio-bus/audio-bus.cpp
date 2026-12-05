@@ -939,7 +939,8 @@ static bool drive_once()
 			oa.timestamp = r->drive_ts;
 			r->drive_ts += dur;
 			t_driving = true;
-			obs_source_output_audio(src, &oa);
+			/* sent audio: the track's input channels setting is for its own input only */
+			obs_source_output_sent_audio(src, &oa);
 			t_driving = false;
 		}
 		obs_source_release(src);

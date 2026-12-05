@@ -1158,6 +1158,10 @@ enum obs_input_channels {
 };
 EXPORT void obs_source_set_input_channels(obs_source_t *source, enum obs_input_channels mode);
 EXPORT enum obs_input_channels obs_source_get_input_channels(const obs_source_t *source);
+/** StudioPulse: obs_source_output_audio for audio sent into a source from elsewhere (a bus send
+ * driving a silent track): its input channels setting is not applied, as it is not applied to
+ * sends mixed in while the source has audio of its own */
+EXPORT void obs_source_output_sent_audio(obs_source_t *source, const struct obs_source_audio *audio);
 
 /** Sets the audio sync offset (in nanoseconds) for a source */
 EXPORT void obs_source_set_sync_offset(obs_source_t *source, int64_t offset);

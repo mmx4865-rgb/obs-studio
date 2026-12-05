@@ -3877,11 +3877,14 @@ static void downmix_to_mono_planar(struct obs_source *source, uint32_t frames)
 	}
 }
 
+/* set while obs_source_output_sent_audio runs (same thread) */
+static THREAD_LOCAL bool outputting_sent_audio = false;
+
 /* StudioPulse: one input channel (or both, averaged) on both front channels, at the same level */
 static void apply_input_channels(struct obs_source *source, uint32_t frames)
 {
 	const long mode = os_atomic_load_long(&source->input_channels);
-	if (mode == OBS_INPUT_CHANNELS_STEREO)
+	if (mode == OBS_INPUT_CHANNELS_STEREO || outputting_sent_audio)
 		return;
 	float **data = (float **)source->audio_data.data;
 	if (!data[0] || !data[1])
@@ -3973,6 +3976,13 @@ static void process_audio(obs_source_t *source, const struct obs_source_audio *a
 
 	if (!mono_output && (source->flags & OBS_SOURCE_FLAG_FORCE_MONO) != 0)
 		downmix_to_mono_planar(source, frames);
+}
+
+void obs_source_output_sent_audio(obs_source_t *source, const struct obs_source_audio *audio)
+{
+	outputting_sent_audio = true;
+	obs_source_output_audio(source, audio);
+	outputting_sent_audio = false;
 }
 
 void obs_source_output_audio(obs_source_t *source, const struct obs_source_audio *audio_in)
