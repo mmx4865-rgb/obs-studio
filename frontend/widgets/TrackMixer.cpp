@@ -418,6 +418,178 @@ bool SetMasterSend(obs_source_t *source, bool on)
 	return true;
 }
 
+/* ---- bus FX bypass ---- */
+
+#define P_BYPASS "fx_bypass"
+#define P_BYPASS_LIST "fx_bypass_list"
+#define P_BYPASS_CHILDREN "fx_bypass_children"
+
+bool IsBus(obs_source_t *source)
+{
+	if (!source)
+		return false;
+	const char *id = obs_source_get_unversioned_id(source);
+	return id && strcmp(id, RETURN_ID) == 0 && !IsMaster(source);
+}
+
+/* the bus and every track in it, nested buses included */
+static std::vector<OBSSource> folder_tree(obs_source_t *bus)
+{
+	std::vector<OBSSource> all;
+	obs_enum_sources(
+		[](void *param, obs_source_t *src) {
+			if (obs_source_get_output_flags(src) & OBS_SOURCE_AUDIO)
+				static_cast<std::vector<OBSSource> *>(param)->emplace_back(src);
+			return true;
+		},
+		&all);
+	std::vector<OBSSource> out{OBSSource(bus)};
+	std::set<obs_source_t *> in{bus};
+	/* outside the enumeration: FolderParent reads filters and settings */
+	for (bool grew = true; grew;) {
+		grew = false;
+		for (OBSSource &s : all) {
+			if (in.count(s))
+				continue;
+			OBSSource parent = FolderParent(s);
+			if (parent && in.count(parent)) {
+				in.insert(s);
+				out.push_back(s);
+				grew = true;
+			}
+		}
+	}
+	return out;
+}
+
+bool FxBypassed(obs_source_t *bus)
+{
+	if (!bus)
+		return false;
+	OBSDataAutoRelease priv = obs_source_get_private_settings(bus);
+	return obs_data_get_bool(priv, P_BYPASS);
+}
+
+int FxBypassedCount(obs_source_t *bus)
+{
+	if (!bus)
+		return 0;
+	OBSDataAutoRelease priv = obs_source_get_private_settings(bus);
+	OBSDataArrayAutoRelease list = obs_data_get_array(priv, P_BYPASS_LIST);
+	return list ? (int)obs_data_array_count(list) : 0;
+}
+
+bool FxBypassChildren(obs_source_t *bus)
+{
+	if (!bus)
+		return false;
+	OBSDataAutoRelease priv = obs_source_get_private_settings(bus);
+	return obs_data_get_bool(priv, P_BYPASS_CHILDREN);
+}
+
+static OBSSource filter_by_uuid(obs_source_t *parent, const char *uuid)
+{
+	struct Find {
+		const char *uuid;
+		OBSSource found;
+	} find{uuid, OBSSource()};
+	obs_source_enum_filters(
+		parent,
+		[](obs_source_t *, obs_source_t *f, void *param) {
+			auto *fd = static_cast<Find *>(param);
+			const char *u = obs_source_get_uuid(f);
+			if (!fd->found && u && strcmp(u, fd->uuid) == 0)
+				fd->found = f;
+		},
+		&find);
+	return find.found;
+}
+
+static void set_fx_bypass(obs_source_t *bus, bool on, bool withChildren, bool save);
+
+/* a bypassed bus removed: its tracks' FX must not stay off with nobody to turn them back on */
+static void bus_removed(void *, calldata_t *cd)
+{
+	obs_source_t *src = static_cast<obs_source_t *>(calldata_ptr(cd, "source"));
+	if (!IsBus(src) || !FxBypassed(src))
+		return;
+	/* the whole collection is being cleared (closing, switching, loading): the bypass stays
+	 * saved as it is */
+	OBSBasic *m = OBSBasic::Get();
+	if (!m || m->SavingDisabled())
+		return;
+	set_fx_bypass(src, false, false, false);
+	/* may run outside the UI thread (last reference released): save from there */
+	if (OBSBasic *main = OBSBasic::Get())
+		QTimer::singleShot(0, main, [main] { main->SaveProject(); });
+}
+
+void WatchBypassedBuses()
+{
+	static bool connected = false;
+	if (connected)
+		return;
+	connected = true;
+	/* removed from the source list, or destroyed (its last scene item deleted) */
+	signal_handler_connect(obs_get_signal_handler(), "source_remove", bus_removed, nullptr);
+	signal_handler_connect(obs_get_signal_handler(), "source_destroy", bus_removed, nullptr);
+}
+
+void SetFxBypass(obs_source_t *bus, bool on, bool withChildren)
+{
+	set_fx_bypass(bus, on, withChildren, true);
+}
+
+static void set_fx_bypass(obs_source_t *bus, bool on, bool withChildren, bool save)
+{
+	if (!IsBus(bus) || on == FxBypassed(bus))
+		return;
+	OBSDataAutoRelease priv = obs_source_get_private_settings(bus);
+	int changed = 0;
+	if (on) {
+		std::vector<OBSSource> tracks = withChildren ? folder_tree(bus) : std::vector<OBSSource>{OBSSource(bus)};
+		OBSDataArrayAutoRelease list = obs_data_array_create();
+		for (OBSSource &t : tracks) {
+			for (OBSSource &f : FxFilters(t)) {
+				if (!obs_source_enabled(f))
+					continue; /* already off: stays off when the bypass ends */
+				OBSDataAutoRelease item = obs_data_create();
+				obs_data_set_string(item, "src", obs_source_get_uuid(t));
+				obs_data_set_string(item, "fx", obs_source_get_uuid(f));
+				obs_data_array_push_back(list, item);
+				obs_source_set_enabled(f, false);
+				changed++;
+			}
+		}
+		obs_data_set_array(priv, P_BYPASS_LIST, list);
+		obs_data_set_bool(priv, P_BYPASS_CHILDREN, withChildren);
+		obs_data_set_bool(priv, P_BYPASS, true);
+	} else {
+		OBSDataArrayAutoRelease list = obs_data_get_array(priv, P_BYPASS_LIST);
+		const size_t n = list ? obs_data_array_count(list) : 0;
+		for (size_t i = 0; i < n; i++) {
+			OBSDataAutoRelease item = obs_data_array_item(list, i);
+			OBSSourceAutoRelease t = obs_get_source_by_uuid(obs_data_get_string(item, "src"));
+			if (!t)
+				continue; /* track removed meanwhile */
+			OBSSource f = filter_by_uuid(t, obs_data_get_string(item, "fx"));
+			if (f && !obs_source_enabled(f)) {
+				obs_source_set_enabled(f, true);
+				changed++;
+			}
+		}
+		obs_data_erase(priv, P_BYPASS_LIST);
+		obs_data_erase(priv, P_BYPASS_CHILDREN);
+		obs_data_set_bool(priv, P_BYPASS, false);
+	}
+	blog(LOG_INFO, "[track] FX bypass of bus '%s' %s%s: %d FX turned %s", obs_source_get_name(bus),
+	     on ? "on" : "off", on && withChildren ? " (with its tracks)" : "", changed, on ? "off" : "back on");
+	if (!save)
+		return;
+	if (OBSBasic *main = OBSBasic::Get())
+		main->SaveProject();
+}
+
 void OpenFx(obs_source_t *source, obs_source_t *filter, bool addFx)
 {
 	OBSBasic *main = OBSBasic::Get();
@@ -445,7 +617,7 @@ namespace {
 /* painted slot (no theme style: exact size at every zoom) */
 class FxSlot : public QAbstractButton {
 public:
-	enum Kind { On, Off, Add };
+	enum Kind { On, Off, Add, BypassOn, BypassOff };
 	FxSlot(Kind k, QWidget *parent) : QAbstractButton(parent), kind(k)
 	{
 		setFocusPolicy(Qt::TabFocus);
@@ -462,6 +634,28 @@ protected:
 		const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
 		const bool hover = underMouse();
 		QColor text;
+		if (kind == BypassOn || kind == BypassOff) {
+			/* bus FX bypass key: amber lamp while the FX are bypassed */
+			const bool lit = kind == BypassOn;
+			QLinearGradient g(r.topLeft(), r.bottomLeft());
+			g.setColorAt(0, lit ? QColor(0x5a, 0x3c, 0x12) : QColor(0x1d, 0x21, 0x24));
+			g.setColorAt(1, lit ? QColor(0x3c, 0x27, 0x0b) : QColor(0x15, 0x18, 0x1a));
+			p.setPen(QPen(lit ? QColor(0xf8, 0xac, 0x3d, 200) : QColor(0x0a, 0x0d, 0x0f), 1));
+			p.setBrush(g);
+			p.drawRoundedRect(r, 2, 2);
+			text = lit ? (hover ? QColor(0xff, 0xe2, 0xb0) : QColor(0xf8, 0xac, 0x3d))
+				   : (hover ? QColor(0xd8, 0xdd, 0xe0) : QColor(0x7c, 0x86, 0x8d));
+			QFont f = Console::LabelFont(std::max(7.0, height() * 0.62), 700);
+			p.setFont(f);
+			p.setPen(text);
+			p.drawText(r, Qt::AlignCenter, this->text());
+			if (hasFocus()) {
+				p.setPen(QPen(QColor(0xf8, 0xac, 0x3d, 140), 1));
+				p.setBrush(Qt::NoBrush);
+				p.drawRoundedRect(r.adjusted(1, 1, -1, -1), 2, 2);
+			}
+			return;
+		}
 		if (kind == Add) {
 			p.setPen(QPen(hover ? QColor(0x6b, 0x76, 0x7d) : QColor(0x3e, 0x47, 0x4d), 1, Qt::DashLine));
 			p.setBrush(Qt::NoBrush);
@@ -515,6 +709,7 @@ TrackFxBox::TrackFxBox(obs_source_t *source, bool vertical_, QWidget *parent)
 		       : static_cast<QBoxLayout *>(new QHBoxLayout(this));
 	box->setContentsMargins(0, 0, 0, 0);
 	box->setSpacing(vertical ? 1 : 3);
+	Track::WatchBypassedBuses();
 	setSizePolicy(vertical ? QSizePolicy::Fixed : QSizePolicy::Maximum, QSizePolicy::Fixed);
 	Rebuild();
 }
@@ -593,6 +788,10 @@ void TrackFxBox::Rebuild()
 		});
 		box->addWidget(b);
 		fxSlots.push_back(b);
+		if (QAbstractButton *byp = MakeBypassKey(src)) {
+			byp->setFixedSize(36, h);
+			box->addWidget(byp);
+		}
 		return;
 	}
 
@@ -646,13 +845,75 @@ void TrackFxBox::Rebuild()
 		OBSSourceAutoRelease s = OBSGetStrongRef(weak);
 		Track::OpenFx(s, nullptr, !more);
 	});
-	box->addWidget(add);
+	QAbstractButton *byp = MakeBypassKey(src);
+	if (byp && vertical) {
+		/* bus: the third row is shared with the FX bypass key */
+		QFontMetrics fm(Console::LabelFont(std::max(7.0, h * 0.62), 700));
+		const int bw = std::min(w / 2, fm.horizontalAdvance(byp->text()) + 8);
+		byp->setFixedSize(bw, h);
+		add->setFixedSize(w - bw - 2, h);
+		auto *row = new QHBoxLayout;
+		row->setContentsMargins(0, 0, 0, 0);
+		row->setSpacing(2);
+		row->addWidget(add);
+		row->addWidget(byp);
+		box->addLayout(row);
+	} else {
+		box->addWidget(add);
+		if (byp) {
+			byp->setFixedSize(36, h);
+			box->addWidget(byp);
+		}
+	}
 	if (vertical) {
 		box->addStretch(1);
 		setFixedSize(w, 3 * h + 2 * box->spacing());
 	}
 	if (QWidget *p = parentWidget())
 		p->updateGeometry();
+}
+
+QAbstractButton *TrackFxBox::MakeBypassKey(obs_source_t *src)
+{
+	if (!Track::IsBus(src))
+		return nullptr;
+	const bool on = Track::FxBypassed(src);
+	auto *b = new FxSlot(on ? FxSlot::BypassOn : FxSlot::BypassOff, this);
+	b->setText(QStringLiteral("BYP"));
+	b->setAccessibleName(QTStr("Track.BypassKey"));
+	b->setToolTip(on ? QTStr(Track::FxBypassChildren(src) ? "Track.BypassOnTipAll" : "Track.BypassOnTipBus")
+				   .arg(Track::FxBypassedCount(src))
+			 : QTStr("Track.BypassOffTip"));
+	fxSlots.push_back(b); /* deleted with the slots on the next rebuild */
+	auto refresh = [this] { QMetaObject::invokeMethod(this, "Rebuild", Qt::QueuedConnection); };
+	connect(b, &QAbstractButton::clicked, this, [this, refresh] {
+		OBSSourceAutoRelease s = OBSGetStrongRef(weak);
+		if (!s)
+			return;
+		Track::SetFxBypass(s, !Track::FxBypassed(s), true);
+		refresh();
+	});
+	b->setContextMenuPolicy(Qt::CustomContextMenu);
+	connect(b, &QWidget::customContextMenuRequested, this, [this, b, refresh] {
+		OBSSourceAutoRelease s = OBSGetStrongRef(weak);
+		if (!s)
+			return;
+		OBSSource src(s.Get());
+		const bool on = Track::FxBypassed(src);
+		QMenu menu; /* no parent: the strip may be deleted while it is open */
+		QAction *all = menu.addAction(QTStr("Track.BypassAll"));
+		QAction *bus = menu.addAction(QTStr("Track.BypassBus"));
+		QAction *back = menu.addAction(QTStr("Track.BypassEnd"));
+		all->setEnabled(!on);
+		bus->setEnabled(!on);
+		back->setEnabled(on);
+		QAction *picked = menu.exec(b->mapToGlobal(QPoint(0, b->height())));
+		if (!picked)
+			return;
+		Track::SetFxBypass(src, picked != back, picked == all);
+		refresh();
+	});
+	return b;
 }
 
 void TrackFxBox::SlotMenu(obs_source_t *filter, QAbstractButton *b)

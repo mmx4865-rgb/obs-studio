@@ -67,6 +67,18 @@ bool MasterSend(obs_source_t *source);
 /* false if not possible (the track is in a bus: the bus decides) */
 bool SetMasterSend(obs_source_t *source, bool on);
 
+/* bus (folder) tracks: Bus Returns other than MASTER */
+bool IsBus(obs_source_t *source);
+/* FX bypass of a bus: turns off the FX that are on - on the bus and, withChildren, on the
+ * tracks in it (nested buses too) - and remembers them; off turns exactly those back on.
+ * Faders, sends and routing stay as they are. Saved with the scene collection. */
+bool FxBypassed(obs_source_t *bus);
+int FxBypassedCount(obs_source_t *bus);
+bool FxBypassChildren(obs_source_t *bus);
+void SetFxBypass(obs_source_t *bus, bool on, bool withChildren = true);
+/* once: a bypassed bus that is removed turns its FX back on first */
+void WatchBypassedBuses();
+
 /* open the filters window of `source` with `filter` selected (null: just open it); addFx: also pop
  * up the "add audio filter" menu */
 void OpenFx(obs_source_t *source, obs_source_t *filter, bool addFx = false);
@@ -95,6 +107,8 @@ private:
 	class QAbstractButton *add = nullptr;
 	static void FilterSignal(void *data, calldata_t *);
 	void SlotMenu(obs_source_t *filter, class QAbstractButton *b);
+	/* bus tracks: the FX bypass key (null for other tracks) */
+	class QAbstractButton *MakeBypassKey(obs_source_t *src);
 };
 
 /* ROUTE window of one track: output tracks 1-6 (master), pan, monitoring, sends and receives */
