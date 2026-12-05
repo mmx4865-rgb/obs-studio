@@ -22,7 +22,26 @@
 #include <unistd.h>
 #endif
 
-OBS_DECLARE_MODULE()
+/* Same as OBS_DECLARE_MODULE(), but reports libobs 30.0 instead of the libobs it is built with:
+ * libobs (and PRISM Live Studio, whose engine is 31.0) refuses modules built with a NEWER libobs.
+ * This module uses only API that exists unchanged since libobs 30.0 (struct obs_source_info has
+ * the same layout there; later versions only append fields), so the same DLL also loads in a
+ * regular OBS Studio 30-33 and in PRISM Live Studio. */
+static obs_module_t *obs_module_pointer;
+MODULE_EXPORT void obs_module_set_pointer(obs_module_t *module);
+void obs_module_set_pointer(obs_module_t *module)
+{
+	obs_module_pointer = module;
+}
+obs_module_t *obs_current_module(void)
+{
+	return obs_module_pointer;
+}
+MODULE_EXPORT uint32_t obs_module_ver(void);
+uint32_t obs_module_ver(void)
+{
+	return MAKE_SEMANTIC_VERSION(30, 0, 0);
+}
 OBS_MODULE_USE_DEFAULT_LOCALE("obs-voxdsp", "en-US")
 
 /* Must match VoxDSP src/shm.rs / src/ring.rs (#[repr(C)]). */
