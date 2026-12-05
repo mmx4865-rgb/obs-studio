@@ -159,7 +159,7 @@ float LoudnessMeter::Oversampled(Channel &ch, float x, float bound)
 	ch.hist[ch.histPos + taps] = x;
 	if (std::fabs(x) * firGain > bound)
 		ch.quietRun = 0;
-	else if (++ch.quietRun >= taps)
+	else if (ch.quietRun >= taps || ++ch.quietRun >= taps) /* stops counting: no overflow */
 		return 0.0f;
 	/* newest first: hist[histPos + taps - k] for k = 0 .. taps-1 */
 	const float *newest = ch.hist.data() + ch.histPos + taps;

@@ -824,6 +824,18 @@ void MasterStrip::showEvent(QShowEvent *e)
 {
 	QWidget::showEvent(e);
 	lastTick = 0;
+	/* the peaks collected while hidden are old news: start from the current audio */
+	float drop[2];
+	if (busProvider) {
+		for (int c = 0; c < 2; c++)
+			busPeak[c].exchange(-1.0f);
+	} else {
+		obs_get_master_peak(drop);
+	}
+	for (int c = 0; c < 2; c++) {
+		level[c] = peak[c] = -120.0f;
+		peakTime[c] = 0;
+	}
 	fxPoll = busPoll = 29; /* catch up at once on what changed while hidden */
 	decayPoll = 0;
 	timer.start();
@@ -890,7 +902,7 @@ void MasterStrip::Tick()
 	/* repaint only when the meter would look different (a silent MASTER stays still) */
 	bool changed = false;
 	for (int c = 0; c < 2; c++)
-		if (std::fabs(level[c] - shownLevel[c]) >= 0.1f || std::fabs(peak[c] - shownPeak[c]) >= 0.1f)
+		if (level[c] != shownLevel[c] || peak[c] != shownPeak[c]) /* silence is exactly -120 */
 			changed = true;
 	if (!changed)
 		return;

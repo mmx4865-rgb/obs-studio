@@ -841,19 +841,20 @@ public:
 		/* no bar->adjustSize(): the main window sizes the menu bar, and resizing it here
 		 * made the window resize it back - a resize -> Fit -> resize loop that repainted
 		 * the whole window hundreds of times a second */
-		fittedWidth = bar->width();
 		/* let the menu bar place its items and the corner again at its current size (the
-		 * filter ignores this resize: same width) */
+		 * filter ignores this resize: it is our own) */
 		QResizeEvent re(bar->size(), bar->size());
+		selfResize = true;
 		QCoreApplication::sendEvent(bar, &re);
+		selfResize = false;
 	}
 
 protected:
 	bool eventFilter(QObject *, QEvent *e) override
 	{
-		/* only a new width matters (heights change with the font / style) */
-		if (e->type() == QEvent::Resize && !pending &&
-		    static_cast<QResizeEvent *>(e)->size().width() != fittedWidth) {
+		/* any resize but the one Fit() sends: a new width, a new font / style height, or the
+		 * same-size resize UpdateTitleBar() posts when the title text changes */
+		if (e->type() == QEvent::Resize && !pending && !selfResize) {
 			pending = true;
 			QTimer::singleShot(0, this, [this] {
 				pending = false;
@@ -868,8 +869,8 @@ private:
 	QWidget *corner;
 	QList<QWidget *> drop;
 	bool pending = false;
+	bool selfResize = false;
 	bool compact = false;
-	int fittedWidth = -1;
 };
 } // namespace
 

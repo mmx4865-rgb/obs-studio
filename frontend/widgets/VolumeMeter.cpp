@@ -530,18 +530,22 @@ inline void VolumeMeter::doLayout()
 	resetLevels();
 }
 
+/* would PaintLedMeter light nothing? A level segment needs a position above 0 (some LED is
+ * lit from there on a long meter), the peak-hold segment more than 2 % */
+static inline bool LedBlank(float level, float hold)
+{
+	return Console::DbToPos(level) <= 0.0 && Console::DbToPos(hold) <= 0.02;
+}
+
 bool VolumeMeter::consoleBlankNow()
 {
-	/* PaintLedMeter lights nothing below 2 % of the track (level or peak-hold segment) */
 	QMutexLocker locker(&dataMutex);
 	/* the channels paintEvent shows */
 	const int n = std::min(2, std::max(1, displayNrAudioChannels));
 	for (int c = 0; c < n; c++) {
 		const int ch = (displayNrAudioChannels == 1 && channels > 2) ? 2 : c;
-		for (float v : {currentPeak[ch], displayPeak[ch], displayPeakHold[ch]}) {
-			if (!std::isnan(v) && Console::DbToPos(v) > 0.015)
-				return false;
-		}
+		if (!LedBlank(std::max(currentPeak[ch], displayPeak[ch]), displayPeakHold[ch]))
+			return false;
 	}
 	return true;
 }
@@ -909,7 +913,11 @@ void VolumeMeter::paintEvent(QPaintEvent *event)
 		}
 		Console::PaintLedMeter(painter, widgetRect, n, lv, pk, vertical ? Qt::Vertical : Qt::Horizontal, muted);
 		lastRedrawTime = ts;
-		consolePaintedBlank = event->region().boundingRect() == rect() ? consoleBlankNow() : false;
+		/* from the values just painted (the audio thread may change them meanwhile) */
+		bool blank = event->region().boundingRect() == rect();
+		for (int c = 0; c < n && blank; c++)
+			blank = LedBlank(lv[c], pk[c]);
+		consolePaintedBlank = blank;
 		consolePaintedMuted = muted;
 		return;
 	}

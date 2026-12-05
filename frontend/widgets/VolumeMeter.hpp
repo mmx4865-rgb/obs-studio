@@ -1,6 +1,7 @@
 #pragma once
 
 #include <obs.hpp>
+#include <util/platform.h>
 
 #include <QMutex>
 #include <QWidget>
@@ -162,8 +163,13 @@ public:
 	/* true for a console meter whose last full repaint was blank and that would still be blank */
 	bool consoleUnchanged()
 	{
-		return console && consolePaintedBlank && consolePaintedMuted == muted && !needLayoutChange() &&
-		       consoleBlankNow();
+		if (!(console && consolePaintedBlank && consolePaintedMuted == muted && !needLayoutChange() &&
+		      consoleBlankNow()))
+			return false;
+		/* a skipped frame counts as drawn: the next paint must not take minutes of decay at
+		 * once (a peak arriving with a lower one in the same tick would be lost) */
+		lastRedrawTime = os_gettime_ns();
+		return true;
 	}
 	bool consoleBlankNow();
 	void setConsoleStyle(bool on)
