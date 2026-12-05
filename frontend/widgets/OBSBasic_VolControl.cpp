@@ -28,6 +28,7 @@
 #include <widgets/MonitorVolume.hpp>
 #include <widgets/TrackMixer.hpp>
 #include <dialogs/OBSBasicFilters.hpp>
+#include <QResizeEvent>
 #include <QInputDialog>
 #include <QMenu>
 #include <QPainter>
@@ -837,13 +838,22 @@ public:
 		}
 		corner->setFixedWidth(std::max(0, std::min(need(), std::max(0, room))));
 		corner->setVisible(corner->width() > 0);
-		bar->adjustSize();
+		/* no bar->adjustSize(): the main window sizes the menu bar, and resizing it here
+		 * made the window resize it back - a resize -> Fit -> resize loop that repainted
+		 * the whole window hundreds of times a second */
+		fittedWidth = bar->width();
+		/* let the menu bar place its items and the corner again at its current size (the
+		 * filter ignores this resize: same width) */
+		QResizeEvent re(bar->size(), bar->size());
+		QCoreApplication::sendEvent(bar, &re);
 	}
 
 protected:
 	bool eventFilter(QObject *, QEvent *e) override
 	{
-		if (e->type() == QEvent::Resize && !pending) {
+		/* only a new width matters (heights change with the font / style) */
+		if (e->type() == QEvent::Resize && !pending &&
+		    static_cast<QResizeEvent *>(e)->size().width() != fittedWidth) {
 			pending = true;
 			QTimer::singleShot(0, this, [this] {
 				pending = false;
@@ -859,6 +869,7 @@ private:
 	QList<QWidget *> drop;
 	bool pending = false;
 	bool compact = false;
+	int fittedWidth = -1;
 };
 } // namespace
 

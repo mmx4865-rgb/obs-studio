@@ -530,6 +530,22 @@ inline void VolumeMeter::doLayout()
 	resetLevels();
 }
 
+bool VolumeMeter::consoleBlankNow()
+{
+	/* PaintLedMeter lights nothing below 2 % of the track (level or peak-hold segment) */
+	QMutexLocker locker(&dataMutex);
+	/* the channels paintEvent shows */
+	const int n = std::min(2, std::max(1, displayNrAudioChannels));
+	for (int c = 0; c < n; c++) {
+		const int ch = (displayNrAudioChannels == 1 && channels > 2) ? 2 : c;
+		for (float v : {currentPeak[ch], displayPeak[ch], displayPeakHold[ch]}) {
+			if (!std::isnan(v) && Console::DbToPos(v) > 0.015)
+				return false;
+		}
+	}
+	return true;
+}
+
 inline bool VolumeMeter::detectIdle(uint64_t ts)
 {
 	double timeSinceLastUpdate = (ts - currentLastUpdateTime) * 0.000000001;
@@ -880,6 +896,10 @@ void VolumeMeter::paintEvent(QPaintEvent *event)
 	if (console) {
 		/* StudioPulse console: stereo LED bars on the fader law; peak-hold segment */
 		Q_UNUSED(idle);
+		/* the strip sizes this meter (no doLayout here), but the channel count is taken: else
+		 * the "layout changed" flag stays set and the timer repaints the meter every tick */
+		if (needLayoutChange())
+			recalculateLayout = false;
 		const int n = std::min(2, std::max(1, displayNrAudioChannels));
 		float lv[2], pk[2];
 		for (int c = 0; c < n; c++) {
@@ -889,6 +909,8 @@ void VolumeMeter::paintEvent(QPaintEvent *event)
 		}
 		Console::PaintLedMeter(painter, widgetRect, n, lv, pk, vertical ? Qt::Vertical : Qt::Horizontal, muted);
 		lastRedrawTime = ts;
+		consolePaintedBlank = event->region().boundingRect() == rect() ? consoleBlankNow() : false;
+		consolePaintedMuted = muted;
 		return;
 	}
 

@@ -17,6 +17,9 @@ void VolumeMeterTimer::RemoveVolControl(VolumeMeter *meter)
 void VolumeMeterTimer::timerEvent(QTimerEvent *)
 {
 	for (VolumeMeter *meter : volumeMeters) {
+		/* a silent console meter already painted blank: nothing would change */
+		if (meter->consoleUnchanged())
+			continue;
 		if (meter->needLayoutChange()) {
 			// Tell paintEvent to update layout and paint everything
 			meter->update();

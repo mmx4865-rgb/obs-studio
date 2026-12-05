@@ -867,6 +867,17 @@ void MasterStrip::Tick()
 			peak[c] = std::max(peak[c] - decay, level[c]);
 		}
 	}
+	/* repaint only when the meter would look different (a silent MASTER stays still) */
+	bool changed = false;
+	for (int c = 0; c < 2; c++)
+		if (std::fabs(level[c] - shownLevel[c]) >= 0.1f || std::fabs(peak[c] - shownPeak[c]) >= 0.1f)
+			changed = true;
+	if (!changed)
+		return;
+	for (int c = 0; c < 2; c++) {
+		shownLevel[c] = level[c];
+		shownPeak[c] = peak[c];
+	}
 	update(ToDevice(meterRect[0].united(meterRect[1])));
 }
 

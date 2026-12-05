@@ -147,6 +147,10 @@ private:
 	bool vertical;
 	bool muted = false;
 	bool console = false; /* StudioPulse: LED segment bars only (scale drawn by the strip) */
+	/* Console meters of silent tracks: nothing lit, so nothing to repaint (the meter timer
+	 * skips them instead of repainting every meter 60 times a second) */
+	bool consolePaintedBlank = false;
+	bool consolePaintedMuted = false;
 
 public:
 	explicit VolumeMeter(QWidget *parent = nullptr, obs_volmeter_t *obs_volmeter = nullptr, bool vertical = false);
@@ -155,6 +159,13 @@ public:
 	void setLevels(const float magnitude[MAX_AUDIO_CHANNELS], const float peak[MAX_AUDIO_CHANNELS],
 		       const float inputPeak[MAX_AUDIO_CHANNELS]);
 	QRect getBarRect() const;
+	/* true for a console meter whose last full repaint was blank and that would still be blank */
+	bool consoleUnchanged()
+	{
+		return console && consolePaintedBlank && consolePaintedMuted == muted && !needLayoutChange() &&
+		       consoleBlankNow();
+	}
+	bool consoleBlankNow();
 	void setConsoleStyle(bool on)
 	{
 		console = on;

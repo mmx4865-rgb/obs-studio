@@ -200,6 +200,7 @@ private:
 	bool muted = false;
 	bool dragging = false;
 	float level[2] = {-120.0f, -120.0f}, peak[2] = {-120.0f, -120.0f};
+	float shownLevel[2] = {1.0e9f, 1.0e9f}, shownPeak[2] = {1.0e9f, 1.0e9f}; /* last repainted */
 	qint64 peakTime[2] = {0, 0};
 	qint64 lastTick = 0;
 	QTimer timer;

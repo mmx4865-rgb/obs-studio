@@ -867,7 +867,8 @@ static void receiver_release(const std::string &uuid)
 static std::thread g_drive_thread;
 static std::atomic<bool> g_drive_stop{false};
 
-static void drive_once()
+/* returns false while no target receives sent audio (the loop then idles) */
+static bool drive_once()
 {
 	constexpr uint64_t kIdle = 150000000ULL;           /* target silent this long: drive it */
 	constexpr uint64_t kDelay = 30000000ULL;           /* output what the sends wrote up to now - 30 ms */
@@ -876,7 +877,7 @@ static void drive_once()
 	receivers_prune();
 	audio_t *audio = obs_get_audio();
 	if (!audio)
-		return; /* audio being reset */
+		return true; /* audio being reset */
 	std::vector<std::shared_ptr<Receiver>> list;
 	{
 		std::lock_guard<std::mutex> g(g_receivers_mutex);
@@ -884,7 +885,7 @@ static void drive_once()
 			list.push_back(r);
 	}
 	if (list.empty())
-		return;
+		return false;
 	const uint64_t now = os_gettime_ns();
 	const uint32_t rate = audio_output_get_sample_rate(audio);
 	const size_t channels = audio_output_get_channels(audio);
@@ -943,15 +944,18 @@ static void drive_once()
 		}
 		obs_source_release(src);
 	}
+	return true;
 }
 
 static void drive_loop()
 {
 	os_set_thread_name("audio-bus-drive");
+	bool active = false;
 	while (!g_drive_stop) {
-		os_sleep_ms(5);
+		/* every 5 ms while something receives sent audio, otherwise only a check now and then */
+		os_sleep_ms(active ? 5 : 50);
 		if (!g_drive_stop)
-			drive_once();
+			active = drive_once();
 	}
 }
 
