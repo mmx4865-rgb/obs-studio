@@ -701,11 +701,14 @@ void VolControl::RefreshBusSends()
 	for (auto &t : busSends) {
 		obs_source_t *f = t->filter;
 		OBSDataAutoRelease st = obs_source_get_settings(f);
-		state += QString("%1|%2|%3|%4|%5;")
+		state += QString("%1|%2|%3|%4|%5|%6|%7|%8;")
 				 .arg(obs_source_enabled(f) ? 1 : 0)
 				 .arg(obs_data_get_bool(st, "send_only") ? 1 : 0)
 				 .arg(obs_data_get_int(st, "target_kind"))
+				 .arg(QT_UTF8(obs_data_get_string(st, "target")))
 				 .arg(QT_UTF8(obs_data_get_string(st, "target_name")))
+				 .arg(QT_UTF8(obs_data_get_string(st, "bus")))
+				 .arg(QT_UTF8(obs_data_get_string(st, "device_id")))
 				 .arg(QT_UTF8(obs_data_get_string(st, "device_name")));
 	}
 	if (state != busSendsState) {

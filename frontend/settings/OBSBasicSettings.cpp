@@ -41,6 +41,8 @@
 #include <properties-view.hpp>
 #include <qt-wrappers.hpp>
 
+#include <algorithm>
+
 #include <QCompleter>
 #include <QHBoxLayout>
 #include <QMessageBox>
@@ -2547,6 +2549,8 @@ void OBSBasicSettings::LoadAudioSettings()
 	/* Audio block size (takes effect after a restart). 512 is StudioPulse's default; 1024 is
 	 * OBS's own size, for systems where 512 crackles. */
 	uint32_t blockSize = (uint32_t)config_get_uint(App()->GetUserConfig(), "Audio", "AudioBlockSize");
+	if (!blockSize)
+		blockSize = 512; /* as OBSBasic::ResetAudio */
 	/* shown as audio_output_set_block_frames applies it (multiple of 64, 64..1024) */
 	blockSize = (blockSize + AUDIO_OUTPUT_FRAMES_STEP / 2) / AUDIO_OUTPUT_FRAMES_STEP * AUDIO_OUTPUT_FRAMES_STEP;
 	blockSize = std::clamp<uint32_t>(blockSize, AUDIO_OUTPUT_FRAMES_MIN, AUDIO_OUTPUT_FRAMES_MAX);

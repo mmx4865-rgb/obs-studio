@@ -291,21 +291,23 @@ void Bus::write(const void *key, uint64_t ts, const obs_audio_data *audio, size_
 
 		SendState &s = sends[key];
 		int64_t start = ns_to_samples((int64_t)(ts - base_ts), rate) + s.offset; // ts >= base_ts - 1 s
-		int64_t overlap = 0; /* frames this send already wrote (after its offset shrank) */
 		if (s.written_end >= 0 && start >= emitted) {
 			/* Shrink a send offset that is no longer needed: over a 3 s window the send was
-			 * always comfortably ahead of the bus, so it was placed later than it has to be. */
-			s.min_slack = std::min(s.min_slack, start - emitted);
+			 * always comfortably ahead - of the bus and of real time (with one send the bus
+			 * follows it at once, so only real time shows the extra delay). */
+			const int64_t now_pos = ns_to_samples((int64_t)now - (int64_t)base_ts, rate);
+			const int64_t slack = start - std::max(emitted, now_pos);
+			s.min_slack = std::min(s.min_slack, slack);
 			if (!s.window_start)
 				s.window_start = now;
 			if (now - s.window_start >= 3000000000ULL) {
 				const int64_t keep = 256 + (int64_t)audio->frames;
-				const int64_t spare = s.min_slack - keep;
+				/* the whole window and this very block must have room */
+				const int64_t spare = std::min(s.min_slack, slack) - keep;
 				if (s.offset > 0 && spare >= (int64_t)(rate / 100)) { /* at least 10 ms */
 					const int64_t back = std::min(s.offset, spare);
 					s.offset -= back;
 					start -= back;
-					overlap = std::max<int64_t>(0, s.written_end - start);
 					blog(LOG_INFO, "[audio-bus] '%s': a send is on time again, now placed %.1f ms later",
 					     name.c_str(), (double)s.offset * 1000.0 / rate);
 				}
@@ -322,6 +324,9 @@ void Bus::write(const void *key, uint64_t ts, const obs_audio_data *audio, size_
 			if (s.offset + need <= cap) {
 				s.offset += need;
 				start += need;
+				/* the slack measured so far was before this: start the window again */
+				s.min_slack = INT64_MAX;
+				s.window_start = now;
 				if (now - last_offset_log >= 1000000000ULL) {
 					blog(LOG_INFO,
 					     "[audio-bus] '%s': a send arrived late, now placed %.1f ms later",
@@ -330,8 +335,12 @@ void Bus::write(const void *key, uint64_t ts, const obs_audio_data *audio, size_
 				}
 			}
 		}
-		/* still too late: drop; after a shrink, skip what this send already wrote there */
-		const int64_t skip = std::min<int64_t>(std::max<int64_t>(emitted - start, overlap), (int64_t)audio->frames);
+		/* Still too late: drop. And never add over what this send already wrote (after its
+		 * offset shrank, or when its own clock stepped back): that would double the audio. */
+		int64_t skip = std::max<int64_t>(0, emitted - start);
+		if (s.written_end > start)
+			skip = std::max(skip, s.written_end - start);
+		skip = std::min<int64_t>(skip, (int64_t)audio->frames);
 		const int64_t n = (int64_t)audio->frames - skip;
 		if (n > 0) {
 			const size_t at = (size_t)(start + skip - emitted);
