@@ -112,7 +112,9 @@ private:
 	/* UI thread */
 	static constexpr double kAbsGateLufs = -70.0;
 	static constexpr double kBinLu = 0.01;
-	static constexpr int kBins = 8000; /* -70 .. +10 LUFS */
+	/* -70 .. +70 LUFS: audio can run far over full scale in float before an encoder clips it,
+	 * and a reading above the top bin would fall under its own relative gate (-inf) */
+	static constexpr int kBins = 14000;
 	struct Histogram {
 		std::vector<uint32_t> count;
 		std::vector<double> energy;
