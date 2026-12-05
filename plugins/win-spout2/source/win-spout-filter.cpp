@@ -40,6 +40,8 @@ struct win_spout_filter {
 	bool is_active;
 	// holding a "showing" ref on the parent to keep it rendering off-screen
 	bool showing_held;
+	bool removed; /* filter_remove ran: the tick no longer takes a showing ref */
+	pthread_mutex_t showing_mutex; /* showing_held / removed: UI thread vs graphics tick */
 
 	// Enable/Disable hotkeys, listed under the filter's name in Settings > Hotkeys (#54)
 	obs_hotkey_pair_id hotkeys;
@@ -300,6 +302,8 @@ void *win_spout_filter_create(obs_data_t *settings, obs_source_t *source)
 	context->is_initialised = false;
 	context->is_active = false;
 	context->showing_held = false;
+	context->removed = false;
+	pthread_mutex_init(&context->showing_mutex, NULL);
 	context->hotkeys = OBS_INVALID_HOTKEY_PAIR_ID;
 
 	pthread_mutex_init_value(&context->mutex);
@@ -335,10 +339,13 @@ void win_spout_filter_destroy(void *data)
 	}
 
 	// Fallback if destroyed without filter_remove (no-op if the parent is gone).
+	pthread_mutex_lock(&context->showing_mutex);
 	if (context->showing_held) {
 		obs_source_dec_showing(obs_filter_get_parent(context->source_context));
 		context->showing_held = false;
 	}
+	context->removed = true;
+	pthread_mutex_unlock(&context->showing_mutex);
 
 	obs_remove_main_render_callback(win_spout_offscreen_render, context);
 
@@ -377,6 +384,7 @@ void win_spout_filter_destroy(void *data)
 	obs_leave_graphics();
 
 	pthread_mutex_destroy(&context->mutex);
+	pthread_mutex_destroy(&context->showing_mutex);
 	bfree(context);
 }
 
@@ -384,11 +392,15 @@ void win_spout_filter_remove(void *data, obs_source_t *parent)
 {
 	struct win_spout_filter *context = (win_spout_filter *)data;
 
-	// Drop the showing ref while the parent is still known.
+	// Drop the showing ref while the parent is still known; the tick may run until libobs
+	// detaches the filter, so it must not take a new one after this.
+	pthread_mutex_lock(&context->showing_mutex);
 	if (context->showing_held) {
 		obs_source_dec_showing(parent);
 		context->showing_held = false;
 	}
+	context->removed = true;
+	pthread_mutex_unlock(&context->showing_mutex);
 }
 
 void win_spout_filter_tick(void *data, float seconds)
@@ -404,7 +416,8 @@ void win_spout_filter_tick(void *data, float seconds)
 				  obs_source_enabled(context->source_context);
 
 	obs_source_t *parent = obs_filter_get_parent(context->source_context);
-	if (want_showing && !context->showing_held && parent) {
+	pthread_mutex_lock(&context->showing_mutex);
+	if (want_showing && !context->showing_held && parent && !context->removed) {
 		/* not held while detached: a later dec on a parent never incremented would underflow */
 		obs_source_inc_showing(parent);
 		context->showing_held = true;
@@ -412,6 +425,7 @@ void win_spout_filter_tick(void *data, float seconds)
 		obs_source_dec_showing(obs_filter_get_parent(context->source_context));
 		context->showing_held = false;
 	}
+	pthread_mutex_unlock(&context->showing_mutex);
 }
 
 void win_spout_filter_videorender(void *data, gs_effect_t *effect)

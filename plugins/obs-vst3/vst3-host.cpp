@@ -95,13 +95,6 @@ static std::string module_key(const std::string &path)
 	return ec ? path : c.u8string();
 }
 
-static VST3::Hosting::Module::Ptr loaded_module(const std::string &path)
-{
-	std::lock_guard<std::mutex> g(g_modules_mutex);
-	auto it = g_modules->find(module_key(path));
-	return it != g_modules->end() ? it->second : nullptr;
-}
-
 static VST3::Hosting::Module::Ptr keep_module(const std::string &path, std::string &error)
 {
 	std::lock_guard<std::mutex> g(g_modules_mutex);
@@ -572,10 +565,10 @@ std::vector<Vst3PluginEntry> vst3_scan_plugins()
 			ModuleCacheEntry entry{mtime, {}};
 			std::string err;
 			const std::string stem = std::filesystem::path(p).stem().string();
-			/* a module already in use is inspected as it is (not loaded a second time) */
-			auto mod = loaded_module(p);
-			if (!mod)
-				mod = VST3::Hosting::Module::create(p, err);
+			/* loaded through the same map as the filters: it stays loaded (no ExitDll /
+			 * FreeLibrary on the UI thread right after the scan - see above), and a module
+			 * already in use is inspected as it is */
+			auto mod = keep_module(p, err);
 			if (mod) {
 				for (auto &ci : mod->getFactory().classInfos()) {
 					if (ci.category() == kVstAudioEffectClass)

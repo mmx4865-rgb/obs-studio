@@ -409,9 +409,10 @@ static obs_properties_t *win_spout_properties(void *data)
 	obs_property_t *sender_list = obs_properties_add_list(props, SPOUT_SENDER_LIST, obs_module_text("spoutsenders"),
 							      OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
 
-	if (context && context->senders) { /* NULL for obs_get_source_properties("spout_capture") */
-		fill_senders(context->senders, sender_list);
-	} else {
+	/* always a local list: the source's own is used by the graphics tick, and
+	 * spoutSenderNames is not thread safe (its lock count is a plain int) */
+	UNUSED_PARAMETER(context);
+	{
 		spoutSenderNames names;
 		fill_senders(&names, sender_list);
 	}

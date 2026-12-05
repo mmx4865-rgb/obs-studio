@@ -14,6 +14,7 @@
 #include <obs.h>
 #include <util/config-file.h>
 
+#include <QApplication>
 #include <QEvent>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -21,6 +22,7 @@
 #include <QSlider>
 #include <QWheelEvent>
 
+#include <algorithm>
 #include <cmath>
 
 #include "moc_MonitorVolume.cpp"
@@ -69,14 +71,18 @@ MonitorVolume::MonitorVolume(QWidget *parent) : QWidget(parent)
 	slider->setRange(kMinDb - 1, 0); /* kMinDb - 1 = off */
 	slider->setSingleStep(1);
 	slider->setPageStep(6);
-	slider->setFixedWidth(96);
+	slider->setFixedWidth(70); /* the mixer toolbar is narrow: SOLO and the layout switch must still fit */
 	slider->setFocusPolicy(Qt::NoFocus);
 	slider->installEventFilter(this);
 	hl->addWidget(slider);
 
 	readout = new QLabel;
 	readout->setFont(Console::LabelFont(11, 700));
-	readout->setMinimumWidth(QFontMetrics(readout->font()).horizontalAdvance("-60 dB") + 4);
+	/* room for "-60 dB" in this font or in the theme's label font (a style sheet can replace
+	 * it), so the minus sign is never cut off */
+	const int need = std::max(QFontMetrics(readout->font()).horizontalAdvance("-60 dB"),
+				  QFontMetrics(QApplication::font("QLabel")).horizontalAdvance("-60 dB"));
+	readout->setMinimumWidth(need + 4);
 	readout->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
 	readout->installEventFilter(this);
 	hl->addWidget(readout);

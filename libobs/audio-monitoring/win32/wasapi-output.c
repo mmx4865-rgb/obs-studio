@@ -858,12 +858,14 @@ static void on_audio_playback(void *param, obs_source_t *source, const struct au
 	if (!TryAcquireSRWLockExclusive(&monitor->playback_mutex)) {
 		return;
 	}
-	if (os_atomic_load_long(&source->activate_refs) == 0) {
-		goto unlock;
-	}
-
+	/* a failed device is let go first, also by an inactive source (an exclusive handle kept
+	 * by a source in a hidden scene would block the device for every other monitor) */
 	if (os_atomic_load_long(&monitor->ll_failed)) {
 		goto free_for_reconnect;
+	}
+
+	if (os_atomic_load_long(&source->activate_refs) == 0) {
+		goto unlock;
 	}
 
 	if (!monitor->client) {

@@ -268,7 +268,9 @@ static void ec_tick(void *data, float seconds)
 	ec->last_check = 0.0f;
 
 	bool needed = false;
-	pthread_mutex_lock(&ec->attach_mutex);
+	/* a settings change is attaching right now (it may be opening a device): next second */
+	if (pthread_mutex_trylock(&ec->attach_mutex) != 0)
+		return;
 	const char *set = ec->ref_setting;
 	if (!set || strcmp(set, REF_MONITORING) == 0) {
 		char *dev = resolve_device(set);

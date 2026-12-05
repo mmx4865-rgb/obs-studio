@@ -135,12 +135,18 @@ static struct obs_audio_data *hum_filter_audio(void *data, struct obs_audio_data
 	/* new settings: take them without ever blocking the audio thread */
 	if (pthread_mutex_trylock(&hf->mutex) == 0) {
 		if (hf->changed) {
-			const bool same_count = hf->count == hf->pending_count;
+			/* a stage whose filter changed (another frequency, or a notch slot that became
+			 * the low cut) starts from silence; unchanged stages keep running smoothly */
+			for (size_t st = 0; st < MAX_STAGES; st++) {
+				const bool used = st < hf->pending_count;
+				const bool was = st < hf->count;
+				if (used != was || memcmp(&hf->stages[st], &hf->pending[st], sizeof(struct biquad)) != 0)
+					for (size_t c = 0; c < MAX_AUDIO_CHANNELS; c++)
+						hf->z[c][st][0] = hf->z[c][st][1] = 0.0;
+			}
 			memcpy(hf->stages, hf->pending, sizeof(hf->stages));
 			hf->count = hf->pending_count;
 			hf->changed = false;
-			if (!same_count)
-				memset(hf->z, 0, sizeof(hf->z));
 		}
 		pthread_mutex_unlock(&hf->mutex);
 	}

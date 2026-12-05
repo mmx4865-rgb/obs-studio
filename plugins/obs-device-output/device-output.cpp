@@ -28,6 +28,7 @@
 #include <windows.h>
 #include <avrt.h>
 #include <audioclient.h>
+#include <initguid.h> /* defines PKEY_Device_FriendlyName below */
 #include <mmdeviceapi.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <ksmedia.h>

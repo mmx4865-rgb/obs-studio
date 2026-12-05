@@ -3483,7 +3483,7 @@ void obs_set_master_volume(float volume)
 {
 	if (!obs)
 		return;
-	if (volume < 0.0f)
+	if (!(volume >= 0.0f)) /* also NaN, which would reach every output */
 		volume = 0.0f;
 	obs->audio.master_volume = volume;
 	obs->audio.master_volume_set = true;

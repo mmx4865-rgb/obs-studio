@@ -698,7 +698,10 @@ static void receiver_prefilter(void *param, obs_source_t *, struct obs_audio_dat
 	const uint32_t rate = audio_output_get_sample_rate(obs_get_audio());
 	const size_t channels = audio_output_get_channels(obs_get_audio());
 	/* the source's own clock, exactly as its sends map the same block */
-	const uint64_t ts = r->clock->map(audio->timestamp, audio->frames, rate);
+	/* atomic: an undo of the target's removal swaps it in on the UI thread while the old
+	 * source may still be running its last block here */
+	const std::shared_ptr<SendClock> clock = std::atomic_load(&r->clock);
+	const uint64_t ts = clock->map(audio->timestamp, audio->frames, rate);
 	r->bus->mixInto(ts, audio, channels, rate);
 }
 
@@ -729,7 +732,7 @@ static std::shared_ptr<Receiver> receiver_acquire(const std::string &uuid)
 		g_receivers[uuid] = r;
 	}
 	r->weak = obs_source_get_weak_source(src);
-	r->clock = clock_for(src);
+	std::atomic_store(&r->clock, clock_for(src));
 	r->own_audio_ns = os_gettime_ns(); /* not "silent" before it had a chance to output */
 	r->gone = false;
 	obs_source_add_audio_prefilter(src, receiver_prefilter, r.get());
@@ -901,6 +904,7 @@ struct bus_send {
 	std::shared_ptr<Receiver> rcv; // its entry (under bus_mutex)
 	std::string device_id;         // KIND_DEVICE
 	void *device = nullptr;        // device-output handle (KIND_DEVICE), guarded by bus_mutex
+	std::atomic<bool> device_ready{false}; // device != nullptr, readable without the lock
 	float gain = 1.0f;
 	bool send_only = false;
 	bool post_fader = true;
@@ -998,6 +1002,7 @@ static void send_clear_target(bus_send *s)
 		s->rcv.reset();
 	}
 	if (s->device) {
+		s->device_ready = false;
 		device_close(s->device);
 		s->device = nullptr;
 	}
@@ -1110,7 +1115,12 @@ static void send_update(void *data, obs_data_t *settings)
 
 	std::lock_guard<std::mutex> g(s->bus_mutex);
 	/* a target removed and restored (undo) has the same UUID: connect again */
-	const bool target_back = !receiver.empty() && s->rcv && s->rcv->gone;
+	bool target_back = !receiver.empty() && s->rcv && s->rcv->gone;
+	if (!receiver.empty() && s->rcv && !target_back) {
+		/* removed while quiet: the drive thread never marked it gone, but its source is */
+		std::lock_guard<std::mutex> rg(g_receivers_mutex);
+		target_back = obs_weak_source_expired(s->rcv->weak);
+	}
 	if (bus_name == s->bus_name && receiver == s->receiver && device_id == s->device_id && kind == s->kind &&
 	    !target_back)
 		return;
@@ -1127,6 +1137,7 @@ static void send_update(void *data, obs_data_t *settings)
 		s->bus_name = bus_name;
 	} else if (!device_id.empty()) {
 		s->device = device_open(device_id, obs_source_get_name(s->filter));
+		s->device_ready = s->device != nullptr;
 		s->device_id = device_id;
 	}
 }
@@ -1347,11 +1358,14 @@ static struct obs_audio_data *send_filter_audio(void *data, struct obs_audio_dat
 		}
 	}
 
-	/* A target that stays missing (deleted, or a scene collection from a build without it, e.g.
-	 * the MASTER bus) must not silence the track for good: after a few retries (scene loading
-	 * resolves within a second or two) the track is heard directly again. */
-	const bool target_lost = !bus && s->target_pending && s->retries >= 3;
-	if (s->send_only && parent && !target_lost) {
+	/* Send-only takes the track out of the mix only while the sound really goes somewhere: a
+	 * bus / source target, or an open device. No target ("none"), a refused loop, a device that
+	 * failed to open, or a target that stays missing (deleted, or a scene collection from a build
+	 * without it, e.g. the MASTER bus) must not silence the track: it is heard directly. A target
+	 * still loading gets a few retries first (scene loading resolves within a second or two). */
+	const bool loading = !bus && s->target_pending && s->retries < 3;
+	const bool has_dest = bus || s->device_ready.load(std::memory_order_relaxed) || loading;
+	if (s->send_only && parent && has_dest) {
 		if (!(obs_source_get_output_flags(parent) & OBS_SOURCE_COMPOSITE)) {
 			/* out of the mix only: monitoring, direct monitoring and the filters after this
 			 * one still get the sound (a reverb return can be monitored) */
