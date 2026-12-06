@@ -27,9 +27,7 @@ private:
 	TapeLabel *nameLabel;
 	QLabel *numberLabel = nullptr; /* channel number 01, 02, ... */
 	QLabel *inputBadge = nullptr;  /* M1 / M2 / M+: mono input; M1? / -9dB: hints (links) */
-	QPushButton *peakKey = nullptr; /* highest peak since reset (dB), as on a DAW track; click resets */
-	QString peakText;
-	QString peakColor;
+	class PeakReadout *peakKey = nullptr; /* highest peak since reset (dB), as on a DAW track; click resets */
 	int peakFontPx = 10;
 	int badgeFontPx = 9; /* rich text: the size goes in the text itself */
 	class QTimer *peakTimer = nullptr;

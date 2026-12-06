@@ -53,6 +53,49 @@ static QIcon headphone_icon(const QColor &color, bool slashed)
 	return icon;
 }
 
+/* Peak readout: painted here, as the console keys are, so no platform button style (Windows
+ * draws push buttons its own way) can hide or clip the text. Click = reset. */
+class PeakReadout : public QWidget {
+public:
+	std::function<void()> clicked;
+	explicit PeakReadout(QWidget *parent = nullptr) : QWidget(parent)
+	{
+		setCursor(Qt::PointingHandCursor);
+		setFocusPolicy(Qt::NoFocus);
+		setAttribute(Qt::WA_TranslucentBackground);
+	}
+	void set(const QString &t, const QColor &c, const QFont &f)
+	{
+		if (t == text && c == color && f == font_)
+			return;
+		text = t;
+		color = c;
+		font_ = f;
+		update();
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override
+	{
+		QPainter p(this);
+		p.setRenderHint(QPainter::TextAntialiasing);
+		p.setFont(font_);
+		p.setPen(color);
+		p.drawText(rect(), Qt::AlignCenter, text);
+	}
+	void mousePressEvent(QMouseEvent *e) override
+	{
+		if (e->button() == Qt::LeftButton && clicked)
+			clicked();
+		e->accept();
+	}
+
+private:
+	QString text;
+	QColor color;
+	QFont font_;
+};
+
 #include "moc_VolControl.cpp"
 
 static inline Qt::CheckState GetCheckState(bool muted, bool unassigned)
@@ -327,16 +370,13 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 	inputBadge->setOpenExternalLinks(false);
 	connect(inputBadge, &QLabel::linkActivated, this, &VolControl::InputBadgeLink);
 	/* peak readout above the meter (vertical) / before the readout (horizontal), as in a DAW */
-	peakKey = new QPushButton;
-	peakKey->setCursor(Qt::PointingHandCursor);
-	peakKey->setFocusPolicy(Qt::NoFocus);
+	peakKey = new PeakReadout;
 	peakKey->setToolTip(QTStr("Track.PeakTip"));
-	peakKey->setFont(Console::MonoFont(10, 500));
-	connect(peakKey, &QPushButton::clicked, this, [this] {
+	peakKey->clicked = [this] {
 		if (volMeter)
 			volMeter->resetMaxPeak();
 		UpdatePeakReadout(true);
-	});
+	};
 
 	setAcceptDrops(true);
 
@@ -564,30 +604,23 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 	QTimer::singleShot(0, this, [this] { CheckWindowsLevel(); });
 }
 
-void VolControl::UpdatePeakReadout(bool force)
+void VolControl::UpdatePeakReadout(bool)
 {
 	if (!peakKey || !volMeter)
 		return;
 	const float p = volMeter->maxPeak();
 	QString t;
 	if (!(p > -100.0f)) /* nothing yet (-inf), or not a number */
-		t = QString::fromUtf8("-\u221e");
+		t = QString(QChar('-')) + QChar(0x221e);
 	else
 		t = (p > 0.05f ? QStringLiteral("+") : QString()) + QString::number(p, 'f', 1);
-	const QString color = !(p > -100.0f) ? QStringLiteral("#6f7a80")
-			      : p >= 0.0f    ? QStringLiteral("#ff4a3d")
-			      : p >= -6.0f   ? QStringLiteral("#f8ac3d")
-					     : QStringLiteral("#9bd68f");
-	if (force || color != peakColor)
-		peakKey->setStyleSheet(QString("QPushButton { color: %1; background: transparent; border: none; "
-					       "padding: 0; margin: 0; min-height: 0; font-size: %2px; }")
-					       .arg(color)
-					       .arg(peakFontPx));
-	peakColor = color;
-	if (t != peakText || force) {
-		peakText = t;
-		peakKey->setText(t);
-	}
+	const QColor color = !(p > -100.0f) ? QColor(0x6f, 0x7a, 0x80)
+			     : p >= 0.0f    ? QColor(0xff, 0x4a, 0x3d)
+			     : p >= -6.0f   ? QColor(0xf8, 0xac, 0x3d)
+					    : QColor(0x9b, 0xd6, 0x8f);
+	QFont f = Console::MonoFont(10, 500);
+	f.setPixelSize(peakFontPx);
+	peakKey->set(t, color, f);
 }
 
 /* Windows inputs: is the device's recording level at unity (what a DAW gets through ASIO)? */
@@ -835,7 +868,6 @@ void VolControl::ApplyZoom()
 	folderKey->setFont(Console::LabelFont(11 * z, 700));
 	inputBadge->setFont(Console::LabelFont(9 * z, 700));
 	peakKey->setFixedSize(Zi(56), Zi(15));
-	peakKey->setFont(Console::MonoFont(10 * z, 500));
 	peakFontPx = std::max(6, Zi(10));
 	badgeFontPx = std::max(7, Zi(9));
 	UpdatePeakReadout(true);
