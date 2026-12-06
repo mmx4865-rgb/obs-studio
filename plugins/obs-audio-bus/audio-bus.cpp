@@ -64,6 +64,8 @@ static constexpr uint64_t RESYNC_JUMP_NS = 80000000ULL;
 /* A send that keeps arriving late is moved later by up to this much instead of being lost. */
 static constexpr uint64_t MAX_SEND_OFFSET_NS = 500000000ULL;
 static constexpr uint64_t MAX_TIMELINE_NS = 1000000000ULL; // never buffer more than 1 s
+/* largest plug-in latency compensated (a look-ahead limiter or linear-phase EQ is far below) */
+static constexpr uint64_t MAX_PDC_NS = 500000000ULL;
 static constexpr uint64_t TS_SMOOTHING_NS = 70000000ULL;   // same as libobs TS_SMOOTHING_THRESHOLD
 
 /* ------------------------------------------------------------------------------------------ */
@@ -93,6 +95,9 @@ struct SendState {
 	/* smallest lead over the bus (samples) since window_start, for shrinking `offset` */
 	int64_t min_slack = INT64_MAX;
 	uint64_t window_start = 0;
+	/* delay (samples) its plug-ins put on this send's audio (VST3 latency): the bus holds
+	 * the other sends back by the difference, so every path lines up (DAW delay compensation) */
+	int64_t latency = 0;
 };
 
 class Bus {
@@ -168,7 +173,11 @@ public:
 	/* Called from the sending source's audio thread (inside its filter chain).
 	 * `ts` is the block's start time on the system clock (see SendClock). */
 	void write(const void *key, uint64_t ts, const obs_audio_data *audio, size_t channels, uint32_t rate,
-		   float gain_start, float gain_end);
+		   float gain_start, float gain_end, int64_t latency = 0);
+
+	/* Delay compensation this bus applies (the largest latency of its sends, samples): its
+	 * output carries that much plug-in delay, for the sends of its Return. Any thread. */
+	int64_t outLatency() const { return pdc.load(); }
 
 	/* ASIO clock: emit everything up to end_ts (missing audio = silence). */
 	void tick(uint64_t end_ts, size_t channels, uint32_t rate);
@@ -240,6 +249,8 @@ private:
 	uint64_t last_drop_log = 0;
 	uint64_t last_offset_log = 0;
 	uint64_t last_prune = 0; // under mutex
+	std::atomic<int64_t> pdc{0}; // written under mutex
+	uint64_t last_pdc_log = 0;   // under mutex
 };
 
 static inline uint64_t frames_to_ns(uint64_t frames, uint32_t rate)
@@ -265,7 +276,7 @@ static inline int64_t ns_to_samples(int64_t ns, uint32_t rate)
 }
 
 void Bus::write(const void *key, uint64_t ts, const obs_audio_data *audio, size_t channels, uint32_t rate,
-		float gain_start, float gain_end)
+		float gain_start, float gain_end, int64_t latency)
 {
 	const uint64_t now = os_gettime_ns();
 	{
@@ -290,7 +301,23 @@ void Bus::write(const void *key, uint64_t ts, const obs_audio_data *audio, size_
 		}
 
 		SendState &s = sends[key];
-		int64_t start = ns_to_samples((int64_t)(ts - base_ts), rate) + s.offset; // ts >= base_ts - 1 s
+		/* Delay compensation: every send is placed (largest latency - its own) later, so audio
+		 * that went through a plug-in with latency lines up with audio that did not. */
+		s.latency = std::clamp<int64_t>(latency, 0, (int64_t)util_mul_div64(MAX_PDC_NS, rate, 1000000000ULL));
+		int64_t max_lat = s.latency;
+		for (auto &[k, o] : sends)
+			if (k != key && o.written_end >= 0 && now - o.last_write_wall < 1000000000ULL)
+				max_lat = std::max(max_lat, o.latency);
+		if (max_lat != pdc.load()) {
+			pdc = max_lat;
+			if (now - last_pdc_log >= 1000000000ULL) {
+				blog(LOG_INFO, "[audio-bus] '%s': plug-in delay compensation %.1f ms", name.c_str(),
+				     (double)max_lat * 1000.0 / rate);
+				last_pdc_log = now;
+			}
+		}
+		int64_t start = ns_to_samples((int64_t)(ts - base_ts), rate) + s.offset +
+				(max_lat - s.latency); // ts >= base_ts - 1 s
 		if (s.written_end >= 0 && start >= emitted) {
 			/* Shrink a send offset that is no longer needed: over a 3 s window the send was
 			 * always comfortably ahead - of the bus and of real time (with one send the bus
@@ -1018,6 +1045,8 @@ struct bus_send {
 	uint64_t last_retry_ns = 0;            // audio thread
 	int retries = 0;                       // audio thread
 	std::atomic<bool> loop_refused{false}; // the target sends back into this source
+	int64_t latency = 0;                   // audio thread: plug-in latency in front of this send
+	uint64_t latency_check_ns = 0;         // audio thread: when it was last worked out
 };
 
 static const char *send_name(void *)
@@ -1285,6 +1314,54 @@ static std::shared_ptr<Bus> send_target_bus(bus_send *s, obs_source_t *parent)
 	return bus;
 }
 
+/* Plug-in latency in front of this send (samples): what the enabled filters before it in the
+ * parent's chain report (VST3: get_latency), plus, for a Bus Return, the compensation its own
+ * bus applied. Worked out at most twice a second on the audio thread (the chain's mutex is
+ * recursive and already held by this thread while the chain runs). */
+static int64_t send_latency(bus_send *s, obs_source_t *parent)
+{
+	const uint64_t now = os_gettime_ns();
+	if (!parent || (s->latency_check_ns && now - s->latency_check_ns < 500000000ULL))
+		return s->latency;
+	s->latency_check_ns = now;
+
+	struct ctx_t {
+		obs_source_t *self;
+		bool reached;
+		int64_t total;
+	} ctx{s->filter, false, 0};
+	obs_source_enum_filters(
+		parent,
+		[](obs_source_t *, obs_source_t *f, void *p) {
+			auto *c = static_cast<ctx_t *>(p);
+			if (c->reached)
+				return;
+			if (f == c->self) {
+				c->reached = true;
+				return;
+			}
+			if (!obs_source_enabled(f))
+				return;
+			uint8_t stack[128];
+			calldata_t cd;
+			calldata_init_fixed(&cd, stack, sizeof(stack));
+			if (proc_handler_call(obs_source_get_proc_handler(f), "get_latency", &cd)) {
+				const long long n = calldata_int(&cd, "samples");
+				if (n > 0)
+					c->total += n;
+			}
+		},
+		&ctx);
+	if (is_return(parent)) {
+		auto *r = static_cast<bus_return *>(obs_obj_get_data(parent));
+		std::shared_ptr<Bus> up = r ? std::atomic_load(&r->bus) : nullptr;
+		if (up)
+			ctx.total += up->outLatency();
+	}
+	s->latency = ctx.total;
+	return s->latency;
+}
+
 static uint64_t send_map_ts(bus_send *s, obs_source_t *parent, uint64_t raw_ts, uint32_t frames, uint32_t rate)
 {
 	if (!s->clock || s->clock_parent != parent) {
@@ -1345,7 +1422,7 @@ static void send_disabled_audio(void *param, obs_source_t *parent, const struct 
 	}
 	a.frames = data->frames;
 	a.timestamp = data->timestamp;
-	bus->write(s, ts, &a, channels, info->samples_per_sec, have_data ? start : 0.0f, 0.0f);
+	bus->write(s, ts, &a, channels, info->samples_per_sec, have_data ? start : 0.0f, 0.0f, s->latency);
 }
 
 /* Attach the capture callback to `parent` (nullptr: detach). UI thread (filter_add/remove,
@@ -1421,7 +1498,7 @@ static struct obs_audio_data *send_filter_audio(void *data, struct obs_audio_dat
 	 * wait for it (up to SEND_IDLE_NS) before it notices, which stalls the whole bus and adds
 	 * that much delay to everything downstream. Writing silence keeps the timeline flowing. */
 	if (bus)
-		bus->write(s, ts, audio, channels, info->samples_per_sec, start, target);
+		bus->write(s, ts, audio, channels, info->samples_per_sec, start, target, send_latency(s, parent));
 	else
 		send_to_device(s, audio, target);
 

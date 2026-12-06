@@ -86,6 +86,12 @@ public:
 	}
 	std::string pluginName() const;
 	int latencySamples() const;
+	/* Latency as last reported by the plug-in, readable from any thread without calling it
+	 * (followed on the audio thread when the plug-in announces a change). */
+	int latencyCached() const { return latencyShared.load(); }
+	/* Transport the plug-in sees, like a DAW project (default 120 BPM, 4/4): tempo-synced
+	 * delays, LFOs and pre-delays need it. Any thread. */
+	void setTempo(double bpm) { tempoShared = bpm > 0.0 ? bpm : 120.0; }
 
 	/* State as opaque byte blobs (component + controller). UI thread. */
 	bool getState(std::vector<char> &component, std::vector<char> &controller);
@@ -127,6 +133,8 @@ private:
 	std::vector<int> extraChannels; /* channel count per output bus (0 = unused) */
 	std::vector<std::string> outNames;
 	bool hasInput = false;
+	std::atomic<int> latencyShared{0};
+	std::atomic<double> tempoShared{120.0};
 	std::atomic<double> loadAvg{0.0};
 	std::atomic<double> loadMax{0.0};
 	uint64_t loadPeakTime = 0;

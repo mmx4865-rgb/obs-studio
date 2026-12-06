@@ -42,6 +42,7 @@ MODULE_EXPORT const char *obs_module_description(void)
 #define S_EXTRA_OUT "extra_out_" /* + bus index: also mix this output bus in */
 #define S_DRY_MIX "dry_mix" /* add the unprocessed input to the plug-in's output */
 #define S_ASYNC "async" /* with dry mix: run the plug-in on its own thread, never delaying the dry signal */
+#define S_TEMPO "tempo" /* BPM the plug-in sees (tempo-synced delays, LFOs, pre-delays) */
 #define S_STATE_PATH "state_path" /* plugin id the saved state belongs to */
 #define S_STATE_COMPONENT "state_component"
 #define S_STATE_CONTROLLER "state_controller"
@@ -278,6 +279,7 @@ static void vst3_update_ui(vst3_filter *f, obs_data_t *settings);
 static void vst3_update(void *data, obs_data_t *settings)
 {
 	auto *f = static_cast<vst3_filter *>(data);
+	f->host.setTempo(obs_data_get_double(settings, S_TEMPO));
 	if (!qApp || QThread::currentThread() == qApp->thread()) {
 		vst3_update_ui(f, settings);
 		return;
@@ -392,6 +394,18 @@ static void release_editor_proc(void *data, calldata_t *)
 	close_embedded(f);
 }
 
+static void latency_proc(void *data, calldata_t *cd)
+{
+	auto *f = static_cast<vst3_filter *>(data);
+	const bool counts = f && !f->destroyed && f->host.loaded() && !f->dry_mix && !f->async;
+	calldata_set_int(cd, "samples", counts ? (long long)f->host.latencyCached() : 0);
+}
+
+static void vst3_defaults(obs_data_t *settings)
+{
+	obs_data_set_default_double(settings, S_TEMPO, 120.0);
+}
+
 static void *vst3_create(obs_data_t *settings, obs_source_t *source)
 {
 	auto *f = new vst3_filter();
@@ -413,6 +427,10 @@ static void *vst3_create(obs_data_t *settings, obs_source_t *source)
 	proc_handler_t *ph = obs_source_get_proc_handler(source);
 	proc_handler_add(ph, "void embed_editor(in ptr parent)", embed_editor_proc, f);
 	proc_handler_add(ph, "void release_editor()", release_editor_proc, f);
+	/* Latency the plug-in adds to what comes out of this filter: send filters further down the
+	 * chain use it to keep this path in time with the others (delay compensation, as in a DAW).
+	 * 0 with the dry signal mixed in (that is not delayed). Any thread. */
+	proc_handler_add(ph, "void get_latency(out int samples)", latency_proc, f);
 	return f;
 }
 
@@ -631,6 +649,10 @@ static obs_properties_t *vst3_properties(void *data)
 		obs_properties_add_group(props, "extra_outputs", obs_module_text("ExtraOutputs"), OBS_GROUP_NORMAL, grp);
 	}
 
+	obs_property_t *tempo = obs_properties_add_float(props, S_TEMPO, obs_module_text("Tempo"), 20.0, 300.0, 0.1);
+	obs_property_float_set_suffix(tempo, " BPM");
+	obs_property_set_long_description(tempo, obs_module_text("TempoTip"));
+
 	obs_properties_add_bool(props, S_DRY_MIX, obs_module_text("DryMix"));
 	obs_properties_add_bool(props, S_ASYNC, obs_module_text("Async"));
 
@@ -667,6 +689,7 @@ bool obs_module_load(void)
 	info.create = vst3_create;
 	info.destroy = vst3_destroy;
 	info.update = vst3_update;
+	info.get_defaults = vst3_defaults;
 	info.save = vst3_save;
 	info.filter_audio = vst3_filter_audio;
 	info.get_properties = vst3_properties;

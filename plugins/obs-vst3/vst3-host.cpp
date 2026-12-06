@@ -16,6 +16,7 @@
 #include <util/platform.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <map>
@@ -292,8 +293,16 @@ bool Vst3Host::load(const std::string &path, const std::string &classUid, double
 	data.symbolicSampleSize = kSample32;
 	std::memset(&context, 0, sizeof(context));
 	context.sampleRate = sampleRate;
-	context.state = ProcessContext::kPlaying;
+	/* what a DAW gives while playing: tempo, time signature, musical position */
+	context.state = ProcessContext::kPlaying | ProcessContext::kTempoValid | ProcessContext::kTimeSigValid |
+			ProcessContext::kProjectTimeMusicValid | ProcessContext::kBarPositionValid |
+			ProcessContext::kContTimeValid | ProcessContext::kSystemTimeValid;
+	context.timeSigNumerator = 4;
+	context.timeSigDenominator = 4;
+	context.tempo = tempoShared.load();
 	data.processContext = &context;
+	latencyShared = (int)processor->getLatencySamples();
+	handler.latencyChanged = false;
 	processor->setProcessing(true);
 
 	loadAvg = 0.0;
@@ -332,6 +341,7 @@ void Vst3Host::shutdownLocked()
 	loadedUid.clear();
 	inChannels = outChannels = 0;
 	outChannelsShared = 0;
+	latencyShared = 0;
 	outBus = 0;
 	extraMask = 0;
 	extraChannels.clear();
@@ -378,10 +388,28 @@ bool Vst3Host::process(float **planes, uint32_t frames, int channels)
 		inChanges.clearQueue();
 		handler.drain(inChanges);
 		data.numSamples = n;
-		context.projectTimeSamples += n;
+		/* position of this block's first sample (advanced after processing) */
+		context.tempo = tempoShared.load();
+		context.projectTimeMusic = (double)context.projectTimeSamples / rate * context.tempo / 60.0;
+		context.barPositionMusic = std::floor(context.projectTimeMusic / 4.0) * 4.0; /* 4/4 */
+		context.continousTimeSamples = context.projectTimeSamples;
+		context.systemTime = (int64)os_gettime_ns();
+		for (int32 b = 0; b < data.numOutputs; b++)
+			out[b].silenceFlags = 0;
 
 		if (processor->process(data) != kResultOk)
 			return false; /* caller decides (dry mix must not add the dry signal twice) */
+		context.projectTimeSamples += n;
+		if (handler.latencyChanged.exchange(false))
+			latencyShared = (int)processor->getLatencySamples();
+		/* a channel flagged silent may not have been written: it is silence */
+		for (int32 b = 0; b < data.numOutputs; b++) {
+			if (!out[b].silenceFlags || !out[b].channelBuffers32)
+				continue;
+			for (int32 c = 0; c < out[b].numChannels && c < 64; c++)
+				if ((out[b].silenceFlags >> c) & 1)
+					std::memset(out[b].channelBuffers32[c], 0, n * sizeof(float));
+		}
 		{
 			const int copy = std::min(outChannels, channels);
 			for (int c = 0; c < copy; c++)
@@ -478,6 +506,7 @@ bool Vst3Host::setState(const std::vector<char> &comp, const std::vector<char> &
 			editController->setState(&es);
 		}
 	}
+	latencyShared = (int)processor->getLatencySamples(); /* a preset can change it */
 	processor->setProcessing(true);
 	return ok;
 }
