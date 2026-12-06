@@ -86,5 +86,7 @@ target_sources(
 )
 
 target_link_libraries(obs-vst3 PRIVATE OBS::libobs Qt::Widgets obs-vst3-sdk)
+# the VST3 SDK headers set #pragma pack on purpose (its ABI); clang warns about it in every includer
+target_compile_options(obs-vst3 PRIVATE $<$<CXX_COMPILER_ID:Clang,AppleClang>:-Wno-pragma-pack>)
 
 set_target_properties_obs(obs-vst3 PROPERTIES FOLDER plugins PREFIX "" AUTOMOC ON AUTOUIC ON AUTORCC ON)

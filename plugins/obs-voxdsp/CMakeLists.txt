@@ -12,7 +12,7 @@ add_library(OBS::voxdsp ALIAS obs-voxdsp)
 
 target_sources(obs-voxdsp PRIVATE voxdsp-source.c)
 target_link_libraries(obs-voxdsp PRIVATE OBS::libobs)
-if(NOT WIN32)
+if(OS_LINUX OR OS_FREEBSD OR OS_OPENBSD)
   target_link_libraries(obs-voxdsp PRIVATE rt ${CMAKE_DL_LIBS})
 endif()
 
