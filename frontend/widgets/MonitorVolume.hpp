@@ -33,4 +33,8 @@ private:
 	int lastOn = 0; /* the level the PHONES key brings back */
 	void SetDb(double db, bool save);
 	void Show(double db);
+	/* headphones = MASTER (right-click on PHONES) */
+	void SetMasterMode(bool on);
+	void ShowMasterMode();
+	class QTimer *masterTimer = nullptr;
 };

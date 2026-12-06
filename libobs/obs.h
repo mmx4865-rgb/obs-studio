@@ -1348,6 +1348,15 @@ EXPORT void obs_source_set_monitor_solo(obs_source_t *source, bool solo);
 EXPORT bool obs_source_get_monitor_solo(const obs_source_t *source);
 EXPORT bool obs_source_monitor_silenced(const obs_source_t *source);
 EXPORT bool obs_monitor_solo_active(void);
+/** Headphones = MASTER: a source whose sound goes into a bus ("send only" sends: MASTER, a
+ * folder bus, a reverb return...) is not monitored on its own; the headphones hear it through
+ * the bus it ends up in, with that bus's FX, in time with everything else in it. Sources that
+ * go straight to the outputs are monitored as set. Off while something is soloed. */
+EXPORT void obs_set_monitor_master_only(bool on);
+EXPORT bool obs_get_monitor_master_only(void);
+EXPORT bool obs_source_monitor_via_master(const obs_source_t *source);
+/** Called by a send-only send whose sound goes into a bus (not to a device): see above. */
+EXPORT void obs_source_mark_sent_to_bus(obs_source_t *source);
 /** Monitoring (headphone) volume, 0..1 (default 1): scales what the audio monitoring device
  * plays, on top of each source's own volume. Streams and recordings are not affected. */
 EXPORT void obs_set_monitoring_volume(float volume);

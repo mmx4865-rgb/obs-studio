@@ -13,6 +13,8 @@
 #include <dialogs/OBSBasicFilters.hpp>
 #include <qt-wrappers.hpp>
 
+#include <algorithm>
+
 #include <QAbstractButton>
 #include <QCheckBox>
 #include <QPainter>
@@ -525,6 +527,46 @@ bool SetMasterSend(obs_source_t *source, bool on)
 	if (OBSBasic *main = OBSBasic::Get())
 		main->SaveProject();
 	return true;
+}
+
+/* ---- headphones = MASTER ---- */
+
+#define P_MON_PREV "monitor_master_mode_prev" /* monitoring type before the mode turned it on */
+
+void ApplyMonitorMasterMode(bool on)
+{
+	obs_set_monitor_master_only(on);
+	std::vector<OBSSource> all;
+	obs_enum_sources(
+		[](void *param, obs_source_t *src) {
+			const char *id = obs_source_get_unversioned_id(src);
+			if (id && strcmp(id, RETURN_ID) == 0)
+				static_cast<std::vector<OBSSource> *>(param)->emplace_back(src);
+			return true;
+		},
+		&all);
+	if (OBSSource m = Master(); m && std::find(all.begin(), all.end(), m) == all.end())
+		all.push_back(m);
+	for (OBSSource &s : all) {
+		OBSDataAutoRelease priv = obs_source_get_private_settings(s);
+		const bool changed = obs_data_has_user_value(priv, P_MON_PREV);
+		/* goes straight out: not into another bus, and not to MASTER */
+		const bool endpoint = IsMaster(s) || (!FolderParent(s) && !MasterSend(s));
+		if (on && endpoint) {
+			if (obs_source_get_monitoring_type(s) == OBS_MONITORING_TYPE_NONE && !changed) {
+				obs_data_set_int(priv, P_MON_PREV, OBS_MONITORING_TYPE_NONE);
+				obs_source_set_monitoring_type(s, OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT);
+				blog(LOG_INFO, "[track] headphones = MASTER: monitoring '%s'", obs_source_get_name(s));
+			}
+		} else if (changed) {
+			/* mode off, or no longer an endpoint (it now goes into a bus): put it back, unless
+			 * the user has set it to something else since */
+			if (obs_source_get_monitoring_type(s) == OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT)
+				obs_source_set_monitoring_type(s,
+							       (obs_monitoring_type)obs_data_get_int(priv, P_MON_PREV));
+			obs_data_erase(priv, P_MON_PREV);
+		}
+	}
 }
 
 /* ---- bus FX bypass ---- */

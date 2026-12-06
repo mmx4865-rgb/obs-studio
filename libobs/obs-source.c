@@ -5940,6 +5940,12 @@ void obs_source_set_audio_send_only_block(obs_source_t *source)
 		source->audio_send_only = true;
 }
 
+void obs_source_mark_sent_to_bus(obs_source_t *source)
+{
+	if (obs_source_valid(source, "obs_source_mark_sent_to_bus"))
+		source->send_only_ns = os_gettime_ns();
+}
+
 void obs_source_restore_filters(obs_source_t *source, obs_data_array_t *array)
 {
 	if (!obs_source_valid(source, "obs_source_restore_filters"))
@@ -6052,4 +6058,27 @@ bool obs_source_get_monitor_solo(const obs_source_t *source)
 bool obs_source_monitor_silenced(const obs_source_t *source)
 {
 	return source && !source->monitor_solo && os_atomic_load_long(&obs->audio.monitor_solo_count) > 0;
+}
+
+void obs_set_monitor_master_only(bool on)
+{
+	os_atomic_set_bool(&obs->audio.monitor_master_only, on);
+}
+
+bool obs_get_monitor_master_only(void)
+{
+	return os_atomic_load_bool(&obs->audio.monitor_master_only);
+}
+
+bool obs_source_monitor_via_master(const obs_source_t *source)
+{
+	if (!source || !os_atomic_load_bool(&obs->audio.monitor_master_only))
+		return false;
+	/* while something is soloed, every track is heard on its own again (PFL) */
+	if (os_atomic_load_long(&obs->audio.monitor_solo_count) > 0)
+		return false;
+	const uint64_t t = source->send_only_ns;
+	const uint64_t now = os_gettime_ns();
+	/* its sound went into a bus within the last few blocks */
+	return t && now >= t && now - t < 250000000ULL;
 }

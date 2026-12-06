@@ -1461,6 +1461,9 @@ static struct obs_audio_data *send_filter_audio(void *data, struct obs_audio_dat
 			/* out of the mix only: monitoring, direct monitoring and the filters after this
 			 * one still get the sound (a reverb return can be monitored) */
 			obs_source_set_audio_send_only_block(parent);
+			/* heard through that bus ("headphones = MASTER"); a device is not in any mix */
+			if (bus)
+				obs_source_mark_sent_to_bus(parent);
 		} else {
 			/* composite sources mix through another path: silence the block here (direct
 			 * monitoring hears it through the tap first) */

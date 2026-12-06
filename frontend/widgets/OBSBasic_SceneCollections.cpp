@@ -1146,6 +1146,8 @@ void OBSBasic::Load(SceneCollection &collection)
 	Track::EnsureMaster();
 	/* sends in front of FX (made before the FX were added) left the FX out of the mix */
 	Track::RepairSendOrderAll();
+	if (obs_get_monitor_master_only())
+		Track::ApplyMonitorMasterMode(true);
 }
 
 static inline void AddMissingFiles(void *data, obs_source_t *source)

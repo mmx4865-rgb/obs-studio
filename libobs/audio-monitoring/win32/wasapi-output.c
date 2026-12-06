@@ -847,7 +847,7 @@ static void audio_monitor_free_for_reconnect(struct audio_monitor *monitor)
 static void on_audio_playback(void *param, obs_source_t *source, const struct audio_data *audio_data, bool muted)
 {
 	/* StudioPulse: another source is soloed (PFL): this one is not monitored */
-	if (obs_source_monitor_silenced(source))
+	if (obs_source_monitor_silenced(source) || obs_source_monitor_via_master(source))
 		muted = true;
 	struct audio_monitor *monitor = param;
 	uint8_t *resample_data[MAX_AV_PLANES];

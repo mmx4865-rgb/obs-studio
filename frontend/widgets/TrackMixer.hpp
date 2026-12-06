@@ -75,6 +75,12 @@ bool MasterSend(obs_source_t *source);
 /* false if not possible (the track is in a bus: the bus decides) */
 bool SetMasterSend(obs_source_t *source, bool on);
 
+/* "Headphones = MASTER" (libobs obs_set_monitor_master_only): tracks that go into a bus are heard
+ * only through it. Every bus that goes straight out (MASTER, or a bus without Master send) must
+ * then be monitored itself: on turns their monitoring on where it was off (remembered), off puts
+ * back what it changed. Call again (on) after the routing changed or a collection was loaded. */
+void ApplyMonitorMasterMode(bool on);
+
 /* bus (folder) tracks: Bus Returns other than MASTER */
 bool IsBus(obs_source_t *source);
 /* FX bypass of a bus: turns off the FX that are on - on the bus and, withChildren, on the

@@ -398,6 +398,7 @@ struct obs_core_audio {
 	 * both atomically so no peak is lost in between. -1 = nothing mixed since the last read. */
 	volatile long master_peak[2];
 	volatile long monitor_solo_count;
+	volatile bool monitor_master_only; /* StudioPulse: headphones = MASTER */
 	/* StudioPulse: gain of the monitoring (headphone) output only, as 1 - multiplier so that
 	 * the zeroed state is unity. Never applied to the outputs. */
 	volatile float monitoring_cut;
@@ -825,6 +826,8 @@ struct obs_source {
 	/* set by a filter (a "send only" Bus Send) for the block being filtered: the block still
 	 * reaches monitoring and audio capture callbacks, but is left out of the mix */
 	bool audio_send_only;
+	/* when a send-only send last took this source out of the mix (its sound goes through a bus) */
+	volatile uint64_t send_only_ns;
 	DARRAY(float) send_only_silence;
 	struct obs_source *next_audio_source;
 	struct obs_source **prev_next_audio_source;

@@ -8,6 +8,7 @@
 ******************************************************************************/
 #include "MonitorVolume.hpp"
 #include "ConsoleWidgets.hpp"
+#include "TrackMixer.hpp"
 
 #include <OBSApp.hpp>
 
@@ -18,8 +19,10 @@
 #include <QEvent>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QSlider>
+#include <QTimer>
 #include <QWheelEvent>
 
 #include <algorithm>
@@ -30,6 +33,7 @@
 namespace {
 constexpr const char *kSection = "StudioPulse";
 constexpr const char *kKey = "MonitorVolumeDb";
+constexpr const char *kMasterKey = "MonitorMasterOnly";
 
 double SavedDb()
 {
@@ -51,6 +55,8 @@ float DbToMul(double db)
 void MonitorVolume::ApplySaved()
 {
 	obs_set_monitoring_volume(DbToMul(SavedDb()));
+	config_t *cfg = App()->GetUserConfig();
+	obs_set_monitor_master_only(cfg && config_get_bool(cfg, kSection, kMasterKey));
 }
 
 MonitorVolume::MonitorVolume(QWidget *parent) : QWidget(parent)
@@ -103,6 +109,50 @@ MonitorVolume::MonitorVolume(QWidget *parent) : QWidget(parent)
 		slider->setValue(std::isinf(db) ? kMinDb - 1 : (int)std::lround(db));
 	}
 	SetDb(db, false);
+
+	/* right-click PHONES: headphones = MASTER */
+	icon->setContextMenuPolicy(Qt::CustomContextMenu);
+	connect(icon, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+		QMenu menu;
+		QAction *a = menu.addAction(QTStr("Console.MonitorMaster"));
+		a->setCheckable(true);
+		a->setChecked(obs_get_monitor_master_only());
+		if (menu.exec(icon->mapToGlobal(pos)) == a)
+			SetMasterMode(a->isChecked());
+	});
+	/* routing changes (a new bus, a Master send switched): keep the buses that go straight out
+	 * monitored while the mode is on */
+	masterTimer = new QTimer(this);
+	masterTimer->setInterval(2000);
+	connect(masterTimer, &QTimer::timeout, this, [] { Track::ApplyMonitorMasterMode(true); });
+	if (obs_get_monitor_master_only())
+		masterTimer->start();
+	ShowMasterMode();
+}
+
+void MonitorVolume::SetMasterMode(bool on)
+{
+	Track::ApplyMonitorMasterMode(on);
+	if (on)
+		masterTimer->start();
+	else
+		masterTimer->stop();
+	if (config_t *cfg = App()->GetUserConfig()) {
+		config_set_bool(cfg, kSection, kMasterKey, on);
+		config_save_safe(cfg, "tmp", nullptr);
+	}
+	ShowMasterMode();
+}
+
+void MonitorVolume::ShowMasterMode()
+{
+	const bool on = obs_get_monitor_master_only();
+	/* green while the headphones hear MASTER */
+	icon->setStyleSheet(QString("QLabel { color: %1; background: transparent; }").arg(on ? "#6fbf73" : "#8c939b"));
+	const QString tip = QTStr("Console.MonitorVolumeTip") + "\n\n" +
+			    QTStr(on ? "Console.MonitorMasterOn" : "Console.MonitorMasterOff");
+	for (QWidget *w : {(QWidget *)icon, (QWidget *)slider, (QWidget *)readout})
+		w->setToolTip(tip);
 }
 
 void MonitorVolume::Show(double db)
