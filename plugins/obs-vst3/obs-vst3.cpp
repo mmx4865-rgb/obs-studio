@@ -701,6 +701,13 @@ bool obs_module_load(void)
 		bi.type_data = const_cast<bundled_plugin *>(&b);
 		bi.get_name = bundled_name;
 		bi.get_properties = bundled_properties;
+		/* not in this install (the macOS build has no StudioPulse plug-ins): keep the type so
+		 * scenes made elsewhere still load (the filter shows why it is silent), but leave it
+		 * out of the "add filter" menu */
+		char *file = obs_module_file(b.file);
+		if (!file)
+			bi.output_flags |= OBS_SOURCE_CAP_DISABLED;
+		bfree(file);
 		obs_register_source(&bi);
 	}
 	return true;
