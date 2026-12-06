@@ -120,6 +120,113 @@ std::vector<OBSSource> Sends(obs_source_t *source)
 	return filters_of(source, true);
 }
 
+/* all filters, in chain order (the order they process and the filters window shows) */
+static std::vector<OBSSource> chain_of(obs_source_t *source)
+{
+	std::vector<OBSSource> out;
+	obs_source_enum_filters(
+		source,
+		[](obs_source_t *, obs_source_t *f, void *param) {
+			static_cast<std::vector<OBSSource> *>(param)->emplace_back(f);
+		},
+		&out);
+	return out;
+}
+
+static bool is_audio_fx(obs_source_t *f)
+{
+	return !IsSend(f) && (obs_source_get_output_flags(f) & OBS_SOURCE_AUDIO);
+}
+
+/* libobs keeps the filters newest-first: array index = count - 1 - chain position */
+static void move_to_chain_pos(obs_source_t *source, obs_source_t *filter, size_t count, size_t pos)
+{
+	obs_source_filter_set_index(source, filter, count - 1 - pos);
+}
+
+void PlaceBeforeSends(obs_source_t *source, obs_source_t *filter)
+{
+	if (!source || !filter || !is_audio_fx(filter))
+		return;
+	const std::vector<OBSSource> chain = chain_of(source);
+	size_t p = 0;
+	while (p < chain.size() && chain[p].Get() != filter)
+		p++;
+	if (p == chain.size())
+		return;
+	size_t q = p;
+	bool over_send = false;
+	/* step over the sends right above it (video filters of a media source do not count) */
+	while (q > 0 && (IsSend(chain[q - 1]) || !(obs_source_get_output_flags(chain[q - 1]) & OBS_SOURCE_AUDIO))) {
+		over_send = over_send || IsSend(chain[q - 1]);
+		q--;
+	}
+	if (!over_send)
+		return;
+	/* land in front of the first of those sends (video filters above it stay where they are) */
+	while (q < p && !IsSend(chain[q]))
+		q++;
+	move_to_chain_pos(source, filter, chain.size(), q);
+	blog(LOG_INFO, "[track] '%s': '%s' placed before the sends", obs_source_get_name(source),
+	     obs_source_get_name(filter));
+}
+
+static bool is_bridge(obs_source_t *f)
+{
+	const char *id = obs_source_get_unversioned_id(f);
+	if (!id || strcmp(id, "vst3_filter") != 0)
+		return false;
+	OBSDataAutoRelease st = obs_source_get_settings(f);
+	return obs_data_get_bool(st, "dry_mix");
+}
+
+void RepairSendOrder(obs_source_t *source)
+{
+	if (!source)
+		return;
+	std::vector<OBSSource> todo;
+	{
+		const std::vector<OBSSource> chain = chain_of(source);
+		for (size_t i = 0; i < chain.size(); i++) {
+			if (!IsSend(chain[i]))
+				continue;
+			OBSDataAutoRelease st = obs_source_get_settings(chain[i]);
+			if (!obs_data_get_bool(st, S_SEND_ONLY))
+				continue;
+			bool fx_after = false, bridge = false;
+			for (size_t j = i + 1; j < chain.size(); j++) {
+				if (is_audio_fx(chain[j])) {
+					fx_after = true;
+					bridge = bridge || is_bridge(chain[j]);
+				}
+			}
+			if (fx_after && !bridge)
+				todo.push_back(chain[i]);
+		}
+	}
+	/* in chain order, each to the end: they keep their order among themselves */
+	for (OBSSource &f : todo) {
+		const std::vector<OBSSource> chain = chain_of(source);
+		move_to_chain_pos(source, f, chain.size(), chain.size() - 1);
+		blog(LOG_INFO, "[track] '%s': send '%s' moved after the FX (they were left out of its sound)",
+		     obs_source_get_name(source), obs_source_get_name(f));
+	}
+}
+
+void RepairSendOrderAll()
+{
+	std::vector<OBSSource> all;
+	obs_enum_sources(
+		[](void *param, obs_source_t *src) {
+			if (obs_source_get_output_flags(src) & OBS_SOURCE_AUDIO)
+				static_cast<std::vector<OBSSource> *>(param)->emplace_back(src);
+			return true;
+		},
+		&all);
+	for (OBSSource &s : all) /* outside the enumeration: moving filters signals the UI */
+		RepairSendOrder(s);
+}
+
 OBSSource SendTarget(obs_source_t *send)
 {
 	OBSDataAutoRelease st = obs_source_get_settings(send);

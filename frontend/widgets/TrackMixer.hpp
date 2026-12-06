@@ -37,6 +37,14 @@ bool IsSend(obs_source_t *filter);
 /* insert FX: the source's audio filters except sends, in chain order */
 std::vector<OBSSource> FxFilters(obs_source_t *source);
 std::vector<OBSSource> Sends(obs_source_t *source);
+/* Sends come after the FX, as in a DAW (post-FX sends). A filter just added (or re-added by an
+ * undo) lands at the end of the list, behind the sends: move it up in front of them. */
+void PlaceBeforeSends(obs_source_t *source, obs_source_t *filter);
+/* A send-only send (MASTER / bus) with FX after it gives the mix the sound before those FX, and
+ * their output is only monitored: move such sends to the end. Not when a following FX is a
+ * VST3 bridge ("also output the dry sound"): that order can be deliberate. */
+void RepairSendOrder(obs_source_t *source);
+void RepairSendOrderAll();
 /* where a send goes: the target source (KIND_SOURCE), or null (device / not found) */
 OBSSource SendTarget(obs_source_t *send);
 QString SendTargetName(obs_source_t *send);

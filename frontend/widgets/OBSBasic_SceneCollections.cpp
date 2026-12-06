@@ -1144,6 +1144,8 @@ void OBSBasic::Load(SceneCollection &collection)
 	LoadData(data, collection);
 	/* the MASTER bus (saved with the collection, or new): back on its output channel */
 	Track::EnsureMaster();
+	/* sends in front of FX (made before the FX were added) left the FX out of the mix */
+	Track::RepairSendOrderAll();
 }
 
 static inline void AddMissingFiles(void *data, obs_source_t *source)

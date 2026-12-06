@@ -23,6 +23,7 @@
 #include <utility/display-helpers.hpp>
 #include <utility/item-widget-helpers.hpp>
 #include <widgets/OBSBasic.hpp>
+#include <widgets/TrackMixer.hpp>
 
 #include <properties-view.hpp>
 #include <qt-wrappers.hpp>
@@ -666,6 +667,7 @@ void OBSBasicFilters::AddNewFilter(const char *id)
 			blog(LOG_INFO, "User added filter '%s' (%s) to source '%s'", name.c_str(), id, sourceName);
 
 			obs_source_filter_add(source, filter);
+			Track::PlaceBeforeSends(source, filter); /* post-FX sends, as in a DAW */
 		} else {
 			blog(LOG_WARNING, "Creating filter '%s' failed!", id);
 			return;
@@ -702,6 +704,7 @@ void OBSBasicFilters::AddNewFilter(const char *id)
 			OBSSourceAutoRelease source = obs_get_source_by_uuid(obs_data_get_string(dat, "undo_uuid"));
 			OBSSourceAutoRelease filter = obs_load_source(dat);
 			obs_source_filter_add(source, filter);
+			Track::PlaceBeforeSends(source, filter);
 		};
 
 		std::string undo_data(obs_data_get_json(uwrapper));
@@ -1067,6 +1070,7 @@ void OBSBasicFilters::DuplicateItem(QListWidgetItem *item)
 		     name.c_str(), id, name.c_str(), sourceName);
 		obs_source_set_enabled(new_filter, enabled);
 		obs_source_filter_add(source, new_filter);
+		Track::PlaceBeforeSends(source, new_filter);
 	}
 }
 
@@ -1226,6 +1230,7 @@ void OBSBasicFilters::delete_filter(OBSSource filter)
 		OBSSourceAutoRelease source = obs_get_source_by_uuid(obs_data_get_string(dat, "undo_uuid"));
 		OBSSourceAutoRelease filter = obs_load_source(dat);
 		obs_source_filter_add(source, filter);
+		Track::PlaceBeforeSends(source, filter);
 	};
 
 	OBSDataAutoRelease rwrapper = obs_data_create();

@@ -18,6 +18,7 @@
 ******************************************************************************/
 
 #include "OBSBasic.hpp"
+#include "TrackMixer.hpp"
 
 #include <dialogs/OBSBasicFilters.hpp>
 #include <dialogs/OBSBasicSourceSelect.hpp>
@@ -153,6 +154,7 @@ void OBSBasic::SourcePasteFilters(OBSSource source, OBSSource dstSource)
 
 	OBSDataArrayAutoRelease undo_array = obs_source_backup_filters(dstSource);
 	obs_source_copy_filters(dstSource, source);
+	Track::RepairSendOrder(dstSource);
 	OBSDataArrayAutoRelease redo_array = obs_source_backup_filters(dstSource);
 
 	const char *srcName = obs_source_get_name(source);
