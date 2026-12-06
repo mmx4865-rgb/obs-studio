@@ -944,6 +944,46 @@ protected:
 			}
 			return;
 		}
+		if (Console::Desk()) {
+			/* light insert slots on the desk panel: a green lamp while the FX is on */
+			p.setPen(QPen(QColor(0x5a, 0x5d, 0x60), 1));
+			if (kind == BypassOn || kind == BypassOff) {
+				const bool lit = kind == BypassOn;
+				p.setBrush(lit ? QColor(0xf2, 0xb8, 0x2a) : (hover ? QColor(0xf4, 0xf4, 0xf0) : QColor(0xe0, 0xe1, 0xdd)));
+				p.drawRoundedRect(r, 1.5, 1.5);
+				p.setFont(Console::LabelFont(std::max(7.0, height() * 0.62), 700));
+				p.setPen(QColor(0x22, 0x24, 0x26));
+				p.drawText(r, Qt::AlignCenter, this->text());
+			} else if (kind == Add) {
+				p.setPen(QPen(hover ? QColor(0x3a, 0x3c, 0x3e) : QColor(0x7d, 0x80, 0x83), 1, Qt::DashLine));
+				p.setBrush(Qt::NoBrush);
+				p.drawRoundedRect(r, 1.5, 1.5);
+				p.setFont(Console::LabelFont(std::max(7.0, height() * 0.68), 600));
+				p.setPen(hover ? QColor(0x14, 0x15, 0x16) : QColor(0x4a, 0x4d, 0x50));
+				p.drawText(r, Qt::AlignCenter, this->text());
+			} else {
+				const bool on = kind == On;
+				p.setBrush(hover ? QColor(0xf4, 0xf4, 0xf0) : QColor(0xe6, 0xe7, 0xe3));
+				p.drawRoundedRect(r, 1.5, 1.5);
+				const qreal d = std::max(3.0, height() * 0.3);
+				p.setPen(QPen(QColor(0x3a, 0x3c, 0x3e), 0.8));
+				p.setBrush(on ? QColor(0x34, 0xc0, 0x4c) : QColor(0x9a, 0x9d, 0xa0));
+				p.drawEllipse(QRectF(r.left() + 3, r.center().y() - d / 2, d, d));
+				QFont f = Console::LabelFont(std::max(7.0, height() * 0.68), 600);
+				f.setStrikeOut(!on);
+				p.setFont(f);
+				p.setPen(on ? QColor(0x14, 0x15, 0x16) : QColor(0x7d, 0x80, 0x83));
+				const QRectF tr = r.adjusted(d + 6, 0, -2, 0);
+				p.drawText(tr, Qt::AlignLeft | Qt::AlignVCenter,
+					   QFontMetrics(f).elidedText(this->text(), Qt::ElideRight, (int)tr.width()));
+			}
+			if (hasFocus()) {
+				p.setPen(QPen(QColor(0xe8, 0x6f, 0x2d, 200), 1));
+				p.setBrush(Qt::NoBrush);
+				p.drawRoundedRect(r.adjusted(1, 1, -1, -1), 1, 1);
+			}
+			return;
+		}
 		if (kind == BypassOn || kind == BypassOff) {
 			/* bus FX bypass key: amber lamp while the FX are bypassed */
 			const bool lit = kind == BypassOn;

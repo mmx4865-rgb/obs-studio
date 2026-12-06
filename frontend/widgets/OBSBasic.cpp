@@ -1973,12 +1973,12 @@ void OBSBasic::UpdateTitleBar()
 
 	setWindowTitle(QT_UTF8(name.str().c_str()));
 
-	/* console menu-bar title (right): STUDIOPULSE 31.1.2 · VINTAGE CONSOLE · PROFILE: X */
+	/* console menu-bar title (right): STUDIOPULSE 31.1.2 · VINTAGE CONSOLE (theme) · PROFILE: X */
 	if (consoleTitle)
-		consoleTitle->setText(QString("STUDIOPULSE (DAW) %1 · VINTAGE CONSOLE · %2: %3")
-					      .arg(QString::fromStdString(App()->GetVersionString(false)))
-					      .arg(QTStr("TitleBar.Profile"))
-					      .arg(QT_UTF8(profile))
+		/* one arg() pass, so a "%" in the profile name is not replaced */
+		consoleTitle->setText(QString("STUDIOPULSE (DAW) %1 · %2 · %3: %4")
+					      .arg(QString::fromStdString(App()->GetVersionString(false)),
+						   Console::SkinTitle(), QTStr("TitleBar.Profile"), QT_UTF8(profile))
 					      .toUpper());
 	/* a longer title may no longer fit next to the menus: let the menu bar refit */
 	if (consoleTitle && ui->menubar)

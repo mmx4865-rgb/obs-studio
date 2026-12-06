@@ -266,10 +266,14 @@ void VolControl::updateText()
 	bool muted = obs_source_muted(source);
 	/* console readout: "-3.0" / "-∞", red MUTE while muted */
 	volLabel->setText(muted ? QString("MUTE") : Console::FormatDb(db));
-	const int look = (muted ? 1 : 0) | (Console::Modern() ? 2 : 0);
+	const int look = (muted ? 1 : 0) | (Console::Modern() ? 2 : 0) | (Console::Desk() ? 4 : 0);
 	if (volLabel->property("look").toInt() != look + 1) {
 		volLabel->setProperty("look", look + 1);
-		if (Console::Modern())
+		if (Console::Desk())
+			volLabel->setStyleSheet(QString("QLabel { background: #080908; color: %1; border: 1px solid "
+							"#3a3c3e; border-radius: 1px; padding: 0px; }")
+							.arg(muted ? "#ff4a3d" : "#6ff07a"));
+		else if (Console::Modern())
 			volLabel->setStyleSheet(QString("QLabel { background: #141518; color: %1; border: 1px solid "
 							"#0d0e10; border-radius: 3px; padding: 0px; }")
 							.arg(muted ? "#ff5252" : "#e4e5e8"));
@@ -367,7 +371,8 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 
 	numberLabel = new QLabel("--");
 	numberLabel->setFont(Console::LabelFont(12, 700));
-	numberLabel->setStyleSheet("QLabel { color: #8a949a; background: transparent; }");
+	numberLabel->setStyleSheet(
+		QString("QLabel { color: %1; background: transparent; }").arg(Console::StripInk().name()));
 	numberLabel->setToolTip(QTStr("Track.NumberTip"));
 	numberLabel->setAlignment(Qt::AlignCenter);
 	/* mono input badge (M1 / M2 / M+), shown when the track's input is not stereo */
@@ -541,7 +546,7 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 
 	nameLabel->setText(sourceName);
 	connect(ConsoleBus::Get(), &ConsoleBus::SkinChanged, this, &VolControl::ApplySkin);
-	if (Console::Modern())
+	if (Console::Modern() || Console::Desk())
 		ApplySkin();
 
 	slider->setMinimum(0);
@@ -628,10 +633,12 @@ void VolControl::UpdatePeakReadout(bool)
 		t = QString(QChar('-')) + QChar(0x221e);
 	else
 		t = (p > 0.05f ? QStringLiteral("+") : QString()) + QString::number(p, 'f', 1);
-	const QColor color = !(p > -100.0f) ? QColor(0x6f, 0x7a, 0x80)
-			     : p >= 0.0f    ? QColor(0xff, 0x4a, 0x3d)
-			     : p >= -6.0f   ? QColor(0xf8, 0xac, 0x3d)
-					    : QColor(0x9b, 0xd6, 0x8f);
+	/* the desk's light strip needs darker inks */
+	const bool desk = Console::Desk();
+	const QColor color = !(p > -100.0f) ? (desk ? QColor(0x5d, 0x61, 0x64) : QColor(0x6f, 0x7a, 0x80))
+			     : p >= 0.0f    ? (desk ? QColor(0xc8, 0x22, 0x18) : QColor(0xff, 0x4a, 0x3d))
+			     : p >= -6.0f   ? (desk ? QColor(0xa8, 0x5c, 0x00) : QColor(0xf8, 0xac, 0x3d))
+					    : (desk ? QColor(0x1d, 0x6e, 0x2a) : QColor(0x9b, 0xd6, 0x8f));
 	QFont f = Console::MonoFont(10, 500);
 	f.setPixelSize(peakFontPx);
 	peakKey->set(t, color, f);
@@ -876,8 +883,9 @@ void VolControl::ApplyZoom()
 	routeKey->setFixedSize(Zi(29), Zi(24));
 	keys2Layout->setSpacing(Zi(0));
 	numberLabel->setFont(Console::LabelFont(11 * z, 700));
-	numberLabel->setStyleSheet(QString("QLabel { color: #8a949a; background: transparent; font-size: %1px; }")
-					   .arg(std::max(7, Zi(11))));
+	numberLabel->setStyleSheet(QString("QLabel { color: %2; background: transparent; font-size: %1px; }")
+					   .arg(std::max(7, Zi(11)))
+					   .arg(Console::StripInk().name()));
 	folderKey->setFixedSize(Zi(14), Zi(14));
 	folderKey->setFont(Console::LabelFont(11 * z, 700));
 	inputBadge->setFont(Console::LabelFont(9 * z, 700));
@@ -1083,10 +1091,17 @@ void VolControl::ApplySkin()
 			stripLayout->insertWidget(modern ? -1 : 0, nameLabel, 0, Qt::AlignHCenter);
 		}
 	}
-	nameLabel->SetBand(modern ? Track::Color(source) : QColor());
+	const bool desk = Console::Desk();
+	nameLabel->SetBand(modern || desk ? Track::Color(source) : QColor());
 	folderKey->setStyleSheet(QString("QPushButton { background: transparent; color: %1; border: none; padding: 0; "
 					 "margin: 0; min-height: 0; }")
-					 .arg(modern ? "#4c9dff" : "#f8ac3d"));
+					 .arg(modern ? "#4c9dff" : desk ? "#b4471b" : "#f8ac3d"));
+	UpdateInputBadge();
+	if (vertical && zoneWidget)
+		ApplyZoom(); /* number colour */
+	else
+		numberLabel->setStyleSheet(QString("QLabel { color: %1; background: transparent; }")
+						   .arg(Console::StripInk().name()));
 	updateText();
 	update();
 }
@@ -1105,17 +1120,19 @@ void VolControl::paintEvent(QPaintEvent *event)
 	QFrame::paintEvent(event);
 	p.begin(this);
 	/* strip separators: dark line + faint highlight (modern: one dark line) */
+	const QColor sepDark = modern ? QColor(0x14, 0x15, 0x17) : Console::Desk() ? QColor(0x6a, 0x6d, 0x70) : QColor(0, 0, 0, 140);
+	const QColor sepLight = modern ? QColor(0x14, 0x15, 0x17) : Console::Desk() ? QColor(0xec, 0xec, 0xea) : QColor(255, 255, 255, 13);
 	if (vertical) {
-		p.fillRect(width() - 2, 0, 1, height(), modern ? QColor(0x14, 0x15, 0x17) : QColor(0, 0, 0, 140));
-		p.fillRect(width() - 1, 0, 1, height(), modern ? QColor(0x14, 0x15, 0x17) : QColor(255, 255, 255, 13));
+		p.fillRect(width() - 2, 0, 1, height(), sepDark);
+		p.fillRect(width() - 1, 0, 1, height(), sepLight);
 	} else {
-		p.fillRect(0, height() - 2, width(), 1, modern ? QColor(0x14, 0x15, 0x17) : QColor(0, 0, 0, 140));
-		p.fillRect(0, height() - 1, width(), 1, modern ? QColor(0x14, 0x15, 0x17) : QColor(255, 255, 255, 13));
+		p.fillRect(0, height() - 2, width(), 1, sepDark);
+		p.fillRect(0, height() - 1, width(), 1, sepLight);
 	}
 	/* track colour: a bar on top of the strip / at the start of the row (modern: the name band
 	 * carries it) */
 	const QColor tc = Track::Color(source);
-	if (modern)
+	if (modern || Console::Desk())
 		nameLabel->SetBand(tc);
 	if (tc.isValid() && !(modern && vertical)) {
 		if (vertical)
@@ -1126,7 +1143,9 @@ void VolControl::paintEvent(QPaintEvent *event)
 	/* folder (bus) marks: a bracket under the bus and its tracks (strips), a tree line (rows) */
 	if (trackDepth > 0 || (trackChildren > 0 && !trackCollapsed)) {
 		QColor fc = trackFolderColor.isValid() ? trackFolderColor
-						       : (modern ? QColor(0x4c, 0x9d, 0xff) : QColor(0xf8, 0xac, 0x3d));
+						       : (modern ? QColor(0x4c, 0x9d, 0xff)
+							  : Console::Desk() ? QColor(0xb4, 0x47, 0x1b)
+									    : QColor(0xf8, 0xac, 0x3d));
 		if (vertical) {
 			const int bh = std::max(2, Console::Zi(3));
 			const int y = height() - bh - 1;
@@ -1239,26 +1258,32 @@ void VolControl::UpdateInputBadge()
 	static const char *const tip[] = {"", "Track.InputMonoLeft", "Track.InputMonoRight", "Track.InputMonoSum"};
 	const int i = (int)mode >= 0 && (int)mode <= 3 ? (int)mode : 0;
 	QStringList parts, tips;
+	/* darker inks on the desk's light strip */
+	const bool desk = Console::Desk();
+	const QString amber = desk ? "#a8491a" : "#f8ac3d", warn = desk ? "#c8261b" : "#ff6a3d";
 	if (i) {
-		parts << QString("<span style=\"color:#f8ac3d; font-size:%2px;\">%1</span>")
+		parts << QString("<span style=\"color:%3; font-size:%2px;\">%1</span>")
 				 .arg(text[i])
-				 .arg(badgeFontPx);
+				 .arg(badgeFontPx)
+				 .arg(amber);
 		tips << QTStr("Track.InputBadgeTip").arg(QTStr(tip[i]));
 	} else if (const int side = strcmp(obs_source_get_unversioned_id(source), "audio_bus_return") != 0
 					    ? obs_source_get_input_side(source)
 					    : 0) { /* a bus track carries what its tracks send: not an input */
 		/* the sound comes in on one side only: offer what a DAW mono track does */
-		parts << QString("<a href=\"side\" style=\"color:#ff6a3d; text-decoration:none; font-size:%2px;\">%1</a>")
+		parts << QString("<a href=\"side\" style=\"color:%3; text-decoration:none; font-size:%2px;\">%1</a>")
 				 .arg(side == 1 ? "M1?" : "M2?")
-				 .arg(badgeFontPx);
+				 .arg(badgeFontPx)
+				 .arg(warn);
 		tips << QTStr("Track.InputSideTip")
 				.arg(QTStr(side == 1 ? "Track.SideLeft" : "Track.SideRight"))
 				.arg(QTStr(side == 1 ? "Track.InputMonoLeft" : "Track.InputMonoRight"));
 	}
 	if (winLevelOffset != 0.0f) {
-		parts << QString("<a href=\"lv\" style=\"color:#ff6a3d; text-decoration:none; font-size:%2px;\">%1dB</a>")
+		parts << QString("<a href=\"lv\" style=\"color:%3; text-decoration:none; font-size:%2px;\">%1dB</a>")
 				 .arg(QString::asprintf("%+.0f", winLevelOffset))
-				 .arg(badgeFontPx);
+				 .arg(badgeFontPx)
+				 .arg(warn);
 		tips << QTStr("Track.WinLevelTip").arg(QString::number(winLevelDb, 'f', 1));
 	}
 	inputBadge->setText(parts.join(" "));

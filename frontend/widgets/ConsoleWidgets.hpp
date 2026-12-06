@@ -57,7 +57,14 @@ QFont LabelFont(qreal px, int weight = 700); /* Barlow Condensed */
  * ConsoleBus::SkinChanged. */
 bool Modern();
 bool Vintage();
-void SetSkin(bool vintage, bool modern);
+/* "studio desk" look of the theme com.studiopulse.Desk: light grey channel strips, black fader
+ * caps, square lit keys and LED meters, like a large-format analog desk (an original design) */
+bool Desk();
+void SetSkin(bool vintage, bool modern, bool desk);
+/* skin name for the console title: "VINTAGE CONSOLE", "MODERN DAW", "STUDIO DESK" */
+QString SkinTitle();
+/* dark text on the light desk strips, grey on the dark ones */
+QColor StripInk();
 /* channel strip background (top and bottom of its gradient) */
 QColor StripTop();
 QColor StripBottom();
@@ -103,7 +110,7 @@ signals:
 	void ZoomChanged();
 	/* headphones = MASTER switched (Track::SetMonitorMasterMode) */
 	void MonitorMasterChanged(bool on);
-	/* theme switched between the vintage and the modern console look */
+	/* theme switched between the vintage, modern and desk console looks */
 	void SkinChanged();
 };
 

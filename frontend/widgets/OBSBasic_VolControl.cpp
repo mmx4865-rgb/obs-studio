@@ -465,7 +465,7 @@ void OBSBasic::SetupConsoleMixer()
 		b->setFont(Console::LabelFont(12, 700));
 		auto skin = [b] {
 			b->setStyleSheet(
-				Console::Modern()
+				Console::Modern() || Console::Desk()
 					? "QPushButton { background: #2a2b2f; color: #a3a6ad; border: 1px solid #0d0e10; "
 					  "border-radius: 3px; padding: 0; margin: 0; min-height: 0; max-height: 18px; } "
 					  "QPushButton:checked { background: #4c9dff; color: #08141f; }"
@@ -909,7 +909,8 @@ void OBSBasic::SetupConsoleChrome()
 	consoleTitle->setFont(Console::LabelFont(13, 600));
 	/* engraved on the aluminium menu bar (vintage) / light on the dark one (modern) */
 	auto skinCorner = [langLabel, sep, title = consoleTitle.data(), lang] {
-		const bool modern = Console::Modern();
+		/* the modern and desk themes have a dark menu bar */
+		const bool modern = Console::Modern() || Console::Desk();
 		langLabel->setStyleSheet(modern ? "QLabel { color: #a3a6ad; background: transparent; }"
 						: "QLabel { color: #2a3036; background: transparent; }");
 		sep->setStyleSheet(modern ? "QFrame { background: #36383d; border: none; }"
@@ -921,6 +922,7 @@ void OBSBasic::SetupConsoleChrome()
 	};
 	skinCorner();
 	connect(ConsoleBus::Get(), &ConsoleBus::SkinChanged, corner, skinCorner);
+	connect(ConsoleBus::Get(), &ConsoleBus::SkinChanged, this, [this] { UpdateTitleBar(); });
 	cl->addWidget(langLabel);
 	cl->addWidget(lang);
 	cl->addWidget(sep);
