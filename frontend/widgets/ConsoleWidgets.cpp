@@ -33,7 +33,9 @@
 
 namespace Console {
 
-static const double kPts[][2] = {{0, 1.0}, {-5, .86}, {-10, .72}, {-20, .50}, {-30, .34}, {-40, .21}, {-60, .05}};
+/* +12 dB at the top, as on a DAW fader (0 dB a little below) */
+static const double kPts[][2] = {{kMaxDb, 1.0}, {6, .92},   {0, .84},   {-5, .73}, {-10, .62},
+				 {-20, .44},    {-30, .30}, {-40, .18}, {-60, .05}};
 static constexpr int kN = sizeof(kPts) / sizeof(kPts[0]);
 
 double DbToPos(double db)
@@ -42,7 +44,7 @@ double DbToPos(double db)
 		return 0.0;
 	if (std::isinf(db) && db < 0)
 		return 0.0;
-	if (db >= 0.0)
+	if (db >= kMaxDb)
 		return 1.0;
 	if (db <= -60.0)
 		return std::max(0.0, .05 * (1.0 - (-60.0 - db) / 30.0));
@@ -61,7 +63,7 @@ double PosToDb(double p)
 	if (p < .05)
 		return -60.0 - (1.0 - p / .05) * 30.0;
 	if (p >= 1.0)
-		return 0.0;
+		return kMaxDb;
 	for (int i = 0; i < kN - 1; i++) {
 		const double d0 = kPts[i][0], p0 = kPts[i][1], d1 = kPts[i + 1][0], p1 = kPts[i + 1][1];
 		if (p <= p0 && p >= p1)
@@ -70,13 +72,20 @@ double PosToDb(double p)
 	return 0.0;
 }
 
+QString ScaleText(double db)
+{
+	if (std::isinf(db))
+		return QString::fromUtf8("\u221e");
+	return (db > 0.0 ? QStringLiteral("+") : QString()) + QString::number((int)std::abs(db));
+}
+
 QString FormatDb(double db)
 {
 	if (std::isinf(db) || db < -90.0)
 		return QString::fromUtf8("-∞");
-	if (db > -0.05)
+	if (std::abs(db) < 0.05)
 		return "0.0";
-	return QString::number(db, 'f', 1);
+	return (db > 0.0 ? QStringLiteral("+") : QString()) + QString::number(db, 'f', 1);
 }
 
 static QColor Seg(double db, bool lit, bool grey = false)
@@ -187,7 +196,7 @@ static void PaintFader(QPainter &p, const QRect &r, Qt::Orientation o, double po
 	else
 		p.drawLine(slot.topRight() + QPoint(1, 0), slot.bottomRight() + QPoint(1, 0));
 	/* ticks at the scale marks */
-	for (double d : {0.0, -5.0, -10.0, -20.0, -30.0, -40.0}) {
+	for (double d : {kMaxDb, 6.0, 0.0, -5.0, -10.0, -20.0, -30.0, -40.0}) {
 		const double t = DbToPos(d);
 		p.setPen(QColor(255, 255, 255, d == 0.0 ? 90 : 31));
 		if (horiz) {
@@ -340,10 +349,10 @@ void ConsoleScale::paintEvent(QPaintEvent *)
 	const int lh = orient == Qt::Vertical ? Zi(14) : 14;
 	p.setPen(QColor(0xa9, 0xa4, 0x9b));
 	const int kp = TrackPad(orient, orient == Qt::Vertical ? Zoom() : 1.0);
-	const double marks[] = {0, -5, -10, -20, -30, -40, -INFINITY};
+	const double marks[] = {kMaxDb, 0, -5, -10, -20, -30, -40, -INFINITY};
 	for (double d : marks) {
 		const double t = DbToPos(d);
-		const QString s = std::isinf(d) ? QString::fromUtf8("∞") : QString::number((int)std::abs(d));
+		const QString s = ScaleText(d);
 		if (orient == Qt::Vertical) {
 			const int y = kp + (int)std::round((1.0 - t) * (height() - 2 * kp));
 			p.drawText(QRect(0, y - lh / 2, width() - 2, lh), Qt::AlignRight | Qt::AlignVCenter, s);
@@ -458,7 +467,7 @@ void ConsoleFader::mouseReleaseEvent(QMouseEvent *e)
 
 void ConsoleFader::mouseDoubleClickEvent(QMouseEvent *e)
 {
-	setValue(int(FADER_PRECISION)); /* 0 dB */
+	setValue((int)std::round(DbToPos(0.0) * FADER_PRECISION)); /* 0 dB */
 	e->accept();
 }
 
@@ -1025,21 +1034,20 @@ void MasterStrip::paintEvent(QPaintEvent *)
 		/* scale */
 		p.setFont(LabelFont(10, 600));
 		p.setPen(QColor(0xa9, 0xa4, 0x9b));
-		for (double d : {0.0, -5.0, -10.0, -20.0, -30.0, -40.0, (double)-INFINITY}) {
+		for (double d : {kMaxDb, 0.0, -5.0, -10.0, -20.0, -30.0, -40.0, (double)-INFINITY}) {
 			const int y = scaleRect.top() + kp +
 				      (int)std::round((1.0 - DbToPos(d)) * (scaleRect.height() - 2 * kp));
 			p.drawText(QRect(scaleRect.left(), y - 7, scaleRect.width() - 2, 14),
-				   Qt::AlignRight | Qt::AlignVCenter,
-				   std::isinf(d) ? QString::fromUtf8("∞") : QString::number((int)std::abs(d)));
+				   Qt::AlignRight | Qt::AlignVCenter, ScaleText(d));
 		}
 	} else {
 		p.setFont(LabelFont(9.5, 600));
 		p.setPen(QColor(0xa9, 0xa4, 0x9b));
-		for (double d : {0.0, -5.0, -10.0, -20.0, -30.0, -40.0, (double)-INFINITY}) {
+		for (double d : {kMaxDb, 0.0, -5.0, -10.0, -20.0, -30.0, -40.0, (double)-INFINITY}) {
 			const int x =
 				scaleRect.left() + kp + (int)std::round(DbToPos(d) * (scaleRect.width() - 2 * kp));
 			p.drawText(QRect(x - 12, scaleRect.top(), 24, scaleRect.height()), Qt::AlignCenter,
-				   std::isinf(d) ? QString::fromUtf8("∞") : QString::number((int)std::abs(d)));
+				   ScaleText(d));
 		}
 	}
 

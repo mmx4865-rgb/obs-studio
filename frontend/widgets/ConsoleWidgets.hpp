@@ -27,11 +27,14 @@ class QLabel;
 
 namespace Console {
 
-/* Fader law shared by fader position, meter and scale (0 = bottom, 1 = top; 0 dB = 1).
- * 0, -5, -10, -20, -30, -40, -60 dB -> 1, .86, .72, .50, .34, .21, .05; -60..-90 fades to 0. */
+/* Fader law shared by fader position, meter and scale (0 = bottom, 1 = top = +12 dB, as on a
+ * DAW fader). +12, +6, 0, -5, -10, -20, -30, -40, -60 dB -> 1, .92, .84, .73, .62, .44, .30, .18,
+ * .05; -60..-90 fades to 0. */
+constexpr double kMaxDb = 12.0;
 double DbToPos(double db);
-double PosToDb(double pos);  /* -INFINITY at the bottom */
-QString FormatDb(double db); /* "-3.0", "0.0", "-∞" */
+double PosToDb(double pos);   /* -INFINITY at the bottom */
+QString FormatDb(double db);  /* "+3.0", "-3.0", "0.0", "-∞" */
+QString ScaleText(double db); /* scale mark: "+12", "0", "5" (= -5), "∞" */
 
 /* Track inset: positions run from TrackPad() to length - TrackPad(), so the fader cap (42 px
  * tall standing, 18 px wide lying down, at full size) stays whole at 0 dB and at -inf.

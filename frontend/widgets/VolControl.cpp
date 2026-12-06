@@ -240,7 +240,11 @@ void VolControl::SliderChanged(int vol)
 {
 	float prev = obs_source_get_volume(source);
 
-	obs_fader_set_db(obs_fader, (float)Console::PosToDb(double(vol) / FADER_PRECISION));
+	const double db = Console::PosToDb(double(vol) / FADER_PRECISION);
+	if (db > 0.0) /* above 0 dB (up to +12, as on a DAW fader): the OBS fader stops at 0 dB */
+		obs_source_set_volume(source, (float)std::pow(10.0, db / 20.0));
+	else
+		obs_fader_set_db(obs_fader, (float)db);
 	updateText();
 
 	auto undo_redo = [](const std::string &uuid, float val) {
