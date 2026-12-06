@@ -8,7 +8,14 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-private-field" /* VeSTige VstEvents */
+#endif
 #include "../src/aeffectx.h"
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
 
 #include <cmath>
 #include <cstdio>
@@ -371,12 +378,12 @@ static int run_instance(Lib &lib, const char *shot)
 	test_editor(e, shot);
 #else
 	(void)shot;
-	/* the Linux build has an X11 editor when built with P1_WITH_X11 */
+	/* Linux (X11 + Cairo) and macOS (Cocoa) builds have an editor */
 	if (e->flags & effFlagsHasEditor) {
 		short *rect = nullptr;
 		CHECK(e->dispatcher(e, effEditGetRect, 0, 0, &rect, 0) == 1 && rect, "effEditGetRect");
 		if (rect) {
-			std::printf("editor: %dx%d (X11)\n", rect[3] - rect[1], rect[2] - rect[0]);
+			std::printf("editor: %dx%d\n", rect[3] - rect[1], rect[2] - rect[0]);
 			CHECK(rect[3] - rect[1] >= 400 && rect[2] - rect[0] >= 250, "editor size");
 		}
 		CHECK(e->dispatcher(e, effEditOpen, 0, 0, nullptr, 0) == 0, "effEditOpen without a parent fails");

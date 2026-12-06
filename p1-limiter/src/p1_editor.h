@@ -7,11 +7,12 @@
  *   Linux   : p1_editor_x11.cpp  (X11 child window, Cairo; build with
  *             P1_WITH_X11). OBS and REAPER on Linux both embed VST2
  *             editors as X11 windows.
+ *   macOS   : p1_editor_mac.mm   (NSView, CoreGraphics)
  */
 
 #pragma once
 
-#if defined(_WIN32) || defined(P1_WITH_X11)
+#if defined(_WIN32) || defined(P1_WITH_X11) || defined(__APPLE__)
 #define P1_HAS_EDITOR 1
 #else
 #define P1_HAS_EDITOR 0

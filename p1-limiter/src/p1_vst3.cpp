@@ -691,6 +691,8 @@ public:
 			return false;
 #if defined(_WIN32)
 		return !std::strcmp(type, Steinberg_kPlatformTypeHWND);
+#elif defined(__APPLE__)
+		return !std::strcmp(type, Steinberg_kPlatformTypeNSView);
 #else
 		return !std::strcmp(type, Steinberg_kPlatformTypeX11EmbedWindowID);
 #endif
@@ -952,6 +954,16 @@ P1_EXPORT bool InitDll()
 	return true;
 }
 P1_EXPORT bool ExitDll()
+{
+	return true;
+}
+#elif defined(__APPLE__)
+/* the host passes a CFBundleRef */
+P1_EXPORT bool bundleEntry(void *)
+{
+	return true;
+}
+P1_EXPORT bool bundleExit()
 {
 	return true;
 }

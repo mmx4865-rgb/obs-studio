@@ -11,7 +11,14 @@
 #include <mutex>
 #include <vector>
 
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-private-field" /* VeSTige VstEvents */
+#endif
 #include "aeffectx.h"
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
 #include "p1_dsp.h"
 #include "p1_params.h"
 #include "p1_view.h"

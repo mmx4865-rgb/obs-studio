@@ -58,3 +58,31 @@ jobs:
             p1-limiter/build/P1Limiter.so
             p1-limiter/build/vst3-linux
             p1-limiter/build/editor-preview.png
+  macos:
+    name: macOS universal (arm64 + x86_64) VST2 + VST3 build + tests
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            p1-limiter
+            .github
+      - name: Build and test (script)
+        run: WERROR=-Werror p1-limiter/scripts/build-mac.sh
+      - name: Build and test (CMake)
+        working-directory: p1-limiter
+        run: |
+          cmake -S . -B build-cmake -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-cmake --parallel
+          ctest --test-dir build-cmake --output-on-failure
+      - name: Verify bundles
+        working-directory: p1-limiter/build-mac
+        run: |
+          lipo -info P1Limiter.vst/Contents/MacOS/P1Limiter P1Limiter.vst3/Contents/MacOS/P1Limiter
+          codesign --verify --verbose P1Limiter.vst P1Limiter.vst3
+          nm -gU P1Limiter.vst/Contents/MacOS/P1Limiter | grep -E 'VSTPluginMain|main_macho'
+          nm -gU P1Limiter.vst3/Contents/MacOS/P1Limiter | grep -E 'GetPluginFactory|bundleEntry|bundleExit'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: P1Limiter-macOS-universal
+          path: p1-limiter/build-mac/P1Limiter-macOS.zip

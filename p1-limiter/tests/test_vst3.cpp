@@ -188,8 +188,13 @@ int main(int argc, char **argv)
 	void *lib = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
 	if (!lib)
 		std::printf("dlopen: %s\n", dlerror());
-	auto entry = lib ? (bool (*)(void *))dlsym(lib, "ModuleEntry") : nullptr;
-	CHECK(entry && entry(lib), "ModuleEntry");
+#if defined(__APPLE__)
+	const char *entry_name = "bundleEntry", *exit_name = "bundleExit";
+#else
+	const char *entry_name = "ModuleEntry", *exit_name = "ModuleExit";
+#endif
+	auto entry = lib ? (bool (*)(void *))dlsym(lib, entry_name) : nullptr;
+	CHECK(entry && entry(lib), "%s", entry_name);
 	auto get = lib ? (Steinberg_IPluginFactory * (*)()) dlsym(lib, "GetPluginFactory") : nullptr;
 #endif
 	if (!get) {
@@ -354,12 +359,14 @@ int main(int argc, char **argv)
 #endif
 	if (view) {
 #if defined(_WIN32)
-		const char *type = "HWND";
+		const char *type = "HWND", *other = "NSView";
+#elif defined(__APPLE__)
+		const char *type = "NSView", *other = "HWND";
 #else
-		const char *type = "X11EmbedWindowID";
+		const char *type = "X11EmbedWindowID", *other = "NSView";
 #endif
 		CHECK(view->lpVtbl->isPlatformTypeSupported(view, type) == Steinberg_kResultTrue, "platform type");
-		CHECK(view->lpVtbl->isPlatformTypeSupported(view, "NSView") != Steinberg_kResultTrue, "no NSView");
+		CHECK(view->lpVtbl->isPlatformTypeSupported(view, other) != Steinberg_kResultTrue, "no %s", other);
 		Steinberg_ViewRect vr;
 		CHECK(view->lpVtbl->getSize(view, &vr) == Steinberg_kResultOk && vr.right - vr.left >= 400 &&
 			      vr.bottom - vr.top >= 250,
@@ -378,8 +385,8 @@ int main(int argc, char **argv)
 	f->lpVtbl->release(f);
 
 #if !defined(_WIN32)
-	auto exit_fn = (bool (*)())dlsym(lib, "ModuleExit");
-	CHECK(exit_fn && exit_fn(), "ModuleExit");
+	auto exit_fn = (bool (*)())dlsym(lib, exit_name);
+	CHECK(exit_fn && exit_fn(), "%s", exit_name);
 	/* no dlclose: hosts keep modules loaded, and LeakSanitizer reports
 	 * allocations made by an unloaded module's static init as leaks */
 #else

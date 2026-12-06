@@ -1,11 +1,20 @@
 cmake_minimum_required(VERSION 3.16)
+
+# macOS: universal binary (Apple Silicon + Intel), macOS 10.13+
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
+  if(NOT DEFINED CMAKE_OSX_ARCHITECTURES)
+    set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")
+  endif()
+  set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "")
+endif()
+
 project(P1Limiter VERSION 1.0.0 LANGUAGES CXX)
 
 # P1 LIMITER: free zero-latency brickwall limiter / maximizer.
-#   P1Limiter       VST2 (OBS, REAPER, ...)  -> P1Limiter.dll / P1Limiter.so
+#   P1Limiter       VST2 (OBS, REAPER, ...)  -> P1Limiter.dll / .so / .vst bundle (macOS)
 #   P1LimiterVST3   VST3                     -> P1Limiter.vst3 bundle
-# Editor: Windows (GDI+) and Linux (X11 + Cairo, if found). Other platforms
-# build without an editor (generic host controls).
+# Editor: Windows (GDI+), macOS (Cocoa + CoreGraphics), Linux (X11 + Cairo,
+# if found).
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -23,7 +32,12 @@ set(P1_EDITOR_DEFS "")
 if(WIN32)
   set(P1_EDITOR_SOURCES src/p1_editor_win.cpp)
   set(P1_EDITOR_LIBS gdiplus user32 gdi32)
-elseif(UNIX AND NOT APPLE)
+elseif(APPLE)
+  enable_language(OBJCXX)
+  set(P1_EDITOR_SOURCES src/p1_editor_mac.mm src/p1_canvas_cg.cpp)
+  set_source_files_properties(src/p1_editor_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  set(P1_EDITOR_LIBS "-framework Cocoa" "-framework CoreGraphics" "-framework CoreText" "-framework CoreFoundation")
+elseif(UNIX)
   find_package(PkgConfig)
   if(PkgConfig_FOUND)
     pkg_check_modules(P1_X11 IMPORTED_TARGET cairo x11)
@@ -66,13 +80,43 @@ endif()
 # ---- VST3 (bundle: P1Limiter.vst3/Contents/<arch>/P1Limiter.<ext>) ----
 add_library(P1LimiterVST3 MODULE src/p1_vst3.cpp src/p1_view.cpp ${P1_EDITOR_SOURCES})
 p1_plugin_target(P1LimiterVST3)
-if(WIN32)
+
+if(APPLE)
+  # CFBundles: P1Limiter.vst / P1Limiter.vst3 with Contents/MacOS/P1Limiter.
+  # The Objective-C view class gets a per-format name (both can be loaded
+  # in one host process at the same time).
+  set(P1_VERSION_STR ${PROJECT_VERSION})
+  foreach(fmt VST2 VST3)
+    if(fmt STREQUAL "VST2")
+      set(tgt P1Limiter)
+      set(ext vst)
+    else()
+      set(tgt P1LimiterVST3)
+      set(ext vst3)
+    endif()
+    string(TOLOWER ${fmt} lower)
+    set(P1_BUNDLE_ID "com.pulse.p1limiter.${lower}")
+    configure_file(mac/Info.plist.in ${CMAKE_BINARY_DIR}/Info-${fmt}.plist @ONLY)
+    target_compile_definitions(${tgt} PRIVATE P1_OBJC_SUFFIX=${fmt})
+    set_target_properties(${tgt} PROPERTIES
+      BUNDLE TRUE
+      BUNDLE_EXTENSION ${ext}
+      OUTPUT_NAME P1Limiter
+      SUFFIX ""
+      MACOSX_BUNDLE_INFO_PLIST ${CMAKE_BINARY_DIR}/Info-${fmt}.plist)
+    # ad-hoc signature (Apple Silicon refuses unsigned code)
+    add_custom_command(TARGET ${tgt} POST_BUILD
+      COMMAND codesign --force --sign - $<TARGET_BUNDLE_DIR:${tgt}>
+      VERBATIM)
+  endforeach()
+elseif(WIN32)
   set(P1_VST3_ARCH x86_64-win)
   set(P1_VST3_SUFFIX .vst3)
 else()
   set(P1_VST3_ARCH x86_64-linux)
   set(P1_VST3_SUFFIX .so)
 endif()
+if(NOT APPLE)
 set_target_properties(P1LimiterVST3 PROPERTIES
   OUTPUT_NAME P1Limiter
   SUFFIX ${P1_VST3_SUFFIX}
@@ -82,6 +126,7 @@ set_target_properties(P1LimiterVST3 PROPERTIES
   LIBRARY_OUTPUT_DIRECTORY_RELEASE ${CMAKE_BINARY_DIR}/P1Limiter.vst3/Contents/${P1_VST3_ARCH}
   LIBRARY_OUTPUT_DIRECTORY_RELWITHDEBINFO ${CMAKE_BINARY_DIR}/P1Limiter.vst3/Contents/${P1_VST3_ARCH}
   LIBRARY_OUTPUT_DIRECTORY_MINSIZEREL ${CMAKE_BINARY_DIR}/P1Limiter.vst3/Contents/${P1_VST3_ARCH})
+endif()
 
 # ---- tests ----
 if(P1_BUILD_TESTS)
@@ -94,7 +139,7 @@ if(P1_BUILD_TESTS)
     target_link_libraries(test_host PRIVATE ${CMAKE_DL_LIBS})
     target_link_libraries(test_vst3 PRIVATE ${CMAKE_DL_LIBS})
   endif()
-  if(WIN32 OR P1_X11_FOUND)
+  if(WIN32 OR APPLE OR P1_X11_FOUND)
     target_compile_definitions(test_vst3 PRIVATE P1_EXPECT_EDITOR)
   endif()
   if(MSVC)

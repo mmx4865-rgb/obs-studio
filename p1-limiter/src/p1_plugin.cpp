@@ -342,3 +342,11 @@ P1_EXPORT AEffect *VSTPluginMain(audioMasterCallback host)
 	p1::Plugin *p = new (std::nothrow) p1::Plugin(host);
 	return p ? p->effect() : nullptr;
 }
+
+#if defined(__APPLE__)
+/* entry point name used by VST 2.3 era macOS hosts */
+P1_EXPORT AEffect *main_macho(audioMasterCallback host)
+{
+	return VSTPluginMain(host);
+}
+#endif
