@@ -2,8 +2,12 @@ name: Build StudioPulse DAW (macOS)
 run-name: StudioPulse DAW macOS build ${{ github.ref_name }}
 
 # Builds this branch for macOS (Apple Silicon and Intel) and publishes the installer disk images
-# (.dmg) as a GitHub Release. Started by hand (Actions tab, or the REST API).
+# (.dmg) as a GitHub Release. Runs when the branch studiopulse-mac is pushed (point it at the
+# commit to build), or by hand from the Actions tab.
 on:
+  push:
+    branches:
+      - studiopulse-mac
   workflow_dispatch:
 
 permissions:
