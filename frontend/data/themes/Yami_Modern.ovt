@@ -1,0 +1,559 @@
+@OBSThemeMeta {
+    name: 'Modern DAW (Graphite)';
+    id: 'com.studiopulse.Modern';
+    extends: 'com.obsproject.Yami';
+    author: 'StudioPulse';
+    dark: 'true';
+}
+
+/* StudioPulse "modern DAW" look: flat graphite panels, thin lines, a blue accent and coloured
+ * track names. An alternative to the vintage console (Settings > Appearance > Theme); the mixer
+ * paints its own parts for this theme (Console::Modern()). */
+
+@OBSThemeVars {
+    --grey1: #4a4c52;
+    --grey2: #3d3f44;
+    --grey3: #323438;
+    --grey4: #2b2c30;
+    --grey5: #252629;
+    --grey6: #202124;
+    --grey7: #1b1c1f;
+    --grey8: #111214;
+
+    --panel: #232427;
+    --panel_lt: #2c2d31;
+    --panel_dk: #1b1c1f;
+    --well: #141518;
+    --line: #0d0e10;
+    --line_lt: #36383d;
+    --ink: #e4e5e8;
+    --ink_dim: #a3a6ad;
+    --ink_mute: #6e727a;
+    --accent: #4c9dff;
+    --accent_lt: #78b5ff;
+    --accent_dk: #2a5f9e;
+    --accent_bg: rgba(76, 157, 255, 0.18);
+    --rec: #ff5252;
+    --ok: #47d16c;
+
+    --bg_window: var(--panel_dk);
+    --bg_base: var(--panel);
+    --bg_preview: var(--grey8);
+
+    --primary: var(--accent_dk);
+    --primary_light: #3574bd;
+    --primary_lighter: var(--accent);
+    --primary_dark: #22507f;
+    --primary_darker: #1a3a5c;
+
+    --warning: #f2c94c;
+    --danger: var(--rec);
+
+    --text: var(--ink);
+    --text_light: var(--ink_dim);
+    --text_muted: var(--ink_mute);
+    --text_disabled: #5a5d63;
+    --text_inactive: var(--ink);
+
+    --highlight: var(--accent);
+    --highlight_inactive: var(--panel_dk);
+    --separator_hover: var(--accent);
+
+    --border_color: var(--line);
+    --border_radius: 4px;
+    --border_radius_small: 3px;
+    --border_radius_large: 5px;
+
+    --input_bg: var(--well);
+    --input_bg_hover: #18191c;
+    --input_bg_focus: #18191c;
+    --input_border: var(--line_lt);
+    --input_border_hover: var(--grey1);
+    --input_border_focus: var(--accent);
+
+    --list_item_bg_selected: var(--accent_bg);
+    --list_item_bg_hover: rgba(255, 255, 255, 0.05);
+
+    --button_bg: var(--grey3);
+    --button_bg_hover: var(--grey2);
+    --button_bg_down: var(--grey5);
+    --button_bg_disabled: var(--grey5);
+    --button_border: var(--line);
+    --button_border_hover: var(--grey1);
+    --button_border_focus: var(--accent);
+
+    --tab_bg: var(--grey4);
+    --tab_bg_hover: var(--grey3);
+    --tab_bg_down: var(--accent_dk);
+    --tab_bg_disabled: var(--grey5);
+    --tab_border: var(--line);
+    --tab_border_selected: var(--accent);
+
+    --scrollbar_size: 10px;
+    --scrollbar_handle: var(--grey2);
+    --scrollbar_bg: transparent;
+    --scrollbar_hover: var(--grey1);
+    --scrollbar_down: #5a5d63;
+    --scrollbar_border: transparent;
+
+    --palette_light: var(--grey2);
+    --palette_mid: var(--grey7);
+    --palette_dark: var(--grey6);
+    --palette_link: var(--accent_lt);
+    --palette_linkVisited: var(--accent);
+}
+
+/* ---------- type ---------- */
+
+QWidget {
+    font-family: 'IBM Plex Sans KR', 'Malgun Gothic', 'Open Sans', sans-serif;
+}
+
+QMainWindow,
+QDialog {
+    background-color: var(--panel_dk);
+}
+
+/* ---------- menu bar ---------- */
+
+QMenuBar {
+    background-color: var(--grey8);
+    border-bottom: 1px solid var(--line);
+    color: var(--ink_dim);
+    min-height: 28px;
+}
+
+QMenuBar::item {
+    background: transparent;
+    color: var(--ink_dim);
+    padding: 5px 9px;
+    border-radius: 3px;
+}
+
+QMenuBar::item:selected,
+QMenuBar::item:pressed {
+    background: var(--grey3);
+    color: var(--ink);
+}
+
+QMenu {
+    background-color: var(--grey5);
+    border: 1px solid var(--line);
+    color: var(--ink);
+}
+
+QMenu::item:selected {
+    background-color: var(--accent_dk);
+    color: #ffffff;
+}
+
+QMenu::separator {
+    background: var(--line_lt);
+    height: 1px;
+}
+
+/* ---------- docks: flat panels with a thin title bar ---------- */
+
+QDockWidget {
+    color: var(--ink_dim);
+    font-weight: 600;
+    font-size: 10pt;
+}
+
+QDockWidget::title {
+    background-color: var(--grey6);
+    border-bottom: 1px solid var(--line);
+    padding: 4px 10px;
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
+    text-align: left;
+}
+
+QDockWidget::close-button,
+QDockWidget::float-button {
+    background: transparent;
+    border-radius: 3px;
+}
+
+QDockWidget::close-button:hover,
+QDockWidget::float-button:hover {
+    background: var(--grey3);
+}
+
+OBSDock > QWidget {
+    background-color: var(--panel);
+    border: 1px solid var(--line);
+    border-top: 0;
+    border-radius: 0;
+}
+
+OBSDock QLabel {
+    color: var(--ink_dim);
+}
+
+OBSDock QListView,
+OBSDock QListWidget,
+OBSDock QTreeView,
+OBSDock QTextEdit,
+OBSDock QPlainTextEdit {
+    background-color: var(--well);
+    border: 1px solid var(--line);
+    border-radius: 3px;
+}
+
+QListView::item,
+QListWidget::item,
+QTreeView::item {
+    color: var(--ink_dim);
+}
+
+QListView::item:hover,
+QListWidget::item:hover,
+QTreeView::item:hover {
+    background-color: rgba(255, 255, 255, 0.04);
+}
+
+QListView::item:selected,
+QListWidget::item:selected,
+QTreeView::item:selected {
+    background-color: var(--accent_bg);
+    color: var(--ink);
+}
+
+OBSDock QToolBar {
+    background: transparent;
+    border: none;
+}
+
+OBSDock QToolBar QToolButton {
+    background-color: var(--grey4);
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    margin: 2px 1px;
+}
+
+OBSDock QToolBar QToolButton:hover {
+    background-color: var(--grey3);
+}
+
+OBSDock QToolBar QToolButton:pressed {
+    background-color: var(--grey6);
+}
+
+/* ---------- buttons: flat ---------- */
+
+QPushButton {
+    background-color: var(--grey3);
+    color: var(--ink);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+}
+
+QPushButton:hover {
+    background-color: var(--grey2);
+}
+
+QPushButton:focus {
+    border-color: var(--accent_dk);
+}
+
+QPushButton:pressed {
+    background-color: var(--grey5);
+}
+
+QPushButton:disabled {
+    background-color: var(--grey5);
+    color: var(--text_disabled);
+}
+
+QPushButton:checked {
+    background-color: var(--accent);
+    color: #0b1622;
+    border-color: var(--accent_dk);
+}
+
+QPushButton:checked:hover {
+    background-color: var(--accent_lt);
+}
+
+#streamButton:!hover:!pressed.state-active,
+#recordButton:!hover:!pressed.state-active,
+#broadcastButton:!hover:!pressed.state-active,
+#replayBufferButton:!hover:!pressed.state-active {
+    background: #b93434;
+    color: #ffffff;
+}
+
+#streamButton:hover:!pressed.state-active,
+#recordButton:hover:!pressed.state-active,
+#broadcastButton:hover:!pressed.state-active,
+#replayBufferButton:!pressed.state-active {
+    background: #cf4040;
+    color: #ffffff;
+}
+
+#pauseRecordButton:!hover:!pressed.state-active,
+#virtualCamButton:!hover:!pressed.state-active,
+#virtualCamButton:!pressed.state-active {
+    background: var(--accent);
+    color: #0b1622;
+}
+
+#modeSwitch:!hover:!pressed.state-active,
+#modeSwitch:hover:!pressed.state-active {
+    background: #2f8a4a;
+    color: #ffffff;
+}
+
+/* ---------- inputs ---------- */
+
+QLineEdit,
+QTextEdit,
+QPlainTextEdit,
+QSpinBox,
+QDoubleSpinBox,
+QComboBox,
+QDateTimeEdit {
+    background-color: var(--well);
+    border: 1px solid var(--line_lt);
+    border-radius: 3px;
+    color: var(--ink);
+    selection-background-color: var(--accent_dk);
+}
+
+QLineEdit:focus,
+QTextEdit:focus,
+QPlainTextEdit:focus,
+QSpinBox:focus,
+QDoubleSpinBox:focus,
+QComboBox:focus {
+    border-color: var(--accent);
+}
+
+QComboBox QAbstractItemView {
+    background-color: var(--grey5);
+    border: 1px solid var(--line);
+    selection-background-color: var(--accent_dk);
+}
+
+/* ---------- tabs, groups, headers ---------- */
+
+QTabBar::tab {
+    background-color: var(--grey4);
+    color: var(--ink_dim);
+    border: 1px solid var(--line);
+    border-radius: 3px;
+}
+
+QTabBar::tab:selected {
+    background-color: var(--grey3);
+    color: var(--ink);
+    border-bottom: 2px solid var(--accent);
+}
+
+QGroupBox {
+    border: 1px solid var(--line_lt);
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.015);
+    margin-top: 18px;
+    padding-top: 10px;
+}
+
+QGroupBox::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    left: 8px;
+    padding: 2px 4px;
+    color: var(--ink);
+    font-weight: 600;
+}
+
+QHeaderView::section {
+    background-color: var(--grey5);
+    color: var(--ink_dim);
+    border: 0;
+    border-right: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    font-weight: 600;
+}
+
+OBSBasicSettings QListWidget#listWidget {
+    background-color: var(--grey6);
+    border: 1px solid var(--line);
+}
+
+/* ---------- sliders ---------- */
+
+QSlider::groove:horizontal {
+    background: var(--well);
+    border: 1px solid var(--line);
+    height: 4px;
+    border-radius: 2px;
+}
+
+QSlider::groove:vertical {
+    background: var(--well);
+    border: 1px solid var(--line);
+    width: 4px;
+    border-radius: 2px;
+}
+
+QSlider::sub-page:horizontal,
+QSlider::add-page:vertical {
+    background: var(--accent_dk);
+    border-radius: 2px;
+}
+
+QSlider::handle:horizontal {
+    background-color: #c9ccd2;
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    width: 10px;
+    margin: -6px 0;
+}
+
+QSlider::handle:vertical {
+    background-color: #c9ccd2;
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    height: 10px;
+    margin: 0 -6px;
+}
+
+QSlider::handle:hover {
+    background-color: #e4e6ea;
+}
+
+/* ---------- scroll bars ---------- */
+
+QScrollBar {
+    background: transparent;
+    border: 0;
+}
+
+QScrollBar::handle {
+    background-color: var(--grey2);
+    border: 0;
+    border-radius: 4px;
+}
+
+QScrollBar::handle:hover {
+    background-color: var(--grey1);
+}
+
+/* ---------- meters / mixer ---------- */
+
+VolumeMeter {
+    qproperty-backgroundNominalColor: #1d2a22;
+    qproperty-backgroundWarningColor: #2e2a1a;
+    qproperty-backgroundErrorColor: #2e1b1b;
+    qproperty-foregroundNominalColor: #47d16c;
+    qproperty-foregroundWarningColor: #f2c94c;
+    qproperty-foregroundErrorColor: #ff5252;
+    qproperty-magnitudeColor: #0e0f11;
+    qproperty-majorTickColor: var(--ink_dim);
+    qproperty-minorTickColor: #4a4c52;
+    qproperty-peakDecayRate: 23.53;
+}
+
+/* the track name is painted by the strip (colour band); keep the label itself plain */
+VolControl OBSSourceLabel {
+    color: var(--ink);
+    background: transparent;
+    border: 0;
+    padding: 0;
+    font-weight: 600;
+}
+
+VolControl QLabel#volLabel {
+    color: var(--ink);
+    background-color: var(--well);
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    padding: 0 4px;
+    font-family: 'IBM Plex Mono', monospace;
+}
+
+/* ---------- status bar ---------- */
+
+OBSBasicStatusBar {
+    background-color: var(--grey8);
+    border-top: 1px solid var(--line);
+}
+
+OBSBasicStatusBar QLabel,
+StatusBarWidget QLabel {
+    color: var(--ink_dim);
+    font-family: 'IBM Plex Mono', 'IBM Plex Sans KR', monospace;
+}
+
+StatusBarWidget > QFrame {
+    border-left: 1px solid var(--line_lt);
+}
+
+/* ---------- misc ---------- */
+
+QToolTip {
+    background-color: var(--grey5);
+    color: var(--ink);
+    border: 1px solid var(--line_lt);
+}
+
+QCheckBox,
+QRadioButton {
+    color: var(--ink);
+}
+
+QLabel:disabled {
+    color: var(--text_disabled);
+}
+
+#settingsButton,
+#exitButton {
+    color: var(--ink_dim);
+}
+
+#transitionButton,
+QPushButton[themeID="transitionButton"] {
+    background-color: var(--accent);
+    color: #0b1622;
+    border: 1px solid var(--accent_dk);
+    border-radius: 4px;
+    font-weight: 700;
+    min-height: 40px;
+}
+
+QDialogButtonBox QPushButton {
+    min-width: 70px;
+    font-weight: 600;
+}
+
+QDialogButtonBox QPushButton:default {
+    background-color: var(--accent);
+    color: #0b1622;
+    border: 1px solid var(--accent_dk);
+}
+
+QDialogButtonBox QPushButton:default:hover {
+    background-color: var(--accent_lt);
+}
+
+QListWidget::item:selected,
+QListView::item:selected {
+    border-left: 3px solid var(--accent);
+}
+
+OBSBasicStats QLabel {
+    font-family: 'IBM Plex Mono', 'IBM Plex Sans KR', monospace;
+}
+
+OBSAbout QLabel#name {
+    color: var(--ink);
+    font-weight: 700;
+}
+
+OBSAbout QLabel#version,
+OBSAbout QLabel#info {
+    color: var(--ink_mute);
+    font-family: 'IBM Plex Mono', monospace;
+}

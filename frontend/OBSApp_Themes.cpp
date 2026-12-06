@@ -20,6 +20,7 @@
 #include <utility/OBSProxyStyle.hpp>
 #include <utility/OBSThemeVariable.hpp>
 #include <utility/platform.hpp>
+#include <widgets/ConsoleWidgets.hpp>
 
 #include <qt-wrappers.hpp>
 #include <ui-config.h>
@@ -839,7 +840,8 @@ DwmSetWindowAttributeFn DwmSet()
 	return fn;
 }
 
-bool vintageCaptions = false;
+/* 0: system caption, 1: vintage aluminium, 2: modern graphite */
+int captionSkin = 0;
 
 void ApplyCaption(QWidget *w)
 {
@@ -848,9 +850,15 @@ void ApplyCaption(QWidget *w)
 		return;
 	HWND hwnd = reinterpret_cast<HWND>(w->winId());
 	/* COLORREF is 0x00BBGGRR: caption = top of the aluminium plate, text = engraving ink */
-	const DWORD caption = vintageCaptions ? RGB(0xcd, 0xd1, 0xd4) : kDwmColorDefault;
-	const DWORD text = vintageCaptions ? RGB(0x2a, 0x30, 0x36) : kDwmColorDefault;
-	const DWORD border = vintageCaptions ? RGB(0x10, 0x14, 0x17) : kDwmColorDefault;
+	const DWORD caption = captionSkin == 1   ? RGB(0xcd, 0xd1, 0xd4)
+			      : captionSkin == 2 ? RGB(0x11, 0x12, 0x14)
+						 : kDwmColorDefault;
+	const DWORD text = captionSkin == 1   ? RGB(0x2a, 0x30, 0x36)
+			   : captionSkin == 2 ? RGB(0xe4, 0xe5, 0xe8)
+					      : kDwmColorDefault;
+	const DWORD border = captionSkin == 1   ? RGB(0x10, 0x14, 0x17)
+			     : captionSkin == 2 ? RGB(0x0d, 0x0e, 0x10)
+						: kDwmColorDefault;
 	set(hwnd, kDwmCaptionColor, &caption, sizeof(caption));
 	set(hwnd, kDwmTextColor, &text, sizeof(text));
 	set(hwnd, kDwmBorderColor, &border, sizeof(border));
@@ -873,13 +881,13 @@ public:
 };
 } // namespace
 
-static void SetVintageCaptions(bool on)
+static void SetCaptionSkin(int skin)
 {
 	static CaptionPainter *painter = nullptr;
-	if (!on && !vintageCaptions)
+	if (skin == captionSkin)
 		return;
-	vintageCaptions = on;
-	if (on && !painter) {
+	captionSkin = skin;
+	if (skin && !painter) {
 		painter = new CaptionPainter;
 		qApp->installEventFilter(painter);
 	}
@@ -986,6 +994,11 @@ bool OBSApp::SetTheme(const QString &name)
 		}
 	}
 
+	/* StudioPulse console parts follow the theme (painted before the new style repaints them) */
+	const bool vintageSkin = themeIds.contains("com.studiopulse.Vintage");
+	const bool modernSkin = themeIds.contains("com.studiopulse.Modern");
+	Console::SetSkin(vintageSkin, modernSkin);
+
 	const QString stylesheet = PrepareQSS(vars, contents);
 	const QPalette palette = PreparePalette(vars, defaultPalette);
 	setPalette(palette);
@@ -1015,7 +1028,7 @@ bool OBSApp::SetTheme(const QString &name)
 	SetMacOSDarkMode(theme->isDark);
 #endif
 #ifdef _WIN32
-	SetVintageCaptions(themeIds.contains("com.studiopulse.Vintage"));
+	SetCaptionSkin(vintageSkin ? 1 : modernSkin ? 2 : 0);
 #endif
 
 	emit StyleChanged();

@@ -266,11 +266,17 @@ void VolControl::updateText()
 	bool muted = obs_source_muted(source);
 	/* console readout: "-3.0" / "-∞", red MUTE while muted */
 	volLabel->setText(muted ? QString("MUTE") : Console::FormatDb(db));
-	if (volLabel->property("muted").toBool() != muted) {
-		volLabel->setProperty("muted", muted);
-		volLabel->setStyleSheet(QString("QLabel { background: #0b0705; color: %1; border: 1px solid #000000; "
-						"border-radius: 2px; padding: 0px; }")
-						.arg(muted ? "#f1453b" : "#f8ac3d"));
+	const int look = (muted ? 1 : 0) | (Console::Modern() ? 2 : 0);
+	if (volLabel->property("look").toInt() != look + 1) {
+		volLabel->setProperty("look", look + 1);
+		if (Console::Modern())
+			volLabel->setStyleSheet(QString("QLabel { background: #141518; color: %1; border: 1px solid "
+							"#0d0e10; border-radius: 3px; padding: 0px; }")
+							.arg(muted ? "#ff5252" : "#e4e5e8"));
+		else
+			volLabel->setStyleSheet(QString("QLabel { background: #0b0705; color: %1; border: 1px solid "
+							"#000000; border-radius: 2px; padding: 0px; }")
+							.arg(muted ? "#f1453b" : "#f8ac3d"));
 	}
 
 	const char *accTextLookup = muted ? "VolControl.SliderMuted" : "VolControl.SliderUnmuted";
@@ -456,6 +462,7 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 		stripLayout = mainLayout;
 		ApplyZoom();
 		connect(ConsoleBus::Get(), &ConsoleBus::ZoomChanged, this, &VolControl::ApplyZoom);
+
 	} else {
 		/* 46 px row: number · tape · [meter / fader / scale] · readout · MUTE SOLO MON · sends */
 		volMeter = new VolumeMeter(nullptr, obs_volmeter, false);
@@ -533,6 +540,9 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 	setLayout(mainLayout);
 
 	nameLabel->setText(sourceName);
+	connect(ConsoleBus::Get(), &ConsoleBus::SkinChanged, this, &VolControl::ApplySkin);
+	if (Console::Modern())
+		ApplySkin();
 
 	slider->setMinimum(0);
 	slider->setMaximum(int(FADER_PRECISION));
@@ -1061,29 +1071,53 @@ void VolControl::dropEvent(QDropEvent *event)
 	emit MoveRequested(OBSSource(moved.Get()), this, side > 0);
 }
 
+void VolControl::ApplySkin()
+{
+	const bool modern = Console::Modern();
+	if (vertical && stripLayout) {
+		/* modern: the name band goes to the foot of the strip */
+		const int at = stripLayout->indexOf(nameLabel);
+		const int want = modern ? stripLayout->count() - 1 : 0;
+		if (at >= 0 && at != want) {
+			stripLayout->removeWidget(nameLabel);
+			stripLayout->insertWidget(modern ? -1 : 0, nameLabel, 0, Qt::AlignHCenter);
+		}
+	}
+	nameLabel->SetBand(modern ? Track::Color(source) : QColor());
+	folderKey->setStyleSheet(QString("QPushButton { background: transparent; color: %1; border: none; padding: 0; "
+					 "margin: 0; min-height: 0; }")
+					 .arg(modern ? "#4c9dff" : "#f8ac3d"));
+	updateText();
+	update();
+}
+
 void VolControl::paintEvent(QPaintEvent *event)
 {
 	QPainter p(this);
+	const bool modern = Console::Modern();
 	/* the strip paints its own well (design: #232d33 -> #182026): the mixer scroll area is
 	 * transparent, and without a background a moving fader cap left a smeared trail */
 	QLinearGradient well(0, 0, vertical ? 0 : width(), vertical ? height() : 0);
-	well.setColorAt(0, QColor(0x23, 0x2d, 0x33));
-	well.setColorAt(1, QColor(0x18, 0x20, 0x26));
+	well.setColorAt(0, Console::StripTop());
+	well.setColorAt(1, Console::StripBottom());
 	p.fillRect(rect(), well);
 	p.end();
 	QFrame::paintEvent(event);
 	p.begin(this);
-	/* console strip separators: dark line + faint highlight */
+	/* strip separators: dark line + faint highlight (modern: one dark line) */
 	if (vertical) {
-		p.fillRect(width() - 2, 0, 1, height(), QColor(0, 0, 0, 140));
-		p.fillRect(width() - 1, 0, 1, height(), QColor(255, 255, 255, 13));
+		p.fillRect(width() - 2, 0, 1, height(), modern ? QColor(0x14, 0x15, 0x17) : QColor(0, 0, 0, 140));
+		p.fillRect(width() - 1, 0, 1, height(), modern ? QColor(0x14, 0x15, 0x17) : QColor(255, 255, 255, 13));
 	} else {
-		p.fillRect(0, height() - 2, width(), 1, QColor(0, 0, 0, 140));
-		p.fillRect(0, height() - 1, width(), 1, QColor(255, 255, 255, 13));
+		p.fillRect(0, height() - 2, width(), 1, modern ? QColor(0x14, 0x15, 0x17) : QColor(0, 0, 0, 140));
+		p.fillRect(0, height() - 1, width(), 1, modern ? QColor(0x14, 0x15, 0x17) : QColor(255, 255, 255, 13));
 	}
-	/* track colour: a bar on top of the strip / at the start of the row */
+	/* track colour: a bar on top of the strip / at the start of the row (modern: the name band
+	 * carries it) */
 	const QColor tc = Track::Color(source);
-	if (tc.isValid()) {
+	if (modern)
+		nameLabel->SetBand(tc);
+	if (tc.isValid() && !(modern && vertical)) {
 		if (vertical)
 			p.fillRect(QRect(0, 0, width() - 2, std::max(3, Console::Zi(5))), tc);
 		else
@@ -1091,7 +1125,8 @@ void VolControl::paintEvent(QPaintEvent *event)
 	}
 	/* folder (bus) marks: a bracket under the bus and its tracks (strips), a tree line (rows) */
 	if (trackDepth > 0 || (trackChildren > 0 && !trackCollapsed)) {
-		QColor fc = trackFolderColor.isValid() ? trackFolderColor : QColor(0xf8, 0xac, 0x3d);
+		QColor fc = trackFolderColor.isValid() ? trackFolderColor
+						       : (modern ? QColor(0x4c, 0x9d, 0xff) : QColor(0xf8, 0xac, 0x3d));
 		if (vertical) {
 			const int bh = std::max(2, Console::Zi(3));
 			const int y = height() - bh - 1;

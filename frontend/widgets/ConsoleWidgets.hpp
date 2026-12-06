@@ -51,6 +51,19 @@ void PaintLedMeter(QPainter &p, const QRect &r, int channels, const float *level
 
 QFont LabelFont(qreal px, int weight = 700); /* Barlow Condensed */
 
+/* Skin of the console parts, from the theme (OBSApp::SetTheme): the vintage console (also used
+ * with OBS' own themes) or the flat "modern DAW" look of the theme com.studiopulse.Modern.
+ * Vintage() is true only with the vintage theme itself (walnut cheeks). Changing it emits
+ * ConsoleBus::SkinChanged. */
+bool Modern();
+bool Vintage();
+void SetSkin(bool vintage, bool modern);
+/* channel strip background (top and bottom of its gradient) */
+QColor StripTop();
+QColor StripBottom();
+/* text colour readable on a track colour band */
+QColor InkOn(const QColor &band);
+
 /* LANG switch: "ko" (all Korean), "en" (all English), "mix" (console engravings in English,
  * menus and lists in Korean; the default) */
 QString LangMode();
@@ -90,6 +103,8 @@ signals:
 	void ZoomChanged();
 	/* headphones = MASTER switched (Track::SetMonitorMasterMode) */
 	void MonitorMasterChanged(bool on);
+	/* theme switched between the vintage and the modern console look */
+	void SkinChanged();
 };
 
 /* dB labels 0 5 10 20 30 40 ∞ placed with the fader law */
@@ -140,6 +155,14 @@ public:
 		update();
 	}
 	void SetAlignLeft(bool left) { alignLeft = left; }
+	/* modern look: the name sits on a band in the track colour (invalid: plain grey band) */
+	void SetBand(const QColor &c)
+	{
+		if (c == band)
+			return;
+		band = c;
+		update();
+	}
 
 protected:
 	void paintEvent(QPaintEvent *) override;
@@ -147,6 +170,7 @@ protected:
 private:
 	qreal tilt = 0.0;
 	bool alignLeft = false;
+	QColor band;
 };
 
 /* Console key: dark key when off, a lit lamp (red MUTE, amber SOLO, green MON) when on */
@@ -314,4 +338,5 @@ private:
 	QWidget *window;
 	WoodCheek *left, *right;
 	void Place();
+	void ApplySkin(); /* cheeks only with the vintage theme */
 };

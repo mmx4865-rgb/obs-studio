@@ -901,6 +901,49 @@ protected:
 		const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
 		const bool hover = underMouse();
 		QColor text;
+		if (Console::Modern()) {
+			/* flat insert slot: dark field, a blue bar on the left while the FX is on */
+			const QColor accent(0x4c, 0x9d, 0xff);
+			if (kind == BypassOn || kind == BypassOff) {
+				const bool lit = kind == BypassOn;
+				p.setPen(QPen(QColor(0x0d, 0x0e, 0x10), 1));
+				p.setBrush(lit ? QColor(0xf2, 0xc9, 0x4c) : (hover ? QColor(0x44, 0x46, 0x4c) : QColor(0x3a, 0x3c, 0x41)));
+				p.drawRoundedRect(r, 3, 3);
+				text = lit ? QColor(0x1d, 0x17, 0x05) : QColor(0xc4, 0xc7, 0xcc);
+				p.setFont(Console::LabelFont(std::max(7.0, height() * 0.62), 700));
+				p.setPen(text);
+				p.drawText(r, Qt::AlignCenter, this->text());
+			} else if (kind == Add) {
+				p.setPen(QPen(hover ? QColor(0x6e, 0x72, 0x7a) : QColor(0x3d, 0x3f, 0x44), 1));
+				p.setBrush(hover ? QColor(0x2c, 0x2d, 0x31) : QColor(0x1e, 0x1f, 0x22));
+				p.drawRoundedRect(r, 3, 3);
+				p.setFont(Console::LabelFont(std::max(7.0, height() * 0.68), 600));
+				p.setPen(hover ? QColor(0xe4, 0xe5, 0xe8) : QColor(0x80, 0x84, 0x8c));
+				p.drawText(r, Qt::AlignCenter, this->text());
+			} else {
+				const bool on = kind == On;
+				p.setPen(QPen(QColor(0x0d, 0x0e, 0x10), 1));
+				p.setBrush(hover ? QColor(0x3a, 0x3c, 0x41) : QColor(0x31, 0x33, 0x37));
+				p.drawRoundedRect(r, 3, 3);
+				const qreal bw = std::max(2.0, height() * 0.18);
+				p.setPen(Qt::NoPen);
+				p.setBrush(on ? accent : QColor(0x4a, 0x4c, 0x52));
+				p.drawRoundedRect(QRectF(r.left() + 1.5, r.top() + 1.5, bw, r.height() - 3), 1, 1);
+				QFont f = Console::LabelFont(std::max(7.0, height() * 0.68), 600);
+				f.setStrikeOut(!on);
+				p.setFont(f);
+				p.setPen(on ? QColor(0xe4, 0xe5, 0xe8) : QColor(0x6e, 0x72, 0x7a));
+				const QRectF tr = r.adjusted(bw + 5, 0, -2, 0);
+				p.drawText(tr, Qt::AlignLeft | Qt::AlignVCenter,
+					   QFontMetrics(f).elidedText(this->text(), Qt::ElideRight, (int)tr.width()));
+			}
+			if (hasFocus()) {
+				p.setPen(QPen(QColor(0x4c, 0x9d, 0xff, 160), 1));
+				p.setBrush(Qt::NoBrush);
+				p.drawRoundedRect(r.adjusted(1, 1, -1, -1), 2, 2);
+			}
+			return;
+		}
 		if (kind == BypassOn || kind == BypassOff) {
 			/* bus FX bypass key: amber lamp while the FX are bypassed */
 			const bool lit = kind == BypassOn;

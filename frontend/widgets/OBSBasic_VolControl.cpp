@@ -463,12 +463,20 @@ void OBSBasic::SetupConsoleMixer()
 		b->setFixedSize(28, 18);
 		b->setToolTip(tip);
 		b->setFont(Console::LabelFont(12, 700));
-		b->setStyleSheet(
-			"QPushButton { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #1a1d21, "
-			"stop:1 #2b3036); color: #8c939b; border: 1px solid #000; border-radius: 2px; "
-			"padding: 0; margin: 0; min-height: 0; max-height: 18px; } "
-			"QPushButton:checked { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #f2efe6, "
-			"stop:1 #bdb8ab); color: #121417; }");
+		auto skin = [b] {
+			b->setStyleSheet(
+				Console::Modern()
+					? "QPushButton { background: #2a2b2f; color: #a3a6ad; border: 1px solid #0d0e10; "
+					  "border-radius: 3px; padding: 0; margin: 0; min-height: 0; max-height: 18px; } "
+					  "QPushButton:checked { background: #4c9dff; color: #08141f; }"
+					: "QPushButton { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #1a1d21, "
+					  "stop:1 #2b3036); color: #8c939b; border: 1px solid #000; border-radius: 2px; "
+					  "padding: 0; margin: 0; min-height: 0; max-height: 18px; } "
+					  "QPushButton:checked { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, "
+					  "stop:0 #f2efe6, stop:1 #bdb8ab); color: #121417; }");
+		};
+		skin();
+		QObject::connect(ConsoleBus::Get(), &ConsoleBus::SkinChanged, b, skin);
 		return b;
 	};
 	orientVert = makeSeg(QString::fromUtf8("‖"), QTStr("Console.OrientVert"));
@@ -491,10 +499,14 @@ void OBSBasic::SetupConsoleMixer()
 		if (!pflLamp)
 			return;
 		const bool on = obs_monitor_solo_active();
-		pflLamp->setStyleSheet(on ? "QLabel { color: #f8ac3d; background: transparent; }"
-					  : "QLabel { color: #4a3a20; background: transparent; }");
+		const bool modern = Console::Modern();
+		pflLamp->setStyleSheet(on ? (modern ? "QLabel { color: #f2c94c; background: transparent; }"
+						    : "QLabel { color: #f8ac3d; background: transparent; }")
+					  : (modern ? "QLabel { color: #45474c; background: transparent; }"
+						    : "QLabel { color: #4a3a20; background: transparent; }"));
 	};
 	connect(ConsoleBus::Get(), &ConsoleBus::SoloChanged, this, updatePfl);
+	connect(ConsoleBus::Get(), &ConsoleBus::SkinChanged, this, updatePfl);
 	updatePfl();
 
 	/* body: strips/rows + master */
@@ -881,8 +893,6 @@ private:
 
 void OBSBasic::SetupConsoleChrome()
 {
-	const char *theme = config_get_string(App()->GetUserConfig(), "Appearance", "Theme");
-	const bool vintage = theme && strcmp(theme, "com.studiopulse.Vintage") == 0;
 	const QString mode = Console::LangMode();
 
 	/* menu bar, right: LANG switch and the console title */
@@ -892,14 +902,25 @@ void OBSBasic::SetupConsoleChrome()
 	cl->setSpacing(8);
 	auto *langLabel = new QLabel(mode == "ko" ? QTStr("Console.LangLabel.Ko") : QString("LANG"));
 	langLabel->setFont(Console::LabelFont(12, 700));
-	langLabel->setStyleSheet("QLabel { color: #2a3036; background: transparent; }");
 	auto *lang = new LangSwitch;
 	auto *sep = new QFrame;
 	sep->setFixedSize(2, 18);
-	sep->setStyleSheet("QFrame { background: rgba(0,0,0,0.25); border-right: 1px solid rgba(255,255,255,0.5); }");
 	consoleTitle = new QLabel;
 	consoleTitle->setFont(Console::LabelFont(13, 600));
-	consoleTitle->setStyleSheet("QLabel { color: #4a5056; background: transparent; }");
+	/* engraved on the aluminium menu bar (vintage) / light on the dark one (modern) */
+	auto skinCorner = [langLabel, sep, title = consoleTitle.data(), lang] {
+		const bool modern = Console::Modern();
+		langLabel->setStyleSheet(modern ? "QLabel { color: #a3a6ad; background: transparent; }"
+						: "QLabel { color: #2a3036; background: transparent; }");
+		sep->setStyleSheet(modern ? "QFrame { background: #36383d; border: none; }"
+					  : "QFrame { background: rgba(0,0,0,0.25); border-right: 1px solid "
+					    "rgba(255,255,255,0.5); }");
+		title->setStyleSheet(modern ? "QLabel { color: #6e727a; background: transparent; }"
+					    : "QLabel { color: #4a5056; background: transparent; }");
+		lang->update();
+	};
+	skinCorner();
+	connect(ConsoleBus::Get(), &ConsoleBus::SkinChanged, corner, skinCorner);
 	cl->addWidget(langLabel);
 	cl->addWidget(lang);
 	cl->addWidget(sep);
@@ -949,7 +970,6 @@ void OBSBasic::SetupConsoleChrome()
 	if (auto *sb = qobject_cast<OBSBasicStatusBar *>(statusBar()))
 		sb->AddConsoleKeys(Console::Engrave("Console.Live"), Console::Engrave("Console.Rec"));
 
-	/* walnut cheeks on both sides of the console */
-	if (vintage)
-		new CheekFrame(this);
+	/* walnut cheeks on both sides of the console (shown with the vintage theme only) */
+	new CheekFrame(this);
 }

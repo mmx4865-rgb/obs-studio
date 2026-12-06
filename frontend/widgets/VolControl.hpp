@@ -74,6 +74,7 @@ private:
 	class QBoxLayout *rowLayout = nullptr;
 	class QBoxLayout *stripLayout = nullptr;
 	void ApplyZoom();
+	void ApplySkin(); /* theme: name tape on top (vintage) or a colour band at the foot (modern) */
 	std::vector<std::unique_ptr<BusSendToggle>> busSends;
 	QString busSendsState; /* what bus membership depends on, to relayout only on a change */
 	QPoint dragStart;
