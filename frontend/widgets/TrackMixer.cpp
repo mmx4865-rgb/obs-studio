@@ -182,7 +182,7 @@ static bool is_bridge(obs_source_t *f)
 	return obs_data_get_bool(st, "dry_mix");
 }
 
-void RepairSendOrder(obs_source_t *source)
+void RepairSendOrder(obs_source_t *source, bool allSends)
 {
 	if (!source)
 		return;
@@ -193,7 +193,7 @@ void RepairSendOrder(obs_source_t *source)
 			if (!IsSend(chain[i]))
 				continue;
 			OBSDataAutoRelease st = obs_source_get_settings(chain[i]);
-			if (!obs_data_get_bool(st, S_SEND_ONLY))
+			if (!allSends && !obs_data_get_bool(st, S_SEND_ONLY))
 				continue;
 			bool fx_after = false, bridge = false;
 			for (size_t j = i + 1; j < chain.size(); j++) {
@@ -210,7 +210,7 @@ void RepairSendOrder(obs_source_t *source)
 	for (OBSSource &f : todo) {
 		const std::vector<OBSSource> chain = chain_of(source);
 		move_to_chain_pos(source, f, chain.size(), chain.size() - 1);
-		blog(LOG_INFO, "[track] '%s': send '%s' moved after the FX (they were left out of its sound)",
+		blog(LOG_INFO, "[track] '%s': send '%s' moved after the FX",
 		     obs_source_get_name(source), obs_source_get_name(f));
 	}
 }
@@ -225,8 +225,16 @@ void RepairSendOrderAll()
 			return true;
 		},
 		&all);
+	/* once per collection, remembered on its MASTER bus */
+	OBSSource master = EnsureMaster();
+	OBSDataAutoRelease priv = master ? obs_source_get_private_settings(master) : nullptr;
+	const bool migrate = priv && !obs_data_get_bool(priv, "sends_post_fx");
 	for (OBSSource &s : all) /* outside the enumeration: moving filters signals the UI */
-		RepairSendOrder(s);
+		RepairSendOrder(s, migrate);
+	if (migrate) {
+		obs_data_set_bool(priv, "sends_post_fx", true);
+		blog(LOG_INFO, "[track] sends placed after the FX (once for this scene collection)");
+	}
 }
 
 OBSSource SendTarget(obs_source_t *send)

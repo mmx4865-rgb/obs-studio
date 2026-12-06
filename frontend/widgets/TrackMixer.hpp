@@ -41,9 +41,12 @@ std::vector<OBSSource> Sends(obs_source_t *source);
  * undo) lands at the end of the list, behind the sends: move it up in front of them. */
 void PlaceBeforeSends(obs_source_t *source, obs_source_t *filter);
 /* A send-only send (MASTER / bus) with FX after it gives the mix the sound before those FX, and
- * their output is only monitored: move such sends to the end. Not when a following FX is a
+ * their output is only monitored: move such sends to the end. allSends: every send (a reverb
+ * send in front of a compressor got the sound before its gain). Not when a following FX is a
  * VST3 bridge ("also output the dry sound"): that order can be deliberate. */
-void RepairSendOrder(obs_source_t *source);
+void RepairSendOrder(obs_source_t *source, bool allSends = false);
+/* after loading a collection: send-only sends always; once per collection (collections made
+ * before sends were kept after the FX) every send, as a DAW's post-FX sends */
 void RepairSendOrderAll();
 /* where a send goes: the target source (KIND_SOURCE), or null (device / not found) */
 OBSSource SendTarget(obs_source_t *send);
