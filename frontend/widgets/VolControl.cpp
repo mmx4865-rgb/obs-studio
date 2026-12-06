@@ -269,18 +269,19 @@ void VolControl::updateText()
 	const int look = (muted ? 1 : 0) | (Console::Modern() ? 2 : 0) | (Console::Desk() ? 4 : 0);
 	if (volLabel->property("look").toInt() != look + 1) {
 		volLabel->setProperty("look", look + 1);
-		if (Console::Desk())
-			volLabel->setStyleSheet(QString("QLabel { background: #080908; color: %1; border: 1px solid "
-							"#3a3c3e; border-radius: 1px; padding: 0px; }")
-							.arg(muted ? "#ff4a3d" : "#6ff07a"));
-		else if (Console::Modern())
-			volLabel->setStyleSheet(QString("QLabel { background: #141518; color: %1; border: 1px solid "
-							"#0d0e10; border-radius: 3px; padding: 0px; }")
-							.arg(muted ? "#ff5252" : "#e4e5e8"));
-		else
-			volLabel->setStyleSheet(QString("QLabel { background: #0b0705; color: %1; border: 1px solid "
-							"#000000; border-radius: 2px; padding: 0px; }")
-							.arg(muted ? "#f1453b" : "#f8ac3d"));
+		/* one sheet with the colours of the look and the size (the theme sets label fonts) */
+		const QString size = volFontPx > 0 ? QString(" font-size: %1px; padding: 0 %2px;").arg(volFontPx).arg(volPadPx)
+						   : QString(" padding: 0px;");
+		QString bg, fg, border, radius;
+		if (Console::Desk()) {
+			bg = "#080908", fg = muted ? "#ff4a3d" : "#6ff07a", border = "#3a3c3e", radius = "1px";
+		} else if (Console::Modern()) {
+			bg = "#141518", fg = muted ? "#ff5252" : "#e4e5e8", border = "#0d0e10", radius = "3px";
+		} else {
+			bg = "#0b0705", fg = muted ? "#f1453b" : "#f8ac3d", border = "#000000", radius = "2px";
+		}
+		volLabel->setStyleSheet(QString("QLabel { background: %1; color: %2; border: 1px solid %3; border-radius: %4;%5 }")
+						.arg(bg, fg, border, radius, size));
 	}
 
 	const char *accTextLookup = muted ? "VolControl.SliderMuted" : "VolControl.SliderUnmuted";
@@ -874,9 +875,10 @@ void VolControl::ApplyZoom()
 	/* the theme's style sheet sets label fonts: the size goes in the label's own sheet */
 	volLabel->setFixedSize(Zi(56), Zi(20));
 	volLabel->setFont(Console::MonoFont(11.5 * z, 500));
-	volLabel->setStyleSheet(QString("QLabel#volLabel { font-size: %1px; padding: 0 %2px; }")
-					.arg(std::max(1, Zi(11.5)))
-					.arg(Zi(4)));
+	volFontPx = std::max(1, Zi(11.5));
+	volPadPx = Zi(4);
+	volLabel->setProperty("look", 0); /* restyle with the new size */
+	updateText();
 	muteKey->setFixedSize(Zi(27), Zi(24));
 	soloKey->setFixedSize(Zi(27), Zi(24));
 	monitor->setFixedSize(Zi(29), Zi(24));

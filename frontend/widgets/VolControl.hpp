@@ -29,6 +29,8 @@ private:
 	QLabel *inputBadge = nullptr;  /* M1 / M2 / M+: mono input; M1? / -9dB: hints (links) */
 	class PeakReadout *peakKey = nullptr; /* highest peak since reset (dB), as on a DAW track; click resets */
 	int peakFontPx = 10;
+	int volFontPx = 0; /* readout size in its own sheet (strips: follows the zoom); 0 = theme's */
+	int volPadPx = 0;
 	int badgeFontPx = 9; /* rich text: the size goes in the text itself */
 	class QTimer *peakTimer = nullptr;
 	int levelCheckTick = 0;
