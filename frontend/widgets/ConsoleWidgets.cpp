@@ -639,6 +639,12 @@ MasterStrip::MasterStrip(QWidget *parent) : QWidget(parent)
 	muteKey->setChecked(muted);
 	Apply();
 
+	monKey = new LampKey(LampKey::Mon, "MON", this);
+	monKey->setCheckable(true);
+	monKey->setVisible(false);
+	monKey->setToolTip(QTStr("Console.MonitorMasterKeyTip"));
+	connect(monKey, &QPushButton::toggled, this, [this](bool on) { emit MonToggled(on); });
+
 	fxKey = new LampKey(LampKey::Mon, "FX", this);
 	fxKey->setCheckable(true);
 	fxKey->setVisible(false);
@@ -661,7 +667,10 @@ void MasterStrip::ApplyZoom()
 		setFixedWidth(Zi(112));
 		/* constant minimum (the 2/3 size): the height decides the zoom, not the other way round */
 		setMinimumHeight((int)std::ceil(kMinStripHeight * kMinZoom));
-		muteKey->setFixedSize(Zi(92), Zi(24));
+		/* MUTE and MON share the row (MUTE alone without the DAW MASTER bus) */
+		const bool mon = (bool)busProvider;
+		muteKey->setFixedSize(Zi(mon ? 44 : 92), Zi(24));
+		monKey->setFixedSize(Zi(44), Zi(24));
 		fxKey->setFixedSize(Zi(92), Zi(22));
 	}
 	DoLayout();
@@ -689,6 +698,7 @@ void MasterStrip::SetOrientation(Qt::Orientation o)
 		setMinimumWidth(0);
 		setMaximumWidth(QWIDGETSIZE_MAX);
 		muteKey->setFixedSize(58, 22);
+		monKey->setFixedSize(58, 22);
 		fxKey->setFixedSize(58, 22);
 	}
 	DoLayout();
@@ -716,7 +726,18 @@ void MasterStrip::SetBusProvider(std::function<OBSSource()> provider)
 		obs_volmeter_add_callback(busMeter, BusMeterCallback, this);
 	}
 	setToolTip(QTStr("Console.MasterBusTip"));
+	monKey->setVisible(true);
 	AttachBus();
+	if (orient == Qt::Vertical)
+		ApplyZoom(); /* MUTE makes room for MON */
+	else
+		DoLayout();
+}
+
+void MasterStrip::SetMon(bool on)
+{
+	QSignalBlocker b(monKey);
+	monKey->setChecked(on);
 }
 
 void MasterStrip::BusMeterCallback(void *param, const float[MAX_AUDIO_CHANNELS], const float peak[MAX_AUDIO_CHANNELS],
@@ -920,7 +941,9 @@ void MasterStrip::DoLayout()
 	const int W = (int)std::lround(width() / z), H = (int)std::lround(height() / z);
 	auto placeKey = [this](int x, int y) { muteKey->move((int)std::lround(x * z), (int)std::lround(y * z)); };
 	auto placeFx = [this](int x, int y) { fxKey->move((int)std::lround(x * z), (int)std::lround(y * z)); };
+	auto placeMon = [this](int x, int y) { monKey->move((int)std::lround(x * z), (int)std::lround(y * z)); };
 	const bool fx = (bool)fxProvider;
+	const bool mon = (bool)busProvider;
 	if (orient == Qt::Vertical) {
 		tapeRect = QRect((W - 92) / 2, 8, 92, 24);
 		/* MASTER bus FX key under the tape (DAW build) */
@@ -942,6 +965,8 @@ void MasterStrip::DoLayout()
 		faderRect = QRect(x, zoneTop, 40, zoneBottom - zoneTop);
 		readoutRect = QRect((W - 92) / 2, zoneBottom + 4 + 7, 92, 20);
 		placeKey((W - 92) / 2, readoutRect.bottom() + 8);
+		if (mon)
+			placeMon((W - 92) / 2 + 48, readoutRect.bottom() + 8);
 		numberRect = QRect(0, H - 8 - 12, W, 12);
 	} else {
 		/* number · tape · [L R meters / fader / scale] · readout · MUTE */
@@ -949,14 +974,17 @@ void MasterStrip::DoLayout()
 		numberRect = QRect();
 		tapeRect = QRect(10, cy - 11, 118, 22);
 		const int x0 = tapeRect.right() + 10;
-		const int x1 = W - 10 - 58 - 10 - 58 - 10 - (fx ? 58 + 10 : 0);
+		const int x1 = W - 10 - 58 - 10 - 58 - 10 - (fx ? 58 + 10 : 0) - (mon ? 58 + 10 : 0);
 		meterRect[0] = QRect(x0 + kp, 7, std::max(10, x1 - x0 - 2 * kp), 7);
 		meterRect[1] = QRect(x0 + kp, 15, std::max(10, x1 - x0 - 2 * kp), 7);
 		faderRect = QRect(x0, 22, std::max(20, x1 - x0), 20);
 		scaleRect = QRect(x0, 42, std::max(20, x1 - x0), 11);
 		readoutRect = QRect(x1 + 10, cy - 10, 58, 20);
 		placeKey(readoutRect.right() + 11, cy - 11);
-		fxRect = fx ? QRect(readoutRect.right() + 11 + 58 + 10, cy - 11, 58, 22) : QRect();
+		const int monW = mon ? 58 + 10 : 0;
+		if (mon)
+			placeMon(readoutRect.right() + 11 + 58 + 10, cy - 11);
+		fxRect = fx ? QRect(readoutRect.right() + 11 + 58 + 10 + monW, cy - 11, 58, 22) : QRect();
 		if (fx)
 			placeFx(fxRect.left(), fxRect.top());
 	}

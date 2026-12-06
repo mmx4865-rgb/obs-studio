@@ -80,6 +80,9 @@ bool SetMasterSend(obs_source_t *source, bool on);
  * then be monitored itself: on turns their monitoring on where it was off (remembered), off puts
  * back what it changed. Call again (on) after the routing changed or a collection was loaded. */
 void ApplyMonitorMasterMode(bool on);
+/* the MON key on the MASTER strip: applies the mode, keeps it applied while on (routing changes),
+ * saves it, and tells the UI (ConsoleBus::MonitorMasterChanged) */
+void SetMonitorMasterMode(bool on);
 
 /* bus (folder) tracks: Bus Returns other than MASTER */
 bool IsBus(obs_source_t *source);

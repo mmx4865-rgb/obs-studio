@@ -8,7 +8,6 @@
 ******************************************************************************/
 #include "MonitorVolume.hpp"
 #include "ConsoleWidgets.hpp"
-#include "TrackMixer.hpp"
 
 #include <OBSApp.hpp>
 
@@ -19,10 +18,8 @@
 #include <QEvent>
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QMenu>
 #include <QMouseEvent>
 #include <QSlider>
-#include <QTimer>
 #include <QWheelEvent>
 
 #include <algorithm>
@@ -110,37 +107,8 @@ MonitorVolume::MonitorVolume(QWidget *parent) : QWidget(parent)
 	}
 	SetDb(db, false);
 
-	/* right-click PHONES: headphones = MASTER */
-	icon->setContextMenuPolicy(Qt::CustomContextMenu);
-	connect(icon, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
-		QMenu menu;
-		QAction *a = menu.addAction(QTStr("Console.MonitorMaster"));
-		a->setCheckable(true);
-		a->setChecked(obs_get_monitor_master_only());
-		if (menu.exec(icon->mapToGlobal(pos)) == a)
-			SetMasterMode(a->isChecked());
-	});
-	/* routing changes (a new bus, a Master send switched): keep the buses that go straight out
-	 * monitored while the mode is on */
-	masterTimer = new QTimer(this);
-	masterTimer->setInterval(2000);
-	connect(masterTimer, &QTimer::timeout, this, [] { Track::ApplyMonitorMasterMode(true); });
-	if (obs_get_monitor_master_only())
-		masterTimer->start();
-	ShowMasterMode();
-}
-
-void MonitorVolume::SetMasterMode(bool on)
-{
-	Track::ApplyMonitorMasterMode(on);
-	if (on)
-		masterTimer->start();
-	else
-		masterTimer->stop();
-	if (config_t *cfg = App()->GetUserConfig()) {
-		config_set_bool(cfg, kSection, kMasterKey, on);
-		config_save_safe(cfg, "tmp", nullptr);
-	}
+	/* green while the headphones hear MASTER (the MON key on the MASTER strip) */
+	connect(ConsoleBus::Get(), &ConsoleBus::MonitorMasterChanged, this, [this](bool) { ShowMasterMode(); });
 	ShowMasterMode();
 }
 

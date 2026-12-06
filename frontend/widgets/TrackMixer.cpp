@@ -569,6 +569,30 @@ void ApplyMonitorMasterMode(bool on)
 	}
 }
 
+void SetMonitorMasterMode(bool on)
+{
+	/* routing changes (a new bus, a Master send switched): keep the buses that go straight out
+	 * monitored while the mode is on */
+	static QPointer<QTimer> keep;
+	if (!keep) {
+		keep = new QTimer(qApp);
+		keep->setInterval(2000);
+		QObject::connect(keep, &QTimer::timeout, [] { ApplyMonitorMasterMode(true); });
+	}
+	ApplyMonitorMasterMode(on);
+	if (on)
+		keep->start();
+	else
+		keep->stop();
+	if (config_t *cfg = App()->GetUserConfig()) {
+		if (config_get_bool(cfg, "StudioPulse", "MonitorMasterOnly") != on) {
+			config_set_bool(cfg, "StudioPulse", "MonitorMasterOnly", on);
+			config_save_safe(cfg, "tmp", nullptr);
+		}
+	}
+	emit ConsoleBus::Get()->MonitorMasterChanged(on);
+}
+
 /* ---- bus FX bypass ---- */
 
 #define P_BYPASS "fx_bypass"

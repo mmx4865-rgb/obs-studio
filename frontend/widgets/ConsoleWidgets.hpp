@@ -85,6 +85,8 @@ protected:
 signals:
 	void SoloChanged();
 	void ZoomChanged();
+	/* headphones = MASTER switched (Track::SetMonitorMasterMode) */
+	void MonitorMasterChanged(bool on);
 };
 
 /* dB labels 0 5 10 20 30 40 ∞ placed with the fader law */
@@ -180,10 +182,13 @@ public:
 	/* DAW build: the strip is the MASTER bus (meter, fader and MUTE of that source, i.e. the
 	 * tracks with Master send); without a provider it is libobs' overall master gain. */
 	void SetBusProvider(std::function<OBSSource()> provider);
+	/* MON key (DAW build): headphones = MASTER. Shown with the bus provider. */
+	void SetMon(bool on);
 	~MasterStrip();
 
 signals:
 	void FxClicked();
+	void MonToggled(bool on);
 
 protected:
 	void showEvent(QShowEvent *) override;
@@ -207,6 +212,7 @@ private:
 	qint64 lastTick = 0;
 	QTimer timer;
 	LampKey *muteKey;
+	LampKey *monKey;
 	LampKey *fxKey;
 	std::function<FxState()> fxProvider;
 	std::function<OBSSource()> busProvider;

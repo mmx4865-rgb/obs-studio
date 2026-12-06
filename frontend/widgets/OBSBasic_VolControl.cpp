@@ -558,6 +558,11 @@ void OBSBasic::SetupConsoleMixer()
 		});
 		menu.exec(masterStrip->mapToGlobal(pos));
 	});
+	/* MON: headphones = MASTER */
+	masterStrip->SetMon(obs_get_monitor_master_only());
+	connect(masterStrip, &MasterStrip::MonToggled, this, [](bool on) { Track::SetMonitorMasterMode(on); });
+	connect(ConsoleBus::Get(), &ConsoleBus::MonitorMasterChanged, masterStrip,
+		[this](bool on) { masterStrip->SetMon(on); });
 	connect(masterStrip, &MasterStrip::FxClicked, this, [] {
 		OBSSource m = Track::EnsureMaster();
 		if (m)
