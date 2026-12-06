@@ -465,7 +465,13 @@ void OBSBasic::SetupConsoleMixer()
 		b->setFont(Console::LabelFont(12, 700));
 		auto skin = [b] {
 			b->setStyleSheet(
-				Console::Modern() || Console::Desk()
+				Console::Desk()
+					? "QPushButton { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #3c4146, "
+					  "stop:1 #24282c); color: #b0b4b6; border: 1px solid #0c0e10; border-radius: 2px; "
+					  "padding: 0; margin: 0; min-height: 0; max-height: 18px; } "
+					  "QPushButton:checked { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, "
+					  "stop:0 #f28b4f, stop:1 #c25a22); color: #1a0c04; }"
+				: Console::Modern()
 					? "QPushButton { background: #2a2b2f; color: #a3a6ad; border: 1px solid #0d0e10; "
 					  "border-radius: 3px; padding: 0; margin: 0; min-height: 0; max-height: 18px; } "
 					  "QPushButton:checked { background: #4c9dff; color: #08141f; }"

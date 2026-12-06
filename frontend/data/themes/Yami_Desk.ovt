@@ -7,7 +7,7 @@
 }
 
 /* StudioPulse "studio desk" look, after large-format analog recording desks in general (an
- * original design, no maker's layout or marks): slate panels around light grey channel strips,
+ * original design, no maker's layout or marks): slate panels and slate channel strips in one finish, light label plates,
  * black fader caps, square lit keys, LED meters and an orange accent, across every window:
  * black anodised menu bar, light engraved label strips on the panels, charcoal keys that light
  * up, square lamp keys for on/off settings, dark wells with green LED figures. The mixer paints
@@ -521,7 +521,7 @@ VolumeMeter {
     qproperty-peakDecayRate: 23.53;
 }
 
-/* the track name is painted by the strip (white scribble strip); keep the label itself plain */
+/* the track name is painted by the strip (light scribble strip); keep the label itself plain */
 VolControl OBSSourceLabel {
     color: #141516;
     background: transparent;

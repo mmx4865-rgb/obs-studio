@@ -634,12 +634,13 @@ void VolControl::UpdatePeakReadout(bool)
 		t = QString(QChar('-')) + QChar(0x221e);
 	else
 		t = (p > 0.05f ? QStringLiteral("+") : QString()) + QString::number(p, 'f', 1);
-	/* the desk's light strip needs darker inks */
-	const bool desk = Console::Desk();
-	const QColor color = !(p > -100.0f) ? (desk ? QColor(0x5d, 0x61, 0x64) : QColor(0x6f, 0x7a, 0x80))
-			     : p >= 0.0f    ? (desk ? QColor(0xc8, 0x22, 0x18) : QColor(0xff, 0x4a, 0x3d))
-			     : p >= -6.0f   ? (desk ? QColor(0xa8, 0x5c, 0x00) : QColor(0xf8, 0xac, 0x3d))
-					    : (desk ? QColor(0x1d, 0x6e, 0x2a) : QColor(0x9b, 0xd6, 0x8f));
+	/* each skin's own signal colours (the theme's ok / warning / danger) */
+	const int sk = Console::Modern() ? 1 : Console::Desk() ? 2 : 0;
+	static const QColor quiet[] = {QColor(0x6f, 0x7a, 0x80), QColor(0x6e, 0x72, 0x7a), QColor(0x7b, 0x81, 0x86)};
+	static const QColor over[] = {QColor(0xff, 0x4a, 0x3d), QColor(0xff, 0x52, 0x52), QColor(0xff, 0x4a, 0x3d)};
+	static const QColor hot[] = {QColor(0xf8, 0xac, 0x3d), QColor(0xf2, 0xc9, 0x4c), QColor(0xf2, 0xb8, 0x2a)};
+	static const QColor fine[] = {QColor(0x9b, 0xd6, 0x8f), QColor(0x47, 0xd1, 0x6c), QColor(0x6f, 0xf0, 0x7a)};
+	const QColor color = !(p > -100.0f) ? quiet[sk] : p >= 0.0f ? over[sk] : p >= -6.0f ? hot[sk] : fine[sk];
 	QFont f = Console::MonoFont(10, 500);
 	f.setPixelSize(peakFontPx);
 	peakKey->set(t, color, f);
@@ -1097,7 +1098,7 @@ void VolControl::ApplySkin()
 	nameLabel->SetBand(modern || desk ? Track::Color(source) : QColor());
 	folderKey->setStyleSheet(QString("QPushButton { background: transparent; color: %1; border: none; padding: 0; "
 					 "margin: 0; min-height: 0; }")
-					 .arg(modern ? "#4c9dff" : desk ? "#b4471b" : "#f8ac3d"));
+					 .arg(modern ? "#4c9dff" : desk ? "#e8702d" : "#f8ac3d"));
 	UpdateInputBadge();
 	if (vertical && zoneWidget)
 		ApplyZoom(); /* number colour */
@@ -1122,8 +1123,8 @@ void VolControl::paintEvent(QPaintEvent *event)
 	QFrame::paintEvent(event);
 	p.begin(this);
 	/* strip separators: dark line + faint highlight (modern: one dark line) */
-	const QColor sepDark = modern ? QColor(0x14, 0x15, 0x17) : Console::Desk() ? QColor(0x6a, 0x6d, 0x70) : QColor(0, 0, 0, 140);
-	const QColor sepLight = modern ? QColor(0x14, 0x15, 0x17) : Console::Desk() ? QColor(0xec, 0xec, 0xea) : QColor(255, 255, 255, 13);
+	const QColor sepDark = modern ? QColor(0x14, 0x15, 0x17) : Console::Desk() ? QColor(0x0c, 0x0e, 0x10) : QColor(0, 0, 0, 140);
+	const QColor sepLight = modern ? QColor(0x14, 0x15, 0x17) : Console::Desk() ? QColor(0x5b, 0x63, 0x6a) : QColor(255, 255, 255, 13);
 	if (vertical) {
 		p.fillRect(width() - 2, 0, 1, height(), sepDark);
 		p.fillRect(width() - 1, 0, 1, height(), sepLight);
@@ -1146,7 +1147,7 @@ void VolControl::paintEvent(QPaintEvent *event)
 	if (trackDepth > 0 || (trackChildren > 0 && !trackCollapsed)) {
 		QColor fc = trackFolderColor.isValid() ? trackFolderColor
 						       : (modern ? QColor(0x4c, 0x9d, 0xff)
-							  : Console::Desk() ? QColor(0xb4, 0x47, 0x1b)
+							  : Console::Desk() ? QColor(0xe8, 0x70, 0x2d)
 									    : QColor(0xf8, 0xac, 0x3d));
 		if (vertical) {
 			const int bh = std::max(2, Console::Zi(3));
@@ -1260,9 +1261,8 @@ void VolControl::UpdateInputBadge()
 	static const char *const tip[] = {"", "Track.InputMonoLeft", "Track.InputMonoRight", "Track.InputMonoSum"};
 	const int i = (int)mode >= 0 && (int)mode <= 3 ? (int)mode : 0;
 	QStringList parts, tips;
-	/* darker inks on the desk's light strip */
-	const bool desk = Console::Desk();
-	const QString amber = desk ? "#a8491a" : "#f8ac3d", warn = desk ? "#c8261b" : "#ff6a3d";
+	const QString amber = Console::Modern() ? "#4c9dff" : Console::Desk() ? "#e8702d" : "#f8ac3d";
+	const QString warn = Console::Modern() ? "#ff5252" : "#ff6a3d";
 	if (i) {
 		parts << QString("<span style=\"color:%3; font-size:%2px;\">%1</span>")
 				 .arg(text[i])
