@@ -1158,6 +1158,10 @@ enum obs_input_channels {
 };
 EXPORT void obs_source_set_input_channels(obs_source_t *source, enum obs_input_channels mode);
 EXPORT enum obs_input_channels obs_source_get_input_channels(const obs_source_t *source);
+/** StudioPulse: while the input channels are stereo, whether the sound comes in on one side only
+ * (0 = both or not known yet, 1 = only input 1 / left, 2 = only input 2 / right). The source
+ * signals "input_side" when it changes. */
+EXPORT int obs_source_get_input_side(const obs_source_t *source);
 /** StudioPulse: obs_source_output_audio for audio sent into a source from elsewhere (a bus send
  * driving a silent track): its input channels setting is not applied, as it is not applied to
  * sends mixed in while the source has audio of its own */

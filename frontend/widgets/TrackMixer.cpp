@@ -12,6 +12,9 @@
 
 #include <dialogs/OBSBasicFilters.hpp>
 #include <qt-wrappers.hpp>
+#ifdef _WIN32
+#include <utility/platform.hpp>
+#endif
 
 #include <algorithm>
 
@@ -24,6 +27,7 @@
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QLabel>
 #include <QMenu>
 #include <QMessageBox>
@@ -1308,6 +1312,108 @@ TrackRouteDialog::TrackRouteDialog(obs_source_t *source, QWidget *parent)
 		});
 		ig->addWidget(chans, 0, 1);
 		ig->addWidget(section_note(QTStr("Track.InputNote")), 1, 0, 1, 2);
+
+		/* the sound comes in on one side only (seen by libobs): offer the matching mono input */
+		auto *sideRow = new QWidget;
+		auto *sideLay = new QHBoxLayout(sideRow);
+		sideLay->setContentsMargins(0, 0, 0, 0);
+		auto *sideText = new QLabel;
+		sideText->setWordWrap(true);
+		sideText->setStyleSheet("QLabel { color: #ff8a5d; }");
+		auto *sideFix = new QPushButton;
+		sideFix->setAutoDefault(false);
+		sideLay->addWidget(sideText, 1);
+		sideLay->addWidget(sideFix);
+		ig->addWidget(sideRow, 2, 0, 1, 2);
+		sideRow->setVisible(false);
+		connect(sideFix, &QPushButton::clicked, this, [this, chans] {
+			OBSSourceAutoRelease s = OBSGetStrongRef(weak);
+			const int side = s ? obs_source_get_input_side(s) : 0;
+			if (side)
+				chans->setCurrentIndex(
+					chans->findData((int)(side == 1 ? OBS_INPUT_CHANNELS_MONO_LEFT
+									: OBS_INPUT_CHANNELS_MONO_RIGHT)));
+		});
+
+#ifdef _WIN32
+		/* Windows inputs: the device's recording level vs unity (what a DAW gets through ASIO) */
+		QLabel *lvValue = nullptr;
+		QPushButton *lvFix = nullptr;
+		if (strcmp(obs_source_get_unversioned_id(source), "wasapi_input_capture") == 0) {
+			ig->addWidget(new QLabel(QTStr("Track.WinLevelRow")), 3, 0);
+			auto *lvRow = new QWidget;
+			auto *lvLay = new QHBoxLayout(lvRow);
+			lvLay->setContentsMargins(0, 0, 0, 0);
+			lvValue = new QLabel;
+			lvValue->setWordWrap(true);
+			lvFix = new QPushButton(QTStr("Track.WinLevelSet"));
+			lvFix->setAutoDefault(false);
+			lvLay->addWidget(lvValue, 1);
+			lvLay->addWidget(lvFix);
+			ig->addWidget(lvRow, 3, 1);
+			connect(lvFix, &QPushButton::clicked, this, [this] {
+				OBSSourceAutoRelease s = OBSGetStrongRef(weak);
+				if (!s)
+					return;
+				OBSDataAutoRelease st = obs_source_get_settings(s);
+				const char *id = obs_data_get_string(st, "device_id");
+				float dB = 0.0f, unity = 0.0f, percent = 0.0f;
+				if (GetCaptureDeviceLevel(id, dB, unity, percent) && SetCaptureDeviceLevel(id, unity))
+					blog(LOG_INFO, "[track] '%s': Windows recording level %.1f dB -> %.1f dB",
+					     obs_source_get_name(s), dB, unity);
+			});
+		}
+#else
+		QLabel *lvValue = nullptr;
+		QPushButton *lvFix = nullptr;
+#endif
+		auto refreshInput = [this, sideRow, sideText, sideFix, lvValue, lvFix] {
+			OBSSourceAutoRelease s = OBSGetStrongRef(weak);
+			if (!s)
+				return;
+			const int side = strcmp(obs_source_get_unversioned_id(s), "audio_bus_return") != 0
+						 ? obs_source_get_input_side(s)
+						 : 0; /* a bus track carries what its tracks send: not an input */
+			if (side) {
+				sideText->setText(
+					QTStr("Track.InputSideRow")
+						.arg(QTStr(side == 1 ? "Track.SideLeft" : "Track.SideRight")));
+				sideFix->setText(QTStr("Track.InputSideFix")
+							 .arg(QTStr(side == 1 ? "Track.InputMonoLeft"
+									      : "Track.InputMonoRight")));
+			}
+			sideRow->setVisible(side != 0);
+#ifdef _WIN32
+			if (lvValue) {
+				OBSDataAutoRelease st = obs_source_get_settings(s);
+				float dB = 0.0f, unity = 0.0f, percent = 0.0f;
+				if (GetCaptureDeviceLevel(obs_data_get_string(st, "device_id"), dB, unity, percent)) {
+					const bool off = std::fabs(dB - unity) >= 0.5f;
+					lvValue->setText(QTStr("Track.WinLevelValue")
+								 .arg(QString::number(dB, 'f', 1))
+								 .arg(QString::number(percent, 'f', 0)) +
+							 "  " +
+							 (off ? QTStr("Track.WinLevelOff")
+									  .arg(QString::number(dB - unity, 'f', 1))
+							      : QTStr("Track.WinLevelOk")));
+					lvValue->setStyleSheet(off ? "QLabel { color: #ff8a5d; }"
+								   : "QLabel { color: #9bd68f; }");
+					lvFix->setEnabled(off);
+				} else {
+					lvValue->setText(QTStr("Track.WinLevelNone"));
+					lvValue->setStyleSheet("QLabel { color: #8c949a; }");
+					lvFix->setEnabled(false);
+				}
+			}
+#else
+			Q_UNUSED(lvValue);
+			Q_UNUSED(lvFix);
+#endif
+		};
+		refreshInput();
+		auto *inputTimer = new QTimer(this);
+		connect(inputTimer, &QTimer::timeout, this, refreshInput);
+		inputTimer->start(1000);
 		ig->setColumnStretch(1, 1);
 		main->addWidget(inBox);
 	}
@@ -1663,6 +1769,29 @@ void TrackRouteDialog::AddSendMenu()
 	});
 
 	QMenu menu; /* no parent: the window may close (source removed) while it is open */
+	/* a new, empty FX track (reverb, delay...) fed by this send - as a DAW send to a new track */
+	QAction *newTrack = menu.addAction(QTStr("Track.NewFxTrack"));
+	connect(newTrack, &QAction::triggered, this, [this] {
+		QPointer<TrackRouteDialog> self(this);
+		bool ok = false;
+		const QString name = QInputDialog::getText(this, QTStr("Track.NewFxTrackTitle"),
+							   QTStr("Track.NewFxTrackText"), QLineEdit::Normal,
+							   QStringLiteral("FX"), &ok)
+					     .trimmed();
+		if (!self) /* the window closed meanwhile (its track was removed) */
+			return;
+		OBSSourceAutoRelease s = OBSGetStrongRef(weak);
+		if (!ok || name.isEmpty() || !s)
+			return;
+		OBSSource bus = Track::CreateBusTrack(name);
+		if (!bus)
+			return;
+		Track::add_send(s, bus, false);
+		if (OBSBasic *mw = OBSBasic::Get())
+			mw->SaveProject();
+		Track::OpenFx(bus, nullptr, true); /* pick its effect */
+	});
+	menu.addSeparator();
 	for (OBSSource &t : ctx.list) {
 		QAction *a = menu.addAction(QT_UTF8(obs_source_get_name(t)));
 		OBSWeakSource wt = OBSGetWeakRef(t);

@@ -22,12 +22,16 @@
 #include <util/windows/ComPtr.hpp>
 #include <util/windows/WinHandle.hpp>
 #include <util/windows/win-version.h>
+#include <util/platform.h>
+#include <util/bmem.h>
 
 #include <Dwmapi.h>
 #include <audiopolicy.h>
+#include <endpointvolume.h>
 #include <mmdeviceapi.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <algorithm>
 #include <sstream>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -255,6 +259,60 @@ bool DisableAudioDucking(bool disable)
 
 	result = sessionControl2->SetDuckingPreference(disable);
 	return SUCCEEDED(result);
+}
+
+static ComPtr<IAudioEndpointVolume> CaptureDeviceVolume(const char *device_id)
+{
+	ComPtr<IMMDeviceEnumerator> enumerator;
+	if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER,
+				    __uuidof(IMMDeviceEnumerator), (void **)enumerator.Assign())))
+		return nullptr;
+	ComPtr<IMMDevice> device;
+	HRESULT hr;
+	if (!device_id || !*device_id || _strcmpi(device_id, "default") == 0) {
+		hr = enumerator->GetDefaultAudioEndpoint(eCapture, eCommunications, device.Assign());
+	} else {
+		wchar_t *w = nullptr;
+		os_utf8_to_wcs_ptr(device_id, 0, &w);
+		if (!w)
+			return nullptr;
+		hr = enumerator->GetDevice(w, device.Assign());
+		bfree(w);
+	}
+	if (FAILED(hr) || !device)
+		return nullptr;
+	ComPtr<IAudioEndpointVolume> volume;
+	if (FAILED(device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_INPROC_SERVER, nullptr,
+				    (void **)volume.Assign())))
+		return nullptr;
+	return volume;
+}
+
+bool GetCaptureDeviceLevel(const char *device_id, float &dB, float &unity_dB, float &percent)
+{
+	ComPtr<IAudioEndpointVolume> volume = CaptureDeviceVolume(device_id);
+	if (!volume)
+		return false;
+	float minDb = 0.0f, maxDb = 0.0f, step = 0.0f, scalar = 0.0f;
+	if (FAILED(volume->GetVolumeRange(&minDb, &maxDb, &step)) || FAILED(volume->GetMasterVolumeLevel(&dB)) ||
+	    FAILED(volume->GetMasterVolumeLevelScalar(&scalar)))
+		return false;
+	if (!(maxDb > minDb)) /* no usable range: nothing to adjust */
+		return false;
+	unity_dB = std::clamp(0.0f, minDb, maxDb);
+	percent = scalar * 100.0f;
+	return true;
+}
+
+bool SetCaptureDeviceLevel(const char *device_id, float dB)
+{
+	ComPtr<IAudioEndpointVolume> volume = CaptureDeviceVolume(device_id);
+	if (!volume)
+		return false;
+	float minDb = 0.0f, maxDb = 0.0f, step = 0.0f;
+	if (FAILED(volume->GetVolumeRange(&minDb, &maxDb, &step)) || !(maxDb > minDb))
+		return false;
+	return SUCCEEDED(volume->SetMasterVolumeLevel(std::clamp(dB, minDb, maxDb), nullptr));
 }
 
 struct RunOnceMutexData {

@@ -152,8 +152,21 @@ private:
 	 * skips them instead of repainting every meter 60 times a second) */
 	bool consolePaintedBlank = false;
 	bool consolePaintedMuted = false;
+	/* StudioPulse: highest peak since the last reset, as a DAW track's peak readout (dBFS, after
+	 * the fader, same peak type as the bars) */
+	float peakMax = -M_INFINITE;
 
 public:
+	float maxPeak()
+	{
+		QMutexLocker locker(&dataMutex);
+		return peakMax;
+	}
+	void resetMaxPeak()
+	{
+		QMutexLocker locker(&dataMutex);
+		peakMax = -M_INFINITE;
+	}
 	explicit VolumeMeter(QWidget *parent = nullptr, obs_volmeter_t *obs_volmeter = nullptr, bool vertical = false);
 	~VolumeMeter();
 

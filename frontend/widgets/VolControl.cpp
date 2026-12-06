@@ -22,6 +22,13 @@
 #include <QLinearGradient>
 #include <QPointer>
 #include <QSvgRenderer>
+#include <QTimer>
+
+#include <cmath>
+
+#ifdef _WIN32
+#include <utility/platform.hpp>
+#endif
 
 static const char *VOL_MIME = "application/x-obs-volcontrol";
 
@@ -315,6 +322,21 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 	inputBadge->setAlignment(Qt::AlignCenter);
 	inputBadge->setStyleSheet("QLabel { color: #f8ac3d; background: transparent; }");
 	inputBadge->setVisible(false);
+	inputBadge->setTextFormat(Qt::RichText);
+	inputBadge->setTextInteractionFlags(Qt::LinksAccessibleByMouse);
+	inputBadge->setOpenExternalLinks(false);
+	connect(inputBadge, &QLabel::linkActivated, this, &VolControl::InputBadgeLink);
+	/* peak readout above the meter (vertical) / before the readout (horizontal), as in a DAW */
+	peakKey = new QPushButton;
+	peakKey->setCursor(Qt::PointingHandCursor);
+	peakKey->setFocusPolicy(Qt::NoFocus);
+	peakKey->setToolTip(QTStr("Track.PeakTip"));
+	peakKey->setFont(Console::MonoFont(10, 500));
+	connect(peakKey, &QPushButton::clicked, this, [this] {
+		if (volMeter)
+			volMeter->resetMaxPeak();
+		UpdatePeakReadout(true);
+	});
 
 	setAcceptDrops(true);
 
@@ -334,6 +356,7 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 
 		mainLayout->addWidget(nameLabel, 0, Qt::AlignHCenter);
 		mainLayout->addWidget(fxBox, 0, Qt::AlignHCenter);
+		mainLayout->addWidget(peakKey, 0, Qt::AlignHCenter);
 
 		auto *zone = new QHBoxLayout;
 		zoneLayout = zone;
@@ -441,6 +464,8 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 		trackWidget->setMinimumWidth(160);
 		row->addWidget(trackWidget, 1);
 
+		peakKey->setFixedSize(44, 20);
+		row->addWidget(peakKey);
 		row->addWidget(volLabel);
 		auto *keys = new QHBoxLayout;
 		keys->setContentsMargins(0, 0, 0, 0);
@@ -500,6 +525,13 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 						  Qt::QueuedConnection);
 		},
 		this);
+	sigs.emplace_back(
+		obs_source_get_signal_handler(source), "input_side",
+		[](void *data, calldata_t *) {
+			QMetaObject::invokeMethod(static_cast<VolControl *>(data), "UpdateInputBadge",
+						  Qt::QueuedConnection);
+		},
+		this);
 	sigs.emplace_back(obs_source_get_signal_handler(source), "filter_add", OBSFiltersChanged, this);
 	sigs.emplace_back(obs_source_get_signal_handler(source), "filter_remove", OBSFiltersChanged, this);
 	sigs.emplace_back(obs_source_get_signal_handler(source), "reorder_filters", OBSFiltersChanged, this);
@@ -516,6 +548,120 @@ VolControl::VolControl(OBSSource source_, bool showConfig, bool vertical)
 	RebuildBusSends();
 	UpdateRouteKey();
 	UpdateInputBadge();
+
+	/* peak readout 4 times a second (text set only when it changes); the Windows recording
+	 * level of an input every 3 s (it can be changed in Windows at any time) */
+	UpdatePeakReadout(true);
+	peakTimer = new QTimer(this);
+	connect(peakTimer, &QTimer::timeout, this, [this] {
+		UpdatePeakReadout();
+		if (++levelCheckTick >= 12) {
+			levelCheckTick = 0;
+			CheckWindowsLevel();
+		}
+	});
+	peakTimer->start(250);
+	QTimer::singleShot(0, this, [this] { CheckWindowsLevel(); });
+}
+
+void VolControl::UpdatePeakReadout(bool force)
+{
+	if (!peakKey || !volMeter)
+		return;
+	const float p = volMeter->maxPeak();
+	QString t;
+	if (!(p > -100.0f)) /* nothing yet (-inf), or not a number */
+		t = QString::fromUtf8("-\u221e");
+	else
+		t = (p > 0.05f ? QStringLiteral("+") : QString()) + QString::number(p, 'f', 1);
+	const QString color = !(p > -100.0f) ? QStringLiteral("#6f7a80")
+			      : p >= 0.0f    ? QStringLiteral("#ff4a3d")
+			      : p >= -6.0f   ? QStringLiteral("#f8ac3d")
+					     : QStringLiteral("#9bd68f");
+	if (force || color != peakColor)
+		peakKey->setStyleSheet(QString("QPushButton { color: %1; background: transparent; border: none; "
+					       "padding: 0; margin: 0; min-height: 0; font-size: %2px; }")
+					       .arg(color)
+					       .arg(peakFontPx));
+	peakColor = color;
+	if (t != peakText || force) {
+		peakText = t;
+		peakKey->setText(t);
+	}
+}
+
+/* Windows inputs: is the device's recording level at unity (what a DAW gets through ASIO)? */
+void VolControl::CheckWindowsLevel()
+{
+#ifdef _WIN32
+	float off = 0.0f, dB = 0.0f;
+	if (strcmp(obs_source_get_unversioned_id(source), "wasapi_input_capture") == 0) {
+		OBSDataAutoRelease priv = obs_source_get_private_settings(source);
+		if (!obs_data_get_bool(priv, "sp_ignore_win_level")) {
+			OBSDataAutoRelease st = obs_source_get_settings(source);
+			float unity = 0.0f, percent = 0.0f;
+			if (GetCaptureDeviceLevel(obs_data_get_string(st, "device_id"), dB, unity, percent) &&
+			    std::fabs(dB - unity) >= 0.5f)
+				off = dB - unity;
+		}
+	}
+	winLevelDb = dB;
+	if (off != winLevelOffset) {
+		winLevelOffset = off;
+		UpdateInputBadge();
+	}
+#endif
+}
+
+void VolControl::InputBadgeLink(const QString &link)
+{
+	if (link == "side") {
+		const int side = obs_source_get_input_side(source);
+		if (!side)
+			return;
+		const auto mode = side == 1 ? OBS_INPUT_CHANNELS_MONO_LEFT : OBS_INPUT_CHANNELS_MONO_RIGHT;
+		obs_source_set_input_channels(source, mode);
+		blog(LOG_INFO, "[track] '%s' input channels: %d (sound on one side only)", obs_source_get_name(source),
+		     (int)mode);
+		if (OBSBasic *main = OBSBasic::Get())
+			main->SaveProject();
+		return;
+	}
+#ifdef _WIN32
+	if (link == "lv") {
+		/* the strip can be rebuilt (mixer relayout) while the question is open: the box
+		 * belongs to the main window, and the strip is only touched again if it still exists */
+		QPointer<VolControl> self(this);
+		OBSSource src = source;
+		const float levelDb = winLevelDb;
+		QMessageBox box(OBSBasic::Get());
+		box.setIcon(QMessageBox::Question);
+		box.setWindowTitle(QTStr("Track.WinLevelTitle"));
+		box.setText(QTStr("Track.WinLevelAsk")
+				    .arg(QT_UTF8(obs_source_get_name(src)))
+				    .arg(QString::number(levelDb, 'f', 1)));
+		QPushButton *set = box.addButton(QTStr("Track.WinLevelSet"), QMessageBox::AcceptRole);
+		QPushButton *ignore = box.addButton(QTStr("Track.WinLevelIgnore"), QMessageBox::ActionRole);
+		box.addButton(QMessageBox::Cancel);
+		box.setDefaultButton(set);
+		box.exec();
+		if (box.clickedButton() == set) {
+			OBSDataAutoRelease st = obs_source_get_settings(src);
+			float dB = 0.0f, unity = 0.0f, percent = 0.0f;
+			const char *id = obs_data_get_string(st, "device_id");
+			if (GetCaptureDeviceLevel(id, dB, unity, percent) && SetCaptureDeviceLevel(id, unity))
+				blog(LOG_INFO, "[track] '%s': Windows recording level %.1f dB -> %.1f dB",
+				     obs_source_get_name(src), dB, unity);
+		} else if (box.clickedButton() == ignore) {
+			OBSDataAutoRelease priv = obs_source_get_private_settings(src);
+			obs_data_set_bool(priv, "sp_ignore_win_level", true);
+			if (OBSBasic *main = OBSBasic::Get())
+				main->SaveProject();
+		}
+		if (self)
+			self->CheckWindowsLevel();
+	}
+#endif
 }
 
 void VolControl::UpdateMonitorButton()
@@ -688,6 +834,12 @@ void VolControl::ApplyZoom()
 	folderKey->setFixedSize(Zi(14), Zi(14));
 	folderKey->setFont(Console::LabelFont(11 * z, 700));
 	inputBadge->setFont(Console::LabelFont(9 * z, 700));
+	peakKey->setFixedSize(Zi(56), Zi(15));
+	peakKey->setFont(Console::MonoFont(10 * z, 500));
+	peakFontPx = std::max(6, Zi(10));
+	badgeFontPx = std::max(7, Zi(9));
+	UpdatePeakReadout(true);
+	UpdateInputBadge();
 	fxBox->ApplyZoom();
 	volMeter->setFixedWidth(Zi(12));
 	slider->setFixedWidth(Zi(34));
@@ -1015,9 +1167,32 @@ void VolControl::UpdateInputBadge()
 	static const char *const text[] = {"", "M1", "M2", "M+"};
 	static const char *const tip[] = {"", "Track.InputMonoLeft", "Track.InputMonoRight", "Track.InputMonoSum"};
 	const int i = (int)mode >= 0 && (int)mode <= 3 ? (int)mode : 0;
-	inputBadge->setText(text[i]);
-	inputBadge->setToolTip(i ? QTStr("Track.InputBadgeTip").arg(QTStr(tip[i])) : QString());
-	inputBadge->setVisible(i != 0);
+	QStringList parts, tips;
+	if (i) {
+		parts << QString("<span style=\"color:#f8ac3d; font-size:%2px;\">%1</span>")
+				 .arg(text[i])
+				 .arg(badgeFontPx);
+		tips << QTStr("Track.InputBadgeTip").arg(QTStr(tip[i]));
+	} else if (const int side = strcmp(obs_source_get_unversioned_id(source), "audio_bus_return") != 0
+					    ? obs_source_get_input_side(source)
+					    : 0) { /* a bus track carries what its tracks send: not an input */
+		/* the sound comes in on one side only: offer what a DAW mono track does */
+		parts << QString("<a href=\"side\" style=\"color:#ff6a3d; text-decoration:none; font-size:%2px;\">%1</a>")
+				 .arg(side == 1 ? "M1?" : "M2?")
+				 .arg(badgeFontPx);
+		tips << QTStr("Track.InputSideTip")
+				.arg(QTStr(side == 1 ? "Track.SideLeft" : "Track.SideRight"))
+				.arg(QTStr(side == 1 ? "Track.InputMonoLeft" : "Track.InputMonoRight"));
+	}
+	if (winLevelOffset != 0.0f) {
+		parts << QString("<a href=\"lv\" style=\"color:#ff6a3d; text-decoration:none; font-size:%2px;\">%1dB</a>")
+				 .arg(QString::asprintf("%+.0f", winLevelOffset))
+				 .arg(badgeFontPx);
+		tips << QTStr("Track.WinLevelTip").arg(QString::number(winLevelDb, 'f', 1));
+	}
+	inputBadge->setText(parts.join(" "));
+	inputBadge->setToolTip(tips.join("\n\n"));
+	inputBadge->setVisible(!parts.isEmpty());
 }
 
 void VolControl::UpdateRouteKey()

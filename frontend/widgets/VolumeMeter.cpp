@@ -452,6 +452,8 @@ void VolumeMeter::setLevels(const float magnitude[MAX_AUDIO_CHANNELS], const flo
 		currentMagnitude[channelNr] = magnitude[channelNr];
 		currentPeak[channelNr] = peak[channelNr];
 		currentInputPeak[channelNr] = inputPeak[channelNr];
+		if (peak[channelNr] > peakMax) /* (NaN compares false) */
+			peakMax = peak[channelNr];
 	}
 
 	// In case there are more updates then redraws we must make sure

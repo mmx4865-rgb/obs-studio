@@ -26,7 +26,21 @@ private:
 	std::vector<OBSSignal> sigs;
 	TapeLabel *nameLabel;
 	QLabel *numberLabel = nullptr; /* channel number 01, 02, ... */
-	QLabel *inputBadge = nullptr;  /* M1 / M2 / M+: mono input */
+	QLabel *inputBadge = nullptr;  /* M1 / M2 / M+: mono input; M1? / -9dB: hints (links) */
+	QPushButton *peakKey = nullptr; /* highest peak since reset (dB), as on a DAW track; click resets */
+	QString peakText;
+	QString peakColor;
+	int peakFontPx = 10;
+	int badgeFontPx = 9; /* rich text: the size goes in the text itself */
+	class QTimer *peakTimer = nullptr;
+	int levelCheckTick = 0;
+	/* Windows recording level of this input vs unity (dB); 0 = at unity, unknown or not a
+	 * Windows input */
+	float winLevelOffset = 0.0f;
+	float winLevelDb = 0.0f;
+	void UpdatePeakReadout(bool force = false);
+	void CheckWindowsLevel();
+	void InputBadgeLink(const QString &link);
 	LampKey *muteKey = nullptr;
 	LampKey *soloKey = nullptr;
 	QLabel *volLabel;

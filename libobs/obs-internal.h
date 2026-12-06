@@ -856,6 +856,13 @@ struct obs_source {
 	int64_t last_sync_offset;
 	float balance;
 	volatile long input_channels; /* enum obs_input_channels */
+	/* StudioPulse: which input carries the sound while input_channels is stereo: 0 = both or
+	 * unknown, 1 = only input 1 (left), 2 = only input 2 (right). Audio thread only, but
+	 * input_side (read by the UI). */
+	volatile long input_side;
+	float side_peak[2];
+	uint32_t side_frames;
+	int side_count; /* one-sided windows in a row: > 0 left, < 0 right */
 
 	/* async video data */
 	gs_texture_t *async_textures[MAX_AV_PLANES];

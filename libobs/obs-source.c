@@ -95,6 +95,7 @@ static const char *source_signals[] = {
 	"void audio_sync(ptr source, int out int offset)",
 	"void audio_balance(ptr source, in out float balance)",
 	"void input_channels(ptr source, int mode)",
+	"void input_side(ptr source, int side)",
 	"void audio_mixers(ptr source, in out int mixers)",
 	"void audio_monitoring(ptr source, int type)",
 	"void audio_activate(ptr source)",
@@ -3880,15 +3881,69 @@ static void downmix_to_mono_planar(struct obs_source *source, uint32_t frames)
 /* set while obs_source_output_sent_audio runs (same thread) */
 static THREAD_LOCAL bool outputting_sent_audio = false;
 
+static void set_input_side(struct obs_source *source, long side)
+{
+	if (os_atomic_set_long(&source->input_side, side) == side)
+		return;
+	struct calldata data;
+	uint8_t stack[128];
+	calldata_init_fixed(&data, stack, sizeof(stack));
+	calldata_set_ptr(&data, "source", source);
+	calldata_set_int(&data, "side", side);
+	signal_handler_signal(source->context.signals, "input_side", &data);
+}
+
+/* StudioPulse: notice a microphone that comes in on one side only (input 1 of an interface is
+ * the left channel). A DAW track takes that input as mono at full level; here it would reach
+ * mono plug-ins and reverbs 6 dB lower until "mono - input 1" is chosen, so the UI offers it.
+ * Over 0.5 s windows with sound (peak above -40 dBFS): the other side 40 dB lower (practically
+ * silent) for 3 s in a row = one-sided; both sides within 20 dB = not. */
+static void detect_input_side(struct obs_source *source, float *const *data, uint32_t frames)
+{
+	float pl = source->side_peak[0], pr = source->side_peak[1];
+	for (uint32_t i = 0; i < frames; i++) {
+		pl = fmaxf(pl, fabsf(data[0][i]));
+		pr = fmaxf(pr, fabsf(data[1][i]));
+	}
+	source->side_frames += frames;
+	if (source->side_frames < audio_output_get_sample_rate(obs->audio.audio) / 2) {
+		source->side_peak[0] = pl;
+		source->side_peak[1] = pr;
+		return;
+	}
+	source->side_peak[0] = source->side_peak[1] = 0.0f;
+	source->side_frames = 0;
+
+	const float hi = fmaxf(pl, pr), lo = fminf(pl, pr);
+	if (!(hi >= 0.01f) || hi > 100.0f) /* quiet (or not a number): no evidence either way */
+		return;
+	if (lo <= hi * 0.01f) {
+		const int dir = pl > pr ? 1 : -1;
+		if ((source->side_count > 0) != (dir > 0))
+			source->side_count = 0;
+		if (abs(source->side_count) < 6)
+			source->side_count += dir;
+		if (abs(source->side_count) >= 6)
+			set_input_side(source, dir > 0 ? 1 : 2);
+	} else if (lo >= hi * 0.1f) {
+		source->side_count = 0;
+		set_input_side(source, 0);
+	}
+}
+
 /* StudioPulse: one input channel (or both, averaged) on both front channels, at the same level */
 static void apply_input_channels(struct obs_source *source, uint32_t frames)
 {
-	const long mode = os_atomic_load_long(&source->input_channels);
-	if (mode == OBS_INPUT_CHANNELS_STEREO || outputting_sent_audio)
+	if (outputting_sent_audio)
 		return;
 	float **data = (float **)source->audio_data.data;
 	if (!data[0] || !data[1])
 		return;
+	const long mode = os_atomic_load_long(&source->input_channels);
+	if (mode == OBS_INPUT_CHANNELS_STEREO) {
+		detect_input_side(source, data, frames);
+		return;
+	}
 	switch (mode) {
 	case OBS_INPUT_CHANNELS_MONO_LEFT:
 		memcpy(data[1], data[0], frames * sizeof(float));
@@ -5695,6 +5750,8 @@ void obs_source_set_input_channels(obs_source_t *source, enum obs_input_channels
 		mode = OBS_INPUT_CHANNELS_STEREO;
 	if (os_atomic_set_long(&source->input_channels, (long)mode) == (long)mode)
 		return;
+	/* what was seen before no longer applies (detection starts over when back to stereo) */
+	os_atomic_set_long(&source->input_side, 0);
 
 	struct calldata data;
 	uint8_t stack[128];
@@ -5702,6 +5759,16 @@ void obs_source_set_input_channels(obs_source_t *source, enum obs_input_channels
 	calldata_set_ptr(&data, "source", source);
 	calldata_set_int(&data, "mode", (long long)mode);
 	signal_handler_signal(source->context.signals, "input_channels", &data);
+}
+
+int obs_source_get_input_side(const obs_source_t *source)
+{
+	if (!obs_source_valid(source, "obs_source_get_input_side"))
+		return 0;
+	/* only meaningful while the input is taken as it comes */
+	if (os_atomic_load_long(&source->input_channels) != OBS_INPUT_CHANNELS_STEREO)
+		return 0;
+	return (int)os_atomic_load_long(&source->input_side);
 }
 
 enum obs_input_channels obs_source_get_input_channels(const obs_source_t *source)

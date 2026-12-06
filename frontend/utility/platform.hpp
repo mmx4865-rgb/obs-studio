@@ -60,6 +60,12 @@ uint32_t GetWindowsBuild();
 void SetProcessPriority(const char *priority);
 void SetWin32DropStyle(QWidget *window);
 bool DisableAudioDucking(bool disable);
+/* StudioPulse: the Windows recording level of a capture device (the WASAPI input source's
+ * "device_id"; "default" = the default communications input, as that source opens it).
+ * dB = its current level, unity = 0 dB (or the top of its range when that is lower): at unity
+ * the device gives what a DAW gets through ASIO. False when the device has no such control. */
+bool GetCaptureDeviceLevel(const char *device_id, float &dB, float &unity_dB, float &percent);
+bool SetCaptureDeviceLevel(const char *device_id, float dB);
 
 struct RunOnceMutexData;
 
