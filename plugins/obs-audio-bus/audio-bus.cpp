@@ -53,6 +53,14 @@ MODULE_EXPORT const char *obs_module_description(void)
 
 static constexpr uint64_t MAX_TS_VAR_NS = 2000000000ULL; // same as libobs
 static constexpr uint64_t SEND_IDLE_NS = 40000000ULL;    // send counts as stopped after 40 ms
+/* ... or after 1.5 of its own blocks (+5 ms), for sources that deliver in large blocks, at most
+ * 250 ms. With 40 ms alone, two media sources (43 ms blocks) on one bus each looked stopped
+ * between their blocks: the bus went on without one, its next block counted as late, and the
+ * two pushed each other later by turns up to the 500 ms limit, then lost audio. */
+static inline uint64_t idle_after(uint64_t block_ns)
+{
+	return std::min<uint64_t>(std::max<uint64_t>(SEND_IDLE_NS, block_ns + block_ns / 2 + 5000000ULL), 250000000ULL);
+}
 /* Audio older than this (vs. the system clock) is never emitted: a late block would make libobs
  * raise its audio buffering for good (dynamic mode) or drop the source (fixed mode). A send whose
  * audio is this late is not waited for either. */
@@ -86,6 +94,9 @@ struct SendState {
 	/* end of what this send has written, in timeline samples */
 	int64_t written_end = -1;
 	uint64_t last_write_wall = 0;
+	/* duration of its last block: a source delivering in large blocks (a media file: 2048
+	 * samples, ~43 ms) is quiet that long between them without having stopped */
+	uint64_t block_ns = 0;
 	/* extra delay (samples) for a send whose audio arrives after the bus already emitted that
 	 * time - e.g. a capture card, Bluetooth, a source delivering in large chunks, or a feedback
 	 * route. Its audio is placed this much later instead of being dropped. It shrinks again
@@ -318,11 +329,11 @@ void Bus::write(const void *key, uint64_t ts, const obs_audio_data *audio, size_
 		}
 		int64_t start = ns_to_samples((int64_t)(ts - base_ts), rate) + s.offset +
 				(max_lat - s.latency); // ts >= base_ts - 1 s
+		const int64_t now_pos = ns_to_samples((int64_t)now - (int64_t)base_ts, rate);
 		if (s.written_end >= 0 && start >= emitted) {
 			/* Shrink a send offset that is no longer needed: over a 3 s window the send was
 			 * always comfortably ahead - of the bus and of real time (with one send the bus
 			 * follows it at once, so only real time shows the extra delay). */
-			const int64_t now_pos = ns_to_samples((int64_t)now - (int64_t)base_ts, rate);
 			const int64_t slack = start - std::max(emitted, now_pos);
 			s.min_slack = std::min(s.min_slack, slack);
 			if (!s.window_start)
@@ -342,7 +353,16 @@ void Bus::write(const void *key, uint64_t ts, const obs_audio_data *audio, size_
 				s.window_start = now;
 			}
 		}
-		if (start < emitted && s.written_end >= 0) {
+		/* The bus can be ahead of real time: sends that deliver early (a media file hands over
+		 * each block ~43 ms before it is due) let it emit future audio. A send that is on time
+		 * (its block ends about now) but behind that point is not late - the bus is early: let
+		 * the bus wait for it (it is active now, so nothing is emitted past it) and drop only
+		 * the overlap once, instead of placing it later for good (that was ~45 ms more delay
+		 * on a microphone sharing a bus with background music). Not on the ASIO clock: there the
+		 * bus emits on the device's clock, not when its sends have written. */
+		const bool bus_early = !clocked() && emitted > now_pos &&
+				       start + (int64_t)audio->frames + (int64_t)(rate / 40) >= now_pos; /* 25 ms */
+		if (start < emitted && s.written_end >= 0 && !bus_early) {
 			/* arrived after the bus emitted this time: move this send later (once) rather than
 			 * lose its audio, with a little reserve so jitter does not trigger it again */
 			const int64_t reserve = clocked() ? (int64_t)(rate / 1000) : 256; /* 1 ms on the ASIO clock */
@@ -393,6 +413,7 @@ void Bus::write(const void *key, uint64_t ts, const obs_audio_data *audio, size_
 		}
 		s.written_end = std::max(s.written_end, start + (int64_t)audio->frames);
 		s.last_write_wall = now;
+		s.block_ns = frames_to_ns(audio->frames, rate);
 	}
 	if (!clocked())
 		emit(channels, rate);
@@ -549,7 +570,7 @@ void Bus::emit(size_t channels, uint32_t rate)
 			int64_t safe_end = INT64_MAX;
 			int64_t any_end = -1;
 			for (auto &[k, s] : sends) {
-				if (s.written_end < 0 || now - s.last_write_wall >= SEND_IDLE_NS)
+				if (s.written_end < 0 || now - s.last_write_wall >= idle_after(s.block_ns))
 					continue;
 				any_end = std::max(any_end, s.written_end);
 				if (s.written_end > late_pos)
