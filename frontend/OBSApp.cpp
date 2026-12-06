@@ -1465,6 +1465,38 @@ vector<pair<string, string>> GetLocaleNames()
 #define ALLOW_PORTABLE_MODE 0
 #endif
 
+#ifdef __APPLE__
+/* StudioPulse: macOS has no portable mode, so the settings would be shared with an official OBS
+ * install (~/Library/Application Support/obs-studio). Keep them in their own folder instead:
+ * ~/Library/Application Support/StudioPulse-DAW/obs-studio/... */
+static std::string StudioPulseConfigName(const char *name)
+{
+	std::string n = "StudioPulse-DAW";
+	if (name && *name) {
+		n += "/";
+		n += name;
+	}
+	return n;
+}
+static int UserConfigPath(char *path, size_t size, const char *name)
+{
+	return os_get_config_path(path, size, StudioPulseConfigName(name).c_str());
+}
+static char *UserConfigPathPtr(const char *name)
+{
+	return os_get_config_path_ptr(StudioPulseConfigName(name).c_str());
+}
+#else
+static int UserConfigPath(char *path, size_t size, const char *name)
+{
+	return os_get_config_path(path, size, name);
+}
+static char *UserConfigPathPtr(const char *name)
+{
+	return os_get_config_path_ptr(name);
+}
+#endif
+
 int GetAppConfigPath(char *path, size_t size, const char *name)
 {
 #if ALLOW_PORTABLE_MODE
@@ -1475,10 +1507,10 @@ int GetAppConfigPath(char *path, size_t size, const char *name)
 			return snprintf(path, size, CONFIG_PATH);
 		}
 	} else {
-		return os_get_config_path(path, size, name);
+		return UserConfigPath(path, size, name);
 	}
 #else
-	return os_get_config_path(path, size, name);
+	return UserConfigPath(path, size, name);
 #endif
 }
 
@@ -1494,10 +1526,10 @@ char *GetAppConfigPathPtr(const char *name)
 			return NULL;
 		}
 	} else {
-		return os_get_config_path_ptr(name);
+		return UserConfigPathPtr(name);
 	}
 #else
-	return os_get_config_path_ptr(name);
+	return UserConfigPathPtr(name);
 #endif
 }
 
