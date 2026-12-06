@@ -1,0 +1,114 @@
+name: Build StudioPulse DAW (macOS)
+run-name: StudioPulse DAW macOS build ${{ github.ref_name }}
+
+# Builds this branch for macOS (Apple Silicon and Intel) and publishes the installer disk images
+# (.dmg) as a GitHub Release. Started by hand (Actions tab, or the REST API).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: vox-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    name: macOS ${{ matrix.arch }}
+    runs-on: macos-15
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x86_64]
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Prepare
+        run: |
+          # OBS derives its version from `git describe`; the shallow checkout has no tags
+          git tag -f 31.1.2 HEAD
+          sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer || true
+          xcodebuild -version
+          cmake --version
+          mkdir -p logs
+
+      - name: Configure
+        run: |
+          cmake --preset macos \
+            -DCMAKE_OSX_ARCHITECTURES:STRING=${{ matrix.arch }} \
+            -DCMAKE_COMPILE_WARNING_AS_ERROR=OFF \
+            -DOBS_VERSION_OVERRIDE=31.1.2 2>&1 | tee logs/configure.log
+          exit ${PIPESTATUS[0]}
+
+      - name: Build
+        run: |
+          cd build_macos
+          set -o pipefail
+          xcodebuild ONLY_ACTIVE_ARCH=NO \
+            -project obs-studio.xcodeproj \
+            -target obs-studio \
+            -destination "generic/platform=macOS,name=Any Mac" \
+            -configuration RelWithDebInfo \
+            -parallelizeTargets \
+            -hideShellScriptEnvironment \
+            build > ../logs/build.log 2>&1 || { grep -E "error:|BUILD FAILED" ../logs/build.log | head -60; exit 1; }
+          tail -3 ../logs/build.log
+
+      - name: Package (.dmg)
+        id: pkg
+        run: |
+          short=$(echo "${{ github.sha }}" | cut -c1-7)
+          app="StudioPulse (DAW).app"
+          built="build_macos/frontend/RelWithDebInfo/OBS.app"
+          [ -d "$built" ] || { echo "app not found: $built"; exit 1; }
+          mkdir -p dist/stage
+          ditto "$built" "dist/stage/$app"
+          codesign --verify --deep --strict "dist/stage/$app" && echo "signature OK" || echo "signature check failed"
+          ln -s /Applications dist/stage/Applications
+          name="StudioPulse-DAW-31.1.2-macOS-${{ matrix.arch }}-$short"
+          hdiutil create -volname "StudioPulse DAW" -srcfolder dist/stage -ov -format UDZO "dist/$name.dmg"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "short=$short" >> "$GITHUB_OUTPUT"
+          ls -la dist
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pkg.outputs.name }}
+          path: dist/${{ steps.pkg.outputs.name }}.dmg
+          retention-days: 30
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="studiopulse-mac-${{ steps.pkg.outputs.short }}"
+          notes="StudioPulse (DAW) 31.1.2 for macOS (arm64 = Apple Silicon M1-M4, x86_64 = Intel).
+
+          Open the .dmg and drag StudioPulse (DAW) into Applications.
+          The app is not notarized by Apple: the first time, right-click the app > Open > Open
+          (or System Settings > Privacy & Security > Open Anyway)."
+          gh release view "$tag" --repo "${{ github.repository }}" >/dev/null 2>&1 ||
+            gh release create "$tag" --repo "${{ github.repository }}" --target "${{ github.sha }}" \
+              --title "StudioPulse (DAW) macOS ($tag)" --notes "$notes" || true
+          gh release upload "$tag" "dist/${{ steps.pkg.outputs.name }}.dmg" --repo "${{ github.repository }}" --clobber
+
+      - name: Publish logs on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp build_macos/CMakeFiles/CMakeConfigureLog.yaml logs/ 2>/dev/null || true
+          [ -f logs/build.log ] && grep -E "error:|BUILD FAILED" logs/build.log | head -300 > logs/build-errors.txt || true
+          zip -qr build-logs-${{ matrix.arch }}.zip logs
+          tag="build-log-mac-$(echo "${{ github.sha }}" | cut -c1-7)"
+          gh release view "$tag" --repo "${{ github.repository }}" >/dev/null 2>&1 ||
+            gh release create "$tag" --repo "${{ github.repository }}" --target "${{ github.sha }}" --prerelease \
+              --title "Build log $tag (failed)" --notes "Automatic build log for a failed macOS build." || true
+          gh release upload "$tag" build-logs-${{ matrix.arch }}.zip --repo "${{ github.repository }}" --clobber
