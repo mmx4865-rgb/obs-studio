@@ -109,6 +109,10 @@ MonitorVolume::MonitorVolume(QWidget *parent) : QWidget(parent)
 
 	/* green while the headphones hear MASTER (the MON key on the MASTER strip) */
 	connect(ConsoleBus::Get(), &ConsoleBus::MonitorMasterChanged, this, [this](bool) { ShowMasterMode(); });
+	connect(ConsoleBus::Get(), &ConsoleBus::SkinChanged, this, [this] {
+		ShowMasterMode();
+		Show(SavedDb());
+	});
 	ShowMasterMode();
 }
 
@@ -116,7 +120,9 @@ void MonitorVolume::ShowMasterMode()
 {
 	const bool on = obs_get_monitor_master_only();
 	/* green while the headphones hear MASTER */
-	icon->setStyleSheet(QString("QLabel { color: %1; background: transparent; }").arg(on ? "#6fbf73" : "#8c939b"));
+	const bool desk = Console::Desk(); /* darker inks on the desk's silver panel */
+	icon->setStyleSheet(QString("QLabel { color: %1; background: transparent; }")
+				    .arg(on ? (desk ? "#2f8a3a" : "#6fbf73") : (desk ? "#4a4f53" : "#8c939b")));
 	const QString tip = QTStr("Console.MonitorVolumeTip") + "\n\n" +
 			    QTStr(on ? "Console.MonitorMasterOn" : "Console.MonitorMasterOff");
 	for (QWidget *w : {(QWidget *)icon, (QWidget *)slider, (QWidget *)readout})
@@ -129,7 +135,9 @@ void MonitorVolume::Show(double db)
 	readout->setText(off ? QTStr("Console.MonitorVolumeOff")
 			     : (db > -0.5 ? QStringLiteral("0 dB") : QString("%1 dB").arg((int)std::lround(db))));
 	/* lit amber while the headphones are turned down, so nobody wonders where the sound went */
-	const char *color = off ? "#e0533d" : (db > -0.5 ? "#8c939b" : "#f8ac3d");
+	const bool desk = Console::Desk();
+	const char *color = off ? (desk ? "#c8261b" : "#e0533d")
+				: (db > -0.5 ? (desk ? "#4a4f53" : "#8c939b") : (desk ? "#b4471b" : "#f8ac3d"));
 	readout->setStyleSheet(QString("QLabel { color: %1; background: transparent; }").arg(color));
 }
 

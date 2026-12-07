@@ -466,8 +466,8 @@ void OBSBasic::SetupConsoleMixer()
 		auto skin = [b] {
 			b->setStyleSheet(
 				Console::Desk()
-					? "QPushButton { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #3c4146, "
-					  "stop:1 #24282c); color: #b0b4b6; border: 1px solid #0c0e10; border-radius: 2px; "
+					? "QPushButton { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #f4f4f1, "
+					  "stop:1 #c9cbc8); color: #33373b; border: 1px solid #2a2d30; border-radius: 2px; "
 					  "padding: 0; margin: 0; min-height: 0; max-height: 18px; } "
 					  "QPushButton:checked { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, "
 					  "stop:0 #f28b4f, stop:1 #c25a22); color: #1a0c04; }"
@@ -505,11 +505,13 @@ void OBSBasic::SetupConsoleMixer()
 		if (!pflLamp)
 			return;
 		const bool on = obs_monitor_solo_active();
-		const bool modern = Console::Modern();
+		const bool modern = Console::Modern(), desk = Console::Desk();
 		pflLamp->setStyleSheet(on ? (modern ? "QLabel { color: #f2c94c; background: transparent; }"
-						    : "QLabel { color: #f8ac3d; background: transparent; }")
+						    : desk ? "QLabel { color: #c25a00; background: transparent; }"
+							   : "QLabel { color: #f8ac3d; background: transparent; }")
 					  : (modern ? "QLabel { color: #45474c; background: transparent; }"
-						    : "QLabel { color: #4a3a20; background: transparent; }"));
+						    : desk ? "QLabel { color: #7a7f83; background: transparent; }"
+							   : "QLabel { color: #4a3a20; background: transparent; }"));
 	};
 	connect(ConsoleBus::Get(), &ConsoleBus::SoloChanged, this, updatePfl);
 	connect(ConsoleBus::Get(), &ConsoleBus::SkinChanged, this, updatePfl);

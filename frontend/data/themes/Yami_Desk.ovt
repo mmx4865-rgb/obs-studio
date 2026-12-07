@@ -1,69 +1,69 @@
 @OBSThemeMeta {
-    name: 'Studio Desk (Slate)';
+    name: 'Studio Desk (Silver)';
     id: 'com.studiopulse.Desk';
-    extends: 'com.obsproject.Yami';
+    extends: 'com.obsproject.Yami.Light';
     author: 'StudioPulse';
-    dark: 'true';
+    dark: 'false';
 }
 
 /* StudioPulse "studio desk" look, after large-format analog recording desks in general (an
- * original design, no maker's layout or marks): slate panels and slate channel strips in one finish, light label plates,
- * black fader caps, square lit keys, LED meters and an orange accent, across every window:
- * black anodised menu bar, light engraved label strips on the panels, charcoal keys that light
- * up, square lamp keys for on/off settings, dark wells with green LED figures. The mixer paints
- * its own parts for this theme (Console::Desk()). */
+ * original design, no maker's layout or marks): brushed silver panels in the same finish as the
+ * mixer's channel strips, across every window: a black meter-bridge menu bar, engraved label
+ * plates with an orange marker, light grey keys that light up, square lamp keys for on/off
+ * settings, light wells, black LED windows for the status bar and readouts. The mixer paints its
+ * own parts for this theme (Console::Desk()). Built on the light Yami variant for dark icons. */
 
 @OBSThemeVars {
-    --grey1: #5b636a;
-    --grey2: #4b535a;
-    --grey3: #3e464d;
-    --grey4: #353c42;
-    --grey5: #2d3338;
-    --grey6: #262b30;
-    --grey7: #1f2327;
+    --grey1: #8d9295;
+    --grey2: #a3a7aa;
+    --grey3: #b3b6b8;
+    --grey4: #c3c6c8;
+    --grey5: #d0d2d3;
+    --grey6: #dcdedf;
+    --grey7: #e8e9ea;
     --grey8: #15181b;
 
-    --panel: #2d3338;
-    --panel_lt: #3e464d;
-    --panel_dk: #262b30;
-    --well: #15181b;
-    --line: #0c0e10;
-    --line_lt: #4b535a;
-    --ink: #e6e7e4;
-    --ink_dim: #b0b4b6;
-    --ink_mute: #7b8186;
+    --panel: #c6c9ca;
+    --panel_lt: #d6d8d9;
+    --panel_dk: #b3b6b8;
+    --well: #eef0f0;
+    --line: #2a2d30;
+    --line_lt: #8d9295;
+    --ink: #17191b;
+    --ink_dim: #33373b;
+    --ink_mute: #5f6468;
     --accent: #e8702d;
     --accent_lt: #f28b4f;
-    --accent_dk: #a8491a;
-    --accent_bg: rgba(232, 112, 45, 0.20);
-    --rec: #ff4a3d;
+    --accent_dk: #b9531c;
+    --accent_bg: rgba(232, 112, 45, 0.30);
+    --rec: #e0352a;
     --led: #6ff07a;
     --led_dim: #3f8a48;
-    --plate1: #e4e5e1;
-    --plate2: #c3c5c1;
-    --plate_ink: #1c1e20;
-    --key_top: #3c4146;
-    --key_bottom: #24282c;
-    --key_edge: #0c0e10;
-    --ok: #4fcf68;
+    --plate1: #f2f3f2;
+    --plate2: #d4d6d6;
+    --plate_ink: #17191b;
+    --key_top: #f4f4f1;
+    --key_bottom: #c9cbc8;
+    --key_edge: #5a5e61;
+    --ok: #2f9e44;
 
     --bg_window: var(--panel_dk);
     --bg_base: var(--panel);
     --bg_preview: var(--grey8);
 
-    --primary: var(--accent_dk);
-    --primary_light: #c25a22;
-    --primary_lighter: var(--accent);
-    --primary_dark: #8a3c15;
-    --primary_darker: #5e2a10;
+    --primary: var(--accent);
+    --primary_light: var(--accent_lt);
+    --primary_lighter: #f7a476;
+    --primary_dark: var(--accent_dk);
+    --primary_darker: #8a3c15;
 
-    --warning: #f2b82a;
+    --warning: #c98a00;
     --danger: var(--rec);
 
     --text: var(--ink);
     --text_light: var(--ink_dim);
     --text_muted: var(--ink_mute);
-    --text_disabled: #636a70;
+    --text_disabled: #858a8e;
     --text_inactive: var(--ink);
 
     --highlight: var(--accent);
@@ -76,27 +76,27 @@
     --border_radius_large: 3px;
 
     --input_bg: var(--well);
-    --input_bg_hover: #1b1f22;
-    --input_bg_focus: #1b1f22;
+    --input_bg_hover: #f8f9f9;
+    --input_bg_focus: #ffffff;
     --input_border: var(--line_lt);
     --input_border_hover: var(--grey1);
     --input_border_focus: var(--accent);
 
     --list_item_bg_selected: var(--accent_bg);
-    --list_item_bg_hover: rgba(255, 255, 255, 0.05);
+    --list_item_bg_hover: rgba(0, 0, 0, 0.05);
 
-    --button_bg: var(--grey3);
-    --button_bg_hover: var(--grey2);
-    --button_bg_down: var(--grey5);
+    --button_bg: var(--key_top);
+    --button_bg_hover: #ffffff;
+    --button_bg_down: var(--key_bottom);
     --button_bg_disabled: var(--grey5);
     --button_border: var(--line);
     --button_border_hover: var(--grey1);
     --button_border_focus: var(--accent);
 
-    --tab_bg: var(--grey4);
-    --tab_bg_hover: var(--grey3);
-    --tab_bg_down: var(--accent_dk);
-    --tab_bg_disabled: var(--grey5);
+    --tab_bg: var(--grey5);
+    --tab_bg_hover: var(--grey6);
+    --tab_bg_down: var(--accent);
+    --tab_bg_disabled: var(--grey4);
     --tab_border: var(--line);
     --tab_border_selected: var(--accent);
 
@@ -104,14 +104,14 @@
     --scrollbar_handle: var(--grey2);
     --scrollbar_bg: transparent;
     --scrollbar_hover: var(--grey1);
-    --scrollbar_down: #6b737a;
+    --scrollbar_down: #6f7477;
     --scrollbar_border: transparent;
 
-    --palette_light: var(--grey2);
-    --palette_mid: var(--grey7);
-    --palette_dark: var(--grey6);
-    --palette_link: var(--accent_lt);
-    --palette_linkVisited: var(--accent);
+    --palette_light: var(--grey6);
+    --palette_mid: var(--grey3);
+    --palette_dark: var(--grey2);
+    --palette_link: var(--accent_dk);
+    --palette_linkVisited: var(--accent_dk);
 }
 
 /* ---------- type ---------- */
@@ -120,7 +120,7 @@ QWidget {
     font-family: 'IBM Plex Sans KR', 'Barlow Condensed', 'Malgun Gothic', 'Open Sans', sans-serif;
 }
 
-/* ---------- desk background: slate panel with a fine grain ---------- */
+/* ---------- desk background: brushed silver with a fine grain ---------- */
 
 QMainWindow,
 QDialog {
@@ -128,12 +128,12 @@ QDialog {
     background-image: url(theme:Vintage/noise.png);
 }
 
-/* ---------- menu bar: black anodised strip, engraved light lettering ---------- */
+/* ---------- menu bar: black meter-bridge strip, light lettering ---------- */
 
 QMenuBar {
     background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #22262a, stop:1 #121416);
     border-bottom: 2px solid #000000;
-    color: var(--ink_dim);
+    color: #c9cdcf;
     font-family: 'Barlow Condensed', 'IBM Plex Sans KR', sans-serif;
     font-weight: 600;
     font-size: 11pt;
@@ -142,35 +142,39 @@ QMenuBar {
 
 QMenuBar::item {
     background: transparent;
-    color: var(--ink_dim);
+    color: #c9cdcf;
     padding: 5px 9px;
     border-radius: 1px;
 }
 
 QMenuBar::item:selected,
 QMenuBar::item:pressed {
-    background: var(--accent_dk);
-    color: #ffffff;
+    background: var(--accent);
+    color: #1e0e04;
 }
 
 QMenu {
     background-color: var(--grey7);
-    border: 1px solid #000000;
+    border: 1px solid var(--line);
     color: var(--ink);
 }
 
 QMenu::item:selected {
-    background-color: var(--accent_dk);
-    color: #ffffff;
+    background-color: var(--accent);
+    color: #1e0e04;
+}
+
+QMenu::item:disabled {
+    color: var(--text_disabled);
 }
 
 QMenu::separator {
-    background: #000000;
+    background: var(--grey2);
     height: 1px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    border-bottom: 1px solid #ffffff;
 }
 
-/* ---------- docks: slate panel, light engraved label strip on top ---------- */
+/* ---------- docks: silver panel, engraved label plate on top ---------- */
 
 QDockWidget {
     color: var(--plate_ink);
@@ -181,8 +185,8 @@ QDockWidget {
 
 QDockWidget::title {
     background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 var(--plate1), stop:1 var(--plate2));
-    border-top: 1px solid rgba(255, 255, 255, 0.8);
-    border-bottom: 2px solid #000000;
+    border-top: 1px solid #ffffff;
+    border-bottom: 2px solid var(--line);
     border-left: 4px solid var(--accent);
     padding: 4px 10px;
     border-top-left-radius: 0;
@@ -192,19 +196,19 @@ QDockWidget::title {
 
 QDockWidget::close-button,
 QDockWidget::float-button {
-    background: rgba(0, 0, 0, 0.10);
+    background: rgba(0, 0, 0, 0.08);
     border-radius: 1px;
 }
 
 QDockWidget::close-button:hover,
 QDockWidget::float-button:hover {
-    background: rgba(0, 0, 0, 0.22);
+    background: rgba(0, 0, 0, 0.18);
 }
 
 OBSDock > QWidget {
     background-color: var(--panel);
     background-image: url(theme:Vintage/noise.png);
-    border: 1px solid #000000;
+    border: 1px solid var(--line);
     border-top: 0;
     border-radius: 0;
 }
@@ -213,41 +217,43 @@ OBSDock QLabel {
     color: var(--ink_dim);
 }
 
-/* list wells (scenes, sources, ...) */
+/* list wells (scenes, sources, ...): light wells cut into the panel */
 
-OBSDock QListView,
-OBSDock QListWidget,
-OBSDock QTreeView,
+QListView,
+QListWidget,
+QTreeView,
+QTableView,
 OBSDock QTextEdit,
 OBSDock QPlainTextEdit {
     background-color: var(--well);
-    border: 1px solid #000000;
-    border-bottom-color: rgba(255, 255, 255, 0.08);
+    color: var(--ink);
+    border: 1px solid var(--line);
+    border-bottom-color: #ffffff;
     border-radius: 1px;
 }
 
 QListView::item,
 QListWidget::item,
 QTreeView::item {
-    color: var(--ink_dim);
-    border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+    color: var(--ink);
+    border-bottom: 1px solid rgba(0, 0, 0, 0.06);
 }
 
 QListView::item:hover,
 QListWidget::item:hover,
 QTreeView::item:hover {
-    background-color: rgba(255, 255, 255, 0.04);
+    background-color: rgba(0, 0, 0, 0.05);
 }
 
 QListView::item:selected,
 QListWidget::item:selected,
 QTreeView::item:selected {
     background-color: var(--accent_bg);
-    color: #ffffff;
+    color: var(--ink);
     border-left: 3px solid var(--accent);
 }
 
-/* dock tool rows (+ - gear up down): small charcoal keys */
+/* dock tool rows (+ - gear up down): small light keys */
 
 OBSDock QToolBar {
     background: transparent;
@@ -256,44 +262,44 @@ OBSDock QToolBar {
 
 OBSDock QToolBar QToolButton {
     background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 var(--key_top), stop:1 var(--key_bottom));
-    border: 1px solid #000000;
-    border-top-color: rgba(255, 255, 255, 0.16);
+    border: 1px solid var(--line);
+    border-top-color: #ffffff;
+    border-bottom: 2px solid var(--key_edge);
     border-radius: 1px;
     margin: 2px 1px 4px 1px;
 }
 
 OBSDock QToolBar QToolButton:hover {
-    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #4a5056, stop:1 #2e3338);
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #ffffff, stop:1 #d8dad7);
 }
 
 OBSDock QToolBar QToolButton:pressed {
-    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #1a1d20, stop:1 #2a2e32);
-    border-top-color: #000000;
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #c4c6c3, stop:1 #e2e3e0);
+    border-bottom-width: 1px;
     margin: 3px 1px 3px 1px;
 }
 
-/* ---------- keys (all push buttons): square charcoal keys that light up ---------- */
+/* ---------- keys (all push buttons): square light grey keys that light up ---------- */
 
 QPushButton {
     background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 var(--key_top), stop:1 var(--key_bottom));
     color: var(--ink);
-    border: 1px solid #000000;
-    border-top-color: rgba(255, 255, 255, 0.16);
+    border: 1px solid var(--line);
+    border-top-color: #ffffff;
     border-bottom: 2px solid var(--key_edge);
     border-radius: 1px;
 }
 
 QPushButton:hover {
-    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #4a5056, stop:1 #2e3338);
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #ffffff, stop:1 #d8dad7);
 }
 
 QPushButton:focus {
-    border-top-color: var(--accent_dk);
+    border-top-color: var(--accent);
 }
 
 QPushButton:pressed {
-    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #1a1d20, stop:1 #2a2e32);
-    border-top-color: #000000;
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #c4c6c3, stop:1 #e2e3e0);
     border-bottom-width: 1px;
     padding-top: 1px;
 }
@@ -347,7 +353,7 @@ QPushButton:checked:hover {
     border-bottom: 2px solid #0a2a10;
 }
 
-/* ---------- inputs: dark wells, typed values in green LED figures ---------- */
+/* ---------- inputs: light wells; typed figures in a mono face ---------- */
 
 QLineEdit,
 QTextEdit,
@@ -357,11 +363,12 @@ QDoubleSpinBox,
 QComboBox,
 QDateTimeEdit {
     background-color: var(--well);
-    border: 1px solid #000000;
-    border-bottom-color: rgba(255, 255, 255, 0.10);
+    border: 1px solid var(--line);
+    border-bottom-color: #ffffff;
     border-radius: 1px;
     color: var(--ink);
-    selection-background-color: var(--accent_dk);
+    selection-background-color: var(--accent);
+    selection-color: #1e0e04;
 }
 
 QLineEdit:focus,
@@ -375,21 +382,24 @@ QComboBox:focus {
 
 QComboBox QAbstractItemView {
     background-color: var(--grey7);
-    border: 1px solid #000000;
-    selection-background-color: var(--accent_dk);
+    color: var(--ink);
+    border: 1px solid var(--line);
+    selection-background-color: var(--accent);
+    selection-color: #1e0e04;
 }
 
 QLineEdit,
 QSpinBox,
 QDoubleSpinBox {
-    color: var(--led);
     font-family: 'IBM Plex Mono', 'IBM Plex Sans KR', monospace;
 }
 
 QLineEdit:disabled,
 QSpinBox:disabled,
-QDoubleSpinBox:disabled {
-    color: var(--led_dim);
+QDoubleSpinBox:disabled,
+QComboBox:disabled {
+    color: var(--text_disabled);
+    background-color: var(--grey5);
 }
 
 /* ---------- tabs: keys; the picked one lit ---------- */
@@ -397,21 +407,21 @@ QDoubleSpinBox:disabled {
 QTabBar::tab {
     background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 var(--key_top), stop:1 var(--key_bottom));
     color: var(--ink_dim);
-    border: 1px solid #000000;
+    border: 1px solid var(--line);
     border-bottom: 2px solid var(--key_edge);
     border-radius: 1px;
 }
 
 QTabBar::tab:selected {
-    color: #ffffff;
-    border-bottom: 2px solid var(--accent);
+    color: var(--ink);
+    border-bottom: 3px solid var(--accent);
 }
 
-/* sections: a light engraved label strip, then the rows */
+/* sections: an engraved label plate, then the rows */
 QGroupBox {
-    border: 1px solid #000000;
+    border: 1px solid var(--line_lt);
     border-top: 0px solid transparent;
-    background: rgba(0, 0, 0, 0.10);
+    background: rgba(255, 255, 255, 0.18);
     margin-top: 22px;
     padding-top: 10px;
     border-radius: 0;
@@ -425,7 +435,7 @@ QGroupBox::title {
     color: var(--plate_ink);
     background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 var(--plate1), stop:1 var(--plate2));
     border-left: 4px solid var(--accent);
-    border-bottom: 1px solid #000000;
+    border-bottom: 1px solid var(--line);
     font-family: 'IBM Plex Sans KR', 'Barlow Condensed', sans-serif;
     font-weight: 600;
 }
@@ -434,8 +444,8 @@ QHeaderView::section {
     background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 var(--plate1), stop:1 var(--plate2));
     color: var(--plate_ink);
     border: 0;
-    border-right: 1px solid rgba(0, 0, 0, 0.35);
-    border-bottom: 1px solid #000000;
+    border-right: 1px solid rgba(0, 0, 0, 0.25);
+    border-bottom: 1px solid var(--line);
     font-family: 'Barlow Condensed', 'IBM Plex Sans KR', sans-serif;
     font-weight: 600;
 }
@@ -443,7 +453,7 @@ QHeaderView::section {
 /* settings dialog page list */
 OBSBasicSettings QListWidget#listWidget {
     background-color: var(--well);
-    border: 1px solid #000000;
+    border: 1px solid var(--line);
 }
 
 /* ---------- sliders: black slot, black cap with a white line ---------- */
@@ -451,7 +461,7 @@ OBSBasicSettings QListWidget#listWidget {
 QSlider::groove:horizontal {
     background: #0a0a0b;
     border: 1px solid #000000;
-    border-bottom-color: rgba(255, 255, 255, 0.15);
+    border-bottom-color: #ffffff;
     height: 4px;
     border-radius: 0;
 }
@@ -459,14 +469,14 @@ QSlider::groove:horizontal {
 QSlider::groove:vertical {
     background: #0a0a0b;
     border: 1px solid #000000;
-    border-right-color: rgba(255, 255, 255, 0.15);
+    border-right-color: #ffffff;
     width: 4px;
     border-radius: 0;
 }
 
 QSlider::sub-page:horizontal,
 QSlider::add-page:vertical {
-    background: var(--accent_dk);
+    background: var(--accent);
 }
 
 QSlider::handle:horizontal {
@@ -517,7 +527,7 @@ VolumeMeter {
     qproperty-foregroundErrorColor: #ff4a3d;
     qproperty-magnitudeColor: #08090a;
     qproperty-majorTickColor: var(--ink_dim);
-    qproperty-minorTickColor: #4b535a;
+    qproperty-minorTickColor: var(--grey1);
     qproperty-peakDecayRate: 23.53;
 }
 
@@ -669,7 +679,7 @@ QCheckBox {
     spacing: 8px;
 }
 
-/* bottom row: light grey keys; the default one (apply / OK) lit orange */
+/* bottom row: light grey keys (deeper travel); the default one (apply / OK) lit orange */
 QDialogButtonBox QPushButton {
     background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #eeeeea, stop:1 #c4c5c1);
     color: var(--plate_ink);
@@ -721,7 +731,7 @@ OBSBasicStats QLabel[class~="text-success"] {
     color: var(--led);
 }
 
-/* about: name on a white scribble strip */
+/* about: name on a light scribble strip */
 OBSAbout QLabel#name {
     color: var(--plate_ink);
     background-color: #f6f6f2;
@@ -743,7 +753,7 @@ OBSAbout QLabel#info {
  * icons in the focus and disabled states the lamp-key rules above would otherwise take */
 .indicator-lock::indicator:checked:focus,
 .indicator-lock::indicator:checked:disabled {
-    image: url(theme:Dark/locked.svg);
+    image: url(theme:Light/locked.svg);
 }
 .indicator-lock::indicator:unchecked:focus,
 .indicator-lock::indicator:unchecked:disabled {
@@ -751,7 +761,7 @@ OBSAbout QLabel#info {
 }
 .indicator-visibility::indicator:checked:focus,
 .indicator-visibility::indicator:checked:disabled {
-    image: url(theme:Dark/visible.svg);
+    image: url(theme:Light/visible.svg);
 }
 .indicator-visibility::indicator:unchecked:focus,
 .indicator-visibility::indicator:unchecked:disabled {
@@ -759,9 +769,9 @@ OBSAbout QLabel#info {
 }
 .indicator-expand::indicator:checked:focus,
 .indicator-expand::indicator:checked:disabled {
-    image: url(theme:Dark/expand.svg);
+    image: url(theme:Light/expand.svg);
 }
 .indicator-expand::indicator:unchecked:focus,
 .indicator-expand::indicator:unchecked:disabled {
-    image: url(theme:Dark/collapse.svg);
+    image: url(theme:Light/collapse.svg);
 }

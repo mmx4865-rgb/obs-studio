@@ -945,8 +945,8 @@ protected:
 			return;
 		}
 		if (Console::Desk()) {
-			/* light insert slots (label plates) on the slate panel: a green lamp while the FX is on */
-			p.setPen(QPen(QColor(0x0c, 0x0e, 0x10), 1));
+			/* light insert slots on the desk panel: a green lamp while the FX is on */
+			p.setPen(QPen(QColor(0x5a, 0x5d, 0x60), 1));
 			if (kind == BypassOn || kind == BypassOff) {
 				const bool lit = kind == BypassOn;
 				p.setBrush(lit ? QColor(0xf2, 0xb8, 0x2a) : (hover ? QColor(0xf4, 0xf4, 0xf0) : QColor(0xe0, 0xe1, 0xdd)));
@@ -955,11 +955,11 @@ protected:
 				p.setPen(QColor(0x22, 0x24, 0x26));
 				p.drawText(r, Qt::AlignCenter, this->text());
 			} else if (kind == Add) {
-				p.setPen(QPen(hover ? QColor(0xe6, 0xe7, 0xe4) : QColor(0x8a, 0x91, 0x96), 1, Qt::DashLine));
+				p.setPen(QPen(hover ? QColor(0x3a, 0x3c, 0x3e) : QColor(0x7d, 0x80, 0x83), 1, Qt::DashLine));
 				p.setBrush(Qt::NoBrush);
 				p.drawRoundedRect(r, 1.5, 1.5);
 				p.setFont(Console::LabelFont(std::max(7.0, height() * 0.68), 600));
-				p.setPen(hover ? QColor(0xe6, 0xe7, 0xe4) : QColor(0xb0, 0xb4, 0xb6));
+				p.setPen(hover ? QColor(0x14, 0x15, 0x16) : QColor(0x4a, 0x4d, 0x50));
 				p.drawText(r, Qt::AlignCenter, this->text());
 			} else {
 				const bool on = kind == On;
@@ -1356,7 +1356,7 @@ static QLabel *section_note(const QString &text)
 {
 	auto *l = new QLabel(text);
 	l->setWordWrap(true);
-	l->setStyleSheet("QLabel { color: #8c949a; }");
+	l->setStyleSheet(Console::Desk() ? "QLabel { color: #4a4f53; }" : "QLabel { color: #8c949a; }");
 	return l;
 }
 
@@ -1402,7 +1402,7 @@ TrackRouteDialog::TrackRouteDialog(obs_source_t *source, QWidget *parent)
 		sideLay->setContentsMargins(0, 0, 0, 0);
 		auto *sideText = new QLabel;
 		sideText->setWordWrap(true);
-		sideText->setStyleSheet("QLabel { color: #ff8a5d; }");
+		sideText->setStyleSheet(Console::Desk() ? "QLabel { color: #b8321c; }" : "QLabel { color: #ff8a5d; }");
 		auto *sideFix = new QPushButton;
 		sideFix->setAutoDefault(false);
 		sideLay->addWidget(sideText, 1);
@@ -1479,12 +1479,14 @@ TrackRouteDialog::TrackRouteDialog(obs_source_t *source, QWidget *parent)
 							 (off ? QTStr("Track.WinLevelOff")
 									  .arg(QString::number(dB - unity, 'f', 1))
 							      : QTStr("Track.WinLevelOk")));
-					lvValue->setStyleSheet(off ? "QLabel { color: #ff8a5d; }"
-								   : "QLabel { color: #9bd68f; }");
+					/* darker inks on the desk's silver panel */
+					const bool desk = Console::Desk();
+					lvValue->setStyleSheet(off ? (desk ? "QLabel { color: #b8321c; }" : "QLabel { color: #ff8a5d; }")
+								   : (desk ? "QLabel { color: #1d6e2a; }" : "QLabel { color: #9bd68f; }"));
 					lvFix->setEnabled(off);
 				} else {
 					lvValue->setText(QTStr("Track.WinLevelNone"));
-					lvValue->setStyleSheet("QLabel { color: #8c949a; }");
+					lvValue->setStyleSheet(Console::Desk() ? "QLabel { color: #4a4f53; }" : "QLabel { color: #8c949a; }");
 					lvFix->setEnabled(false);
 				}
 			}
