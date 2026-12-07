@@ -852,11 +852,11 @@ void ApplyCaption(QWidget *w)
 	/* COLORREF is 0x00BBGGRR: caption = top of the aluminium plate, text = engraving ink */
 	const DWORD caption = captionSkin == 1   ? RGB(0xcd, 0xd1, 0xd4)
 			      : captionSkin == 2 ? RGB(0x11, 0x12, 0x14)
-			      : captionSkin == 3 ? RGB(0x1e, 0x22, 0x26)
+			      : captionSkin == 3 ? RGB(0x2e, 0x2e, 0x2d)
 						 : kDwmColorDefault;
 	const DWORD text = captionSkin == 1   ? RGB(0x2a, 0x30, 0x36)
 			   : captionSkin == 2 ? RGB(0xe4, 0xe5, 0xe8)
-			   : captionSkin == 3 ? RGB(0xdc, 0xde, 0xdc)
+			   : captionSkin == 3 ? RGB(0xdc, 0xdb, 0xd6)
 					      : kDwmColorDefault;
 	const DWORD border = captionSkin == 1   ? RGB(0x10, 0x14, 0x17)
 			     : captionSkin == 2 ? RGB(0x0d, 0x0e, 0x10)

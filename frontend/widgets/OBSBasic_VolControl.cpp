@@ -507,10 +507,10 @@ void OBSBasic::SetupConsoleMixer()
 		const bool on = obs_monitor_solo_active();
 		const bool modern = Console::Modern(), desk = Console::Desk();
 		pflLamp->setStyleSheet(on ? (modern ? "QLabel { color: #f2c94c; background: transparent; }"
-						    : desk ? "QLabel { color: #c25a00; background: transparent; }"
+						    : desk ? "QLabel { color: #f0822e; background: transparent; }"
 							   : "QLabel { color: #f8ac3d; background: transparent; }")
 					  : (modern ? "QLabel { color: #45474c; background: transparent; }"
-						    : desk ? "QLabel { color: #7a7f83; background: transparent; }"
+						    : desk ? "QLabel { color: #5e5e5b; background: transparent; }"
 							   : "QLabel { color: #4a3a20; background: transparent; }"));
 	};
 	connect(ConsoleBus::Get(), &ConsoleBus::SoloChanged, this, updatePfl);

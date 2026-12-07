@@ -124,17 +124,17 @@ QString SkinTitle()
 
 QColor StripTop()
 {
-	return g_modern ? QColor(0x2a, 0x2b, 0x2f) : g_desk ? QColor(0xd3, 0xd5, 0xd6) : QColor(0x23, 0x2d, 0x33);
+	return g_modern ? QColor(0x2a, 0x2b, 0x2f) : g_desk ? QColor(0x4e, 0x4e, 0x4c) : QColor(0x23, 0x2d, 0x33);
 }
 
 QColor StripBottom()
 {
-	return g_modern ? QColor(0x24, 0x25, 0x29) : g_desk ? QColor(0xb8, 0xbb, 0xbd) : QColor(0x18, 0x20, 0x26);
+	return g_modern ? QColor(0x24, 0x25, 0x29) : g_desk ? QColor(0x3b, 0x3b, 0x39) : QColor(0x18, 0x20, 0x26);
 }
 
 QColor StripInk()
 {
-	return g_desk ? QColor(0x26, 0x29, 0x2c) : QColor(0x8a, 0x94, 0x9a);
+	return g_desk ? QColor(0xd2, 0xd1, 0xcb) : QColor(0x8a, 0x94, 0x9a);
 }
 
 QColor InkOn(const QColor &band)
@@ -337,19 +337,19 @@ static void PaintFader(QPainter &p, const QRect &r, Qt::Orientation o, double po
 		return;
 	}
 	if (g_desk) {
-		/* black slot cut into the light panel, engraved ticks, a black cap with a white line */
+		/* black slot cut into the metal panel, engraved ticks, a ribbed silver cap */
 		const QRect slot = horiz ? QRect(r.left() + kp, r.center().y() - 2, r.width() - 2 * kp, 4)
 					 : QRect(r.center().x() - 2, r.top() + kp, 4, r.height() - 2 * kp);
 		p.setRenderHint(QPainter::Antialiasing, false);
 		p.fillRect(slot, QColor(0x0a, 0x0a, 0x0b));
-		p.setPen(QColor(255, 255, 255, 150));
+		p.setPen(QColor(255, 255, 255, 40));
 		if (horiz)
 			p.drawLine(slot.bottomLeft() + QPoint(0, 1), slot.bottomRight() + QPoint(0, 1));
 		else
 			p.drawLine(slot.topRight() + QPoint(1, 0), slot.bottomRight() + QPoint(1, 0));
 		for (double d : {kMaxDb, 6.0, 0.0, -5.0, -10.0, -20.0, -30.0, -40.0}) {
 			const double t = DbToPos(d);
-			p.setPen(QColor(0x1c, 0x1e, 0x20, d == 0.0 ? 220 : 120));
+			p.setPen(QColor(0xd8, 0xd8, 0xd2, d == 0.0 ? 230 : 120));
 			if (horiz) {
 				const int x = r.left() + kp + (int)std::round(t * (r.width() - 2 * kp));
 				p.drawLine(x, r.top() + 2, x, r.top() + 5);
@@ -375,18 +375,42 @@ static void PaintFader(QPainter &p, const QRect &r, Qt::Orientation o, double po
 		p.setPen(Qt::NoPen);
 		p.setBrush(QColor(0, 0, 0, 80));
 		p.drawRoundedRect(cap.translated(1, 3), 2, 2);
-		QLinearGradient g(cap.topLeft(), cap.bottomLeft());
-		const int lift = drag ? 24 : 0;
-		g.setColorAt(0.0, QColor(0x4a + lift, 0x4c + lift, 0x4f + lift));
-		g.setColorAt(0.45, QColor(0x1e + lift, 0x1f + lift, 0x21 + lift));
-		g.setColorAt(1.0, QColor(0x0b + lift, 0x0b + lift, 0x0c + lift));
+		/* brushed silver body, lit from above */
+		QLinearGradient g(cap.topLeft(), horiz ? cap.topRight() : cap.bottomLeft());
+		const int lift = drag ? 14 : 0;
+		g.setColorAt(0.0, QColor(0xe8, 0xe8, 0xe4));
+		g.setColorAt(0.5, QColor(0xb4 + lift, 0xb4 + lift, 0xb0 + lift));
+		g.setColorAt(1.0, QColor(0x86 + lift, 0x86 + lift, 0x82 + lift));
 		p.setBrush(g);
-		p.setPen(QPen(QColor(0, 0, 0), 1));
+		p.setPen(QPen(QColor(0x14, 0x14, 0x13), 1));
 		p.drawRoundedRect(cap, 2, 2);
-		const QColor line = master ? QColor(0xff, 0x4a, 0x3d) : QColor(0xf4, 0xf4, 0xf0);
-		const QRectF cl = horiz ? QRectF(cap.center().x() - 1, cap.top() + 2, 2, cap.height() - 4)
-					: QRectF(cap.left() + 2, cap.center().y() - 1, cap.width() - 4, 2);
-		p.fillRect(cl, line);
+		/* grip ribs across the cap, the middle one marks the position */
+		p.setRenderHint(QPainter::Antialiasing, false);
+		const int ribs = 7;
+		for (int i = 0; i < ribs; i++) {
+			const double f = (i + 1.0) / (ribs + 1.0);
+			const bool mid = i == ribs / 2;
+			if (horiz) {
+				const int x = (int)std::round(cap.left() + f * cap.width());
+				p.setPen(mid ? (master ? QColor(0xe0, 0x35, 0x2a) : QColor(0x1a, 0x1a, 0x19)) : QColor(0x4a, 0x4a, 0x47));
+				p.drawLine(x, (int)cap.top() + 3, x, (int)cap.bottom() - 3);
+				if (!mid) {
+					p.setPen(QColor(255, 255, 255, 170));
+					p.drawLine(x + 1, (int)cap.top() + 3, x + 1, (int)cap.bottom() - 3);
+				}
+			} else {
+				const int y = (int)std::round(cap.top() + f * cap.height());
+				p.setPen(mid ? (master ? QColor(0xe0, 0x35, 0x2a) : QColor(0x1a, 0x1a, 0x19)) : QColor(0x4a, 0x4a, 0x47));
+				p.drawLine((int)cap.left() + 3, y, (int)cap.right() - 3, y);
+				if (mid)
+					p.drawLine((int)cap.left() + 3, y + 1, (int)cap.right() - 3, y + 1);
+				else {
+					p.setPen(QColor(255, 255, 255, 170));
+					p.drawLine((int)cap.left() + 3, y + 1, (int)cap.right() - 3, y + 1);
+				}
+			}
+		}
+		p.setRenderHint(QPainter::Antialiasing, true);
 		p.setBrush(Qt::NoBrush);
 		return;
 	}
@@ -551,7 +575,7 @@ void ConsoleScale::paintEvent(QPaintEvent *)
 	p.setRenderHint(QPainter::TextAntialiasing);
 	p.setFont(LabelFont(orient == Qt::Vertical ? 10 * Zoom() : 9.5, 600));
 	const int lh = orient == Qt::Vertical ? Zi(14) : 14;
-	p.setPen(g_modern ? QColor(0x80, 0x84, 0x8c) : g_desk ? QColor(0x26, 0x29, 0x2c) : QColor(0xa9, 0xa4, 0x9b));
+	p.setPen(g_modern ? QColor(0x80, 0x84, 0x8c) : g_desk ? QColor(0x6c, 0xcf, 0x6c) : QColor(0xa9, 0xa4, 0x9b));
 	const int kp = TrackPad(orient, orient == Qt::Vertical ? Zoom() : 1.0);
 	const double marks[] = {kMaxDb, 0, -5, -10, -20, -30, -40, -INFINITY};
 	for (double d : marks) {
@@ -710,13 +734,13 @@ void TapeLabel::paintEvent(QPaintEvent *)
 		p.drawRoundedRect(r, 3, 3);
 		p.setPen(InkOn(b));
 	} else if (Desk()) {
-		/* light scribble strip (the panels' label plate); the track colour as a line along its top */
-		p.setPen(QPen(QColor(0x5a, 0x5d, 0x60), 1));
-		p.setBrush(QColor(0xf2, 0xf3, 0xf2));
+		/* black display window with green figures; the track colour as a line along its top */
+		p.setPen(QPen(QColor(0x14, 0x14, 0x13), 1));
+		p.setBrush(QColor(0x0e, 0x15, 0x10));
 		p.drawRect(r);
 		if (band.isValid())
-			p.fillRect(QRectF(r.left() + 1, r.top() + 1, r.width() - 1, 3), band);
-		p.setPen(QColor(0x14, 0x15, 0x16));
+			p.fillRect(QRectF(r.left() + 1, r.top() + 1, r.width() - 1, 2), band);
+		p.setPen(QColor(0x7b, 0xe0, 0x7b));
 	} else {
 		p.translate(r.center());
 		p.rotate(tilt);
@@ -828,7 +852,7 @@ void LampKey::paintEvent(QPaintEvent *)
 		if (down)
 			fr.translate(0, 1);
 		p.setPen(Qt::NoPen);
-		p.setBrush(QColor(0x5a, 0x5d, 0x60));
+		p.setBrush(QColor(0x14, 0x14, 0x13));
 		p.drawRoundedRect(fr.translated(0, 1.5), 1.5, 1.5);
 		QColor c0, c1, ink;
 		if (on) {
@@ -1330,8 +1354,8 @@ void MasterStrip::paintEvent(QPaintEvent *)
 	QLinearGradient bg(0, 0, orient == Qt::Vertical ? 0 : width(), orient == Qt::Vertical ? height() : 0);
 	const bool modern = Modern();
 	const bool desk = Desk();
-	bg.setColorAt(0, modern ? QColor(0x2e, 0x2f, 0x33) : desk ? QColor(0xc9, 0xcb, 0xcc) : QColor(0x2e, 0x3a, 0x42));
-	bg.setColorAt(1, modern ? QColor(0x28, 0x29, 0x2d) : desk ? QColor(0xae, 0xb1, 0xb3) : QColor(0x25, 0x30, 0x37));
+	bg.setColorAt(0, modern ? QColor(0x2e, 0x2f, 0x33) : desk ? QColor(0x5b, 0x5b, 0x58) : QColor(0x2e, 0x3a, 0x42));
+	bg.setColorAt(1, modern ? QColor(0x28, 0x29, 0x2d) : desk ? QColor(0x48, 0x48, 0x46) : QColor(0x25, 0x30, 0x37));
 	p.fillRect(rect(), bg);
 	p.fillRect(orient == Qt::Vertical ? QRect(0, 0, 2, height()) : QRect(0, 0, width(), 2),
 		   modern ? QColor(0x0d, 0x0e, 0x10) : QColor(0x07, 0x08, 0x0a));
@@ -1346,12 +1370,12 @@ void MasterStrip::paintEvent(QPaintEvent *)
 		p.drawRoundedRect(QRectF(tapeRect).adjusted(0.5, 0.5, -0.5, -0.5), 3, 3);
 		p.setPen(QColor(0xf4, 0xf5, 0xf7));
 	} else if (desk) {
-		p.setPen(QPen(QColor(0x5a, 0x5d, 0x60), 1));
-		p.setBrush(QColor(0xf2, 0xf3, 0xf2));
+		p.setPen(QPen(QColor(0x14, 0x14, 0x13), 1));
+		p.setBrush(QColor(0x0e, 0x15, 0x10));
 		p.drawRect(QRectF(tapeRect).adjusted(0.5, 0.5, -0.5, -0.5));
-		p.fillRect(QRectF(tapeRect).adjusted(1, 1, -1, 0).adjusted(0, 0, 0, 3 - tapeRect.height()),
-			   QColor(0xe2, 0x3b, 0x2e));
-		p.setPen(QColor(0x14, 0x15, 0x16));
+		p.fillRect(QRectF(tapeRect).adjusted(1, 1, -1, 0).adjusted(0, 0, 0, 2 - tapeRect.height()),
+			   QColor(0xf0, 0x82, 0x2e));
+		p.setPen(QColor(0x7b, 0xe0, 0x7b));
 	} else {
 		p.setPen(QPen(QColor(0, 0, 0, 90), 1));
 		p.setBrush(QColor(0xef, 0xca, 0x9f));
@@ -1367,7 +1391,7 @@ void MasterStrip::paintEvent(QPaintEvent *)
 	if (orient == Qt::Vertical) {
 		/* scale */
 		p.setFont(LabelFont(10, 600));
-		p.setPen(modern ? QColor(0x80, 0x84, 0x8c) : desk ? QColor(0x26, 0x29, 0x2c) : QColor(0xa9, 0xa4, 0x9b));
+		p.setPen(modern ? QColor(0x80, 0x84, 0x8c) : desk ? QColor(0x6c, 0xcf, 0x6c) : QColor(0xa9, 0xa4, 0x9b));
 		for (double d : {kMaxDb, 0.0, -5.0, -10.0, -20.0, -30.0, -40.0, (double)-INFINITY}) {
 			const int y = scaleRect.top() + kp +
 				      (int)std::round((1.0 - DbToPos(d)) * (scaleRect.height() - 2 * kp));
@@ -1376,7 +1400,7 @@ void MasterStrip::paintEvent(QPaintEvent *)
 		}
 	} else {
 		p.setFont(LabelFont(9.5, 600));
-		p.setPen(modern ? QColor(0x80, 0x84, 0x8c) : desk ? QColor(0x26, 0x29, 0x2c) : QColor(0xa9, 0xa4, 0x9b));
+		p.setPen(modern ? QColor(0x80, 0x84, 0x8c) : desk ? QColor(0x6c, 0xcf, 0x6c) : QColor(0xa9, 0xa4, 0x9b));
 		for (double d : {kMaxDb, 0.0, -5.0, -10.0, -20.0, -30.0, -40.0, (double)-INFINITY}) {
 			const int x =
 				scaleRect.left() + kp + (int)std::round(DbToPos(d) * (scaleRect.width() - 2 * kp));
@@ -1394,7 +1418,7 @@ void MasterStrip::paintEvent(QPaintEvent *)
 	p.setRenderHint(QPainter::Antialiasing, false);
 
 	/* readout */
-	p.fillRect(readoutRect, modern ? QColor(0x14, 0x15, 0x18) : desk ? QColor(0x08, 0x09, 0x08) : QColor(0x0b, 0x07, 0x05));
+	p.fillRect(readoutRect, modern ? QColor(0x14, 0x15, 0x18) : desk ? QColor(0x0e, 0x15, 0x10) : QColor(0x0b, 0x07, 0x05));
 	p.setPen(modern ? QColor(0x0d, 0x0e, 0x10) : QColor(0, 0, 0));
 	p.drawRect(readoutRect.adjusted(0, 0, -1, -1));
 	if (muted) {
@@ -1402,7 +1426,7 @@ void MasterStrip::paintEvent(QPaintEvent *)
 		p.setFont(MonoFont(11.5, 500));
 		p.drawText(readoutRect, Qt::AlignCenter, "MUTE");
 	} else {
-		p.setPen(modern ? QColor(0xe4, 0xe5, 0xe8) : desk ? QColor(0x6f, 0xf0, 0x7a) : QColor(0xf8, 0xac, 0x3d));
+		p.setPen(modern ? QColor(0xe4, 0xe5, 0xe8) : desk ? QColor(0x7b, 0xe0, 0x7b) : QColor(0xf8, 0xac, 0x3d));
 		p.setFont(MonoFont(11.5, 500));
 		p.drawText(readoutRect, Qt::AlignCenter, FormatDb(volDb) + (orient == Qt::Vertical ? " dB" : ""));
 	}
@@ -1507,12 +1531,12 @@ void MonitorHeader::paintEvent(QPaintEvent *)
 	tf.setLetterSpacing(QFont::PercentageSpacing, 125);
 	p.setFont(tf);
 	const bool modern = Modern();
-	/* the desk's silver panel takes dark engraving */
-	p.setPen(modern ? QColor(0xa3, 0xa6, 0xad) : Desk() ? QColor(0x33, 0x37, 0x3b) : QColor(0xa9, 0xa4, 0x9b));
+	/* light engraving on the desk's metal */
+	p.setPen(modern ? QColor(0xa3, 0xa6, 0xad) : Desk() ? QColor(0xd2, 0xd1, 0xcb) : QColor(0xa9, 0xa4, 0x9b));
 	const int tw = QFontMetrics(tf).horizontalAdvance(tag);
 	p.drawText(QRect(4, 0, tw + 4, height()), Qt::AlignLeft | Qt::AlignVCenter, tag);
 	p.setFont(MonoFont(11.5));
-	p.setPen(modern ? QColor(0x6e, 0x72, 0x7a) : Desk() ? QColor(0x5f, 0x64, 0x68) : QColor(0x6b, 0x73, 0x78));
+	p.setPen(modern ? QColor(0x6e, 0x72, 0x7a) : Desk() ? QColor(0x8d, 0x8c, 0x86) : QColor(0x6b, 0x73, 0x78));
 
 	/* tally lamp at the right */
 	const QString lamp = Engrave(kind == Preview ? "Console.Pvw" : "Console.OnAir");
