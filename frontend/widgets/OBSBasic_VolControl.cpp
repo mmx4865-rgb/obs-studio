@@ -38,6 +38,7 @@
 #include <qt-wrappers.hpp>
 #include <QMessageBox>
 #include <QMenuBar>
+#include <QActionGroup>
 #include <QTimer>
 #include <cstring>
 
@@ -902,6 +903,36 @@ private:
 void OBSBasic::SetupConsoleChrome()
 {
 	const QString mode = Console::LangMode();
+
+	/* View > console look: the three StudioPulse themes in one click (they sit under "Style" in
+	 * Settings > Appearance, where they are easy to miss); applied at once and saved */
+	{
+		ui->viewMenu->addSeparator();
+		QMenu *skinMenu = ui->viewMenu->addMenu(QTStr("Console.SkinMenu"));
+		auto *group = new QActionGroup(skinMenu);
+		group->setExclusive(true);
+		for (const char *id : {"com.studiopulse.Vintage", "com.studiopulse.Modern", "com.studiopulse.Desk"}) {
+			const OBSTheme *theme = App()->GetTheme(QString::fromUtf8(id));
+			if (!theme)
+				continue;
+			QAction *a = skinMenu->addAction(theme->name);
+			a->setCheckable(true);
+			a->setData(QString::fromUtf8(id));
+			group->addAction(a);
+			connect(a, &QAction::triggered, this, [id] {
+				if (!App()->SetTheme(QString::fromUtf8(id)))
+					return;
+				config_t *cfg = App()->GetUserConfig();
+				config_set_string(cfg, "Appearance", "Theme", id);
+				config_save_safe(cfg, "tmp", nullptr);
+			});
+		}
+		connect(skinMenu, &QMenu::aboutToShow, skinMenu, [skinMenu] {
+			const OBSTheme *cur = App()->GetTheme();
+			for (QAction *a : skinMenu->actions())
+				a->setChecked(cur && a->data().toString() == cur->id);
+		});
+	}
 
 	/* menu bar, right: LANG switch and the console title */
 	auto *corner = new QWidget;

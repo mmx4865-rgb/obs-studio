@@ -74,9 +74,38 @@ jobs:
           mkdir -p dist/stage
           ditto "$built" "dist/stage/$app"
           codesign --verify --deep --strict "dist/stage/$app" && echo "signature OK" || echo "signature check failed"
-          ln -s /Applications dist/stage/Applications
           name="StudioPulse-DAW-31.1.2-macOS-${{ matrix.arch }}-$short"
-          hdiutil create -volname "StudioPulse DAW" -srcfolder dist/stage -ov -format UDZO "dist/$name.dmg"
+          # StudioPulse window for the disk image: console background, the app and Applications
+          # side by side with an arrow between them (falls back to a plain image if Finder
+          # scripting is not available on the runner)
+          bg=".github/vox-dmg/background.png"
+          if tiffutil -cathidpicheck .github/vox-dmg/background.png .github/vox-dmg/background@2x.png -out dist/background.tiff; then
+            bg="dist/background.tiff"
+          fi
+          volicon=()
+          [ -f "dist/stage/$app/Contents/Resources/AppIcon.icns" ] && volicon=(--volicon "dist/stage/$app/Contents/Resources/AppIcon.icns")
+          brew install create-dmg >/dev/null 2>&1 || true
+          ok=0
+          if command -v create-dmg >/dev/null; then
+            for try in 1 2 3; do
+              rm -f "dist/$name.dmg"
+              if create-dmg --volname "StudioPulse DAW" ${volicon[@]+"${volicon[@]}"} --background "$bg" \
+                  --window-pos 200 120 --window-size 660 428 --icon-size 104 --text-size 13 \
+                  --icon "$app" 165 195 --hide-extension "$app" --app-drop-link 495 195 \
+                  "dist/$name.dmg" dist/stage; then
+                ok=1
+                break
+              fi
+              echo "create-dmg attempt $try failed"
+              sleep 5
+            done
+          fi
+          if [ "$ok" != 1 ]; then
+            echo "styled disk image not made: plain one instead"
+            rm -f "dist/$name.dmg"
+            ln -s /Applications dist/stage/Applications
+            hdiutil create -volname "StudioPulse DAW" -srcfolder dist/stage -ov -format UDZO "dist/$name.dmg"
+          fi
           echo "name=$name" >> "$GITHUB_OUTPUT"
           echo "short=$short" >> "$GITHUB_OUTPUT"
           ls -la dist
