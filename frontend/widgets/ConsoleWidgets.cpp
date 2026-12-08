@@ -698,7 +698,7 @@ void ConsoleFader::paintEvent(QPaintEvent *)
 		   orientation() == Qt::Vertical ? Zoom() : 1.0);
 	if (hasFocus()) {
 		p.setRenderHint(QPainter::Antialiasing, false);
-		p.setPen(g_modern ? QColor(AccentText().red(), AccentText().green(), AccentText().blue(), 110)
+		p.setPen(g_modern ? QColor(AccentText().red(), AccentText().green(), AccentText().blue(), g_burgundy ? 110 : 90)
 			 : g_desk ? QColor(0xe8, 0x6f, 0x2d, 140)
 				  : QColor(0xf8, 0xac, 0x3d, 70));
 		p.setBrush(Qt::NoBrush); /* PaintFader leaves the cap gradient as the brush */
@@ -923,7 +923,7 @@ void LampKey::paintEvent(QPaintEvent *)
 		p.setFont(LabelFont(10.5 * Zoom(), 700));
 		KeyLabel(p, fr, this->text(), kind == Mon);
 		if (hasFocus()) {
-			p.setPen(QPen(QColor(AccentText().red(), AccentText().green(), AccentText().blue(), 170), 1));
+			p.setPen(QPen(QColor(AccentText().red(), AccentText().green(), AccentText().blue(), g_burgundy ? 170 : 160), 1));
 			p.setBrush(Qt::NoBrush);
 			p.drawRoundedRect(fr.adjusted(1, 1, -1, -1), 2, 2);
 		}

@@ -60,8 +60,8 @@ bool Vintage();
 /* "studio desk" look of the theme com.studiopulse.Desk: light grey channel strips, black fader
  * caps, square lit keys and LED meters, like a large-format analog desk (an original design) */
 bool Desk();
-/* "burgundy DAW" look of the theme com.studiopulse.Burgundy: the flat modern painting on blue-grey
- * strips with a burgundy red accent (Modern() is true with it too) */
+/* "burgundy DAW" look of the theme com.studiopulse.Burgundy: the flat modern painting on warm
+ * charcoal strips with a burgundy red accent (Modern() is true with it too) */
 bool Burgundy();
 void SetSkin(bool vintage, bool modern, bool desk, bool burgundy = false);
 /* the flat skins' accent: blue (modern) or burgundy red, and the text drawn on it */
