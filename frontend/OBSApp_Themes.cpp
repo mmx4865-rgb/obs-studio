@@ -863,7 +863,7 @@ void ApplyCaption(QWidget *w)
 	const DWORD border = captionSkin == 1   ? RGB(0x10, 0x14, 0x17)
 			     : captionSkin == 2 ? RGB(0x0d, 0x0e, 0x10)
 			     : captionSkin == 3 ? RGB(0x0c, 0x0e, 0x10)
-			     : captionSkin == 4 ? RGB(0xa1, 0x1d, 0x1d)
+			     : captionSkin == 4 ? RGB(0xa8, 0x41, 0x5b)
 						: kDwmColorDefault;
 	set(hwnd, kDwmCaptionColor, &caption, sizeof(caption));
 	set(hwnd, kDwmTextColor, &text, sizeof(text));
