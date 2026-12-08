@@ -266,7 +266,7 @@ void VolControl::updateText()
 	bool muted = obs_source_muted(source);
 	/* console readout: "-3.0" / "-∞", red MUTE while muted */
 	volLabel->setText(muted ? QString("MUTE") : Console::FormatDb(db));
-	const int look = (muted ? 1 : 0) | (Console::Modern() ? 2 : 0) | (Console::Desk() ? 4 : 0);
+	const int look = (muted ? 1 : 0) | (Console::Modern() ? 2 : 0) | (Console::Desk() ? 4 : 0) | (Console::Burgundy() ? 8 : 0);
 	if (volLabel->property("look").toInt() != look + 1) {
 		volLabel->setProperty("look", look + 1);
 		/* one sheet with the colours of the look and the size (the theme sets label fonts) */
@@ -280,8 +280,9 @@ void VolControl::updateText()
 		} else {
 			bg = "#0b0705", fg = muted ? "#f1453b" : "#f8ac3d", border = "#000000", radius = "2px";
 		}
-		volLabel->setStyleSheet(QString("QLabel { background: %1; color: %2; border: 1px solid %3; border-radius: %4;%5 }")
-						.arg(bg, fg, border, radius, size));
+		volLabel->setStyleSheet(Console::WarmSheet(
+			QString("QLabel { background: %1; color: %2; border: 1px solid %3; border-radius: %4;%5 }")
+				.arg(bg, fg, border, radius, size)));
 	}
 
 	const char *accTextLookup = muted ? "VolControl.SliderMuted" : "VolControl.SliderUnmuted";
@@ -640,7 +641,7 @@ void VolControl::UpdatePeakReadout(bool)
 	static const QColor over[] = {QColor(0xff, 0x4a, 0x3d), QColor(0xff, 0x52, 0x52), QColor(0xff, 0x4a, 0x3d)};
 	static const QColor hot[] = {QColor(0xf8, 0xac, 0x3d), QColor(0xf2, 0xc9, 0x4c), QColor(0xf2, 0xb8, 0x2a)};
 	static const QColor fine[] = {QColor(0x9b, 0xd6, 0x8f), QColor(0x47, 0xd1, 0x6c), QColor(0x7b, 0xe0, 0x7b)};
-	const QColor color = !(p > -100.0f) ? quiet[sk] : p >= 0.0f ? over[sk] : p >= -6.0f ? hot[sk] : fine[sk];
+	const QColor color = !(p > -100.0f) ? Console::Warm(quiet[sk]) : p >= 0.0f ? over[sk] : p >= -6.0f ? hot[sk] : fine[sk];
 	QFont f = Console::MonoFont(10, 500);
 	f.setPixelSize(peakFontPx);
 	peakKey->set(t, color, f);
@@ -1098,7 +1099,7 @@ void VolControl::ApplySkin()
 	nameLabel->SetBand(modern || desk ? Track::Color(source) : QColor());
 	folderKey->setStyleSheet(QString("QPushButton { background: transparent; color: %1; border: none; padding: 0; "
 					 "margin: 0; min-height: 0; }")
-					 .arg(modern ? "#4c9dff" : desk ? "#f0822e" : "#f8ac3d"));
+					 .arg(modern ? Console::Accent().name() : desk ? QStringLiteral("#f0822e") : QStringLiteral("#f8ac3d")));
 	UpdateInputBadge();
 	if (vertical && zoneWidget)
 		ApplyZoom(); /* number colour */
@@ -1123,8 +1124,8 @@ void VolControl::paintEvent(QPaintEvent *event)
 	QFrame::paintEvent(event);
 	p.begin(this);
 	/* strip separators: dark line + faint highlight (modern: one dark line) */
-	const QColor sepDark = modern ? QColor(0x14, 0x15, 0x17) : Console::Desk() ? QColor(0x1e, 0x1e, 0x1d) : QColor(0, 0, 0, 140);
-	const QColor sepLight = modern ? QColor(0x14, 0x15, 0x17) : Console::Desk() ? QColor(0x64, 0x64, 0x61) : QColor(255, 255, 255, 13);
+	const QColor sepDark = modern ? Console::Warm(QColor(0x14, 0x15, 0x17)) : Console::Desk() ? QColor(0x1e, 0x1e, 0x1d) : QColor(0, 0, 0, 140);
+	const QColor sepLight = modern ? Console::Warm(QColor(0x14, 0x15, 0x17)) : Console::Desk() ? QColor(0x64, 0x64, 0x61) : QColor(255, 255, 255, 13);
 	if (vertical) {
 		p.fillRect(width() - 2, 0, 1, height(), sepDark);
 		p.fillRect(width() - 1, 0, 1, height(), sepLight);
@@ -1146,7 +1147,7 @@ void VolControl::paintEvent(QPaintEvent *event)
 	/* folder (bus) marks: a bracket under the bus and its tracks (strips), a tree line (rows) */
 	if (trackDepth > 0 || (trackChildren > 0 && !trackCollapsed)) {
 		QColor fc = trackFolderColor.isValid() ? trackFolderColor
-						       : (modern ? QColor(0x4c, 0x9d, 0xff)
+						       : (modern ? Console::Accent()
 							  : Console::Desk() ? QColor(0xf0, 0x82, 0x2e)
 									    : QColor(0xf8, 0xac, 0x3d));
 		if (vertical) {
@@ -1261,7 +1262,7 @@ void VolControl::UpdateInputBadge()
 	static const char *const tip[] = {"", "Track.InputMonoLeft", "Track.InputMonoRight", "Track.InputMonoSum"};
 	const int i = (int)mode >= 0 && (int)mode <= 3 ? (int)mode : 0;
 	QStringList parts, tips;
-	const QString amber = Console::Modern() ? "#4c9dff" : Console::Desk() ? "#f0822e" : "#f8ac3d";
+	const QString amber = Console::Modern() ? Console::Accent().name() : Console::Desk() ? QStringLiteral("#f0822e") : QStringLiteral("#f8ac3d");
 	const QString warn = Console::Modern() ? "#ff5252" : "#ff6a3d";
 	if (i) {
 		parts << QString("<span style=\"color:%3; font-size:%2px;\">%1</span>")

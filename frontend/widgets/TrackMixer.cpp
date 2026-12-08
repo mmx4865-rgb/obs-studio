@@ -903,42 +903,42 @@ protected:
 		QColor text;
 		if (Console::Modern()) {
 			/* flat insert slot: dark field, a blue bar on the left while the FX is on */
-			const QColor accent(0x4c, 0x9d, 0xff);
+			const QColor accent = Console::Accent();
 			if (kind == BypassOn || kind == BypassOff) {
 				const bool lit = kind == BypassOn;
-				p.setPen(QPen(QColor(0x0d, 0x0e, 0x10), 1));
-				p.setBrush(lit ? QColor(0xf2, 0xc9, 0x4c) : (hover ? QColor(0x44, 0x46, 0x4c) : QColor(0x3a, 0x3c, 0x41)));
+				p.setPen(QPen(Console::Warm(QColor(0x0d, 0x0e, 0x10)), 1));
+				p.setBrush(lit ? QColor(0xf2, 0xc9, 0x4c) : (hover ? Console::Warm(QColor(0x44, 0x46, 0x4c)) : Console::Warm(QColor(0x3a, 0x3c, 0x41))));
 				p.drawRoundedRect(r, 3, 3);
-				text = lit ? QColor(0x1d, 0x17, 0x05) : QColor(0xc4, 0xc7, 0xcc);
+				text = lit ? QColor(0x1d, 0x17, 0x05) : Console::Warm(QColor(0xc4, 0xc7, 0xcc));
 				p.setFont(Console::LabelFont(std::max(7.0, height() * 0.62), 700));
 				p.setPen(text);
 				p.drawText(r, Qt::AlignCenter, this->text());
 			} else if (kind == Add) {
-				p.setPen(QPen(hover ? QColor(0x6e, 0x72, 0x7a) : QColor(0x3d, 0x3f, 0x44), 1));
-				p.setBrush(hover ? QColor(0x2c, 0x2d, 0x31) : QColor(0x1e, 0x1f, 0x22));
+				p.setPen(QPen(hover ? Console::Warm(QColor(0x6e, 0x72, 0x7a)) : Console::Warm(QColor(0x3d, 0x3f, 0x44)), 1));
+				p.setBrush(hover ? Console::Warm(QColor(0x2c, 0x2d, 0x31)) : Console::Warm(QColor(0x1e, 0x1f, 0x22)));
 				p.drawRoundedRect(r, 3, 3);
 				p.setFont(Console::LabelFont(std::max(7.0, height() * 0.68), 600));
-				p.setPen(hover ? QColor(0xe4, 0xe5, 0xe8) : QColor(0x80, 0x84, 0x8c));
+				p.setPen(hover ? Console::Warm(QColor(0xe4, 0xe5, 0xe8)) : Console::Warm(QColor(0x80, 0x84, 0x8c)));
 				p.drawText(r, Qt::AlignCenter, this->text());
 			} else {
 				const bool on = kind == On;
-				p.setPen(QPen(QColor(0x0d, 0x0e, 0x10), 1));
-				p.setBrush(hover ? QColor(0x3a, 0x3c, 0x41) : QColor(0x31, 0x33, 0x37));
+				p.setPen(QPen(Console::Warm(QColor(0x0d, 0x0e, 0x10)), 1));
+				p.setBrush(hover ? Console::Warm(QColor(0x3a, 0x3c, 0x41)) : Console::Warm(QColor(0x31, 0x33, 0x37)));
 				p.drawRoundedRect(r, 3, 3);
 				const qreal bw = std::max(2.0, height() * 0.18);
 				p.setPen(Qt::NoPen);
-				p.setBrush(on ? accent : QColor(0x4a, 0x4c, 0x52));
+				p.setBrush(on ? accent : Console::Warm(QColor(0x4a, 0x4c, 0x52)));
 				p.drawRoundedRect(QRectF(r.left() + 1.5, r.top() + 1.5, bw, r.height() - 3), 1, 1);
 				QFont f = Console::LabelFont(std::max(7.0, height() * 0.68), 600);
 				f.setStrikeOut(!on);
 				p.setFont(f);
-				p.setPen(on ? QColor(0xe4, 0xe5, 0xe8) : QColor(0x6e, 0x72, 0x7a));
+				p.setPen(on ? Console::Warm(QColor(0xe4, 0xe5, 0xe8)) : Console::Warm(QColor(0x6e, 0x72, 0x7a)));
 				const QRectF tr = r.adjusted(bw + 5, 0, -2, 0);
 				p.drawText(tr, Qt::AlignLeft | Qt::AlignVCenter,
 					   QFontMetrics(f).elidedText(this->text(), Qt::ElideRight, (int)tr.width()));
 			}
 			if (hasFocus()) {
-				p.setPen(QPen(QColor(0x4c, 0x9d, 0xff, 160), 1));
+				p.setPen(QPen(QColor(Console::Accent().red(), Console::Accent().green(), Console::Accent().blue(), 170), 1));
 				p.setBrush(Qt::NoBrush);
 				p.drawRoundedRect(r.adjusted(1, 1, -1, -1), 2, 2);
 			}
@@ -952,7 +952,7 @@ protected:
 				p.setBrush(lit ? QColor(0xf2, 0xb8, 0x2a) : (hover ? QColor(0xf4, 0xf4, 0xf0) : QColor(0xe0, 0xe1, 0xdd)));
 				p.drawRoundedRect(r, 1.5, 1.5);
 				p.setFont(Console::LabelFont(std::max(7.0, height() * 0.62), 700));
-				p.setPen(QColor(0x22, 0x24, 0x26));
+				p.setPen(Console::Warm(QColor(0x22, 0x24, 0x26)));
 				p.drawText(r, Qt::AlignCenter, this->text());
 			} else if (kind == Add) {
 				p.setPen(QPen(hover ? QColor(0xec, 0xeb, 0xe6) : QColor(0x8d, 0x8c, 0x86), 1, Qt::DashLine));
@@ -966,13 +966,13 @@ protected:
 				p.setBrush(hover ? QColor(0xf4, 0xf4, 0xf0) : QColor(0xe6, 0xe7, 0xe3));
 				p.drawRoundedRect(r, 1.5, 1.5);
 				const qreal d = std::max(3.0, height() * 0.3);
-				p.setPen(QPen(QColor(0x3a, 0x3c, 0x3e), 0.8));
-				p.setBrush(on ? QColor(0x34, 0xc0, 0x4c) : QColor(0x9a, 0x9d, 0xa0));
+				p.setPen(QPen(Console::Warm(QColor(0x3a, 0x3c, 0x3e)), 0.8));
+				p.setBrush(on ? QColor(0x34, 0xc0, 0x4c) : Console::Warm(QColor(0x9a, 0x9d, 0xa0)));
 				p.drawEllipse(QRectF(r.left() + 3, r.center().y() - d / 2, d, d));
 				QFont f = Console::LabelFont(std::max(7.0, height() * 0.68), 600);
 				f.setStrikeOut(!on);
 				p.setFont(f);
-				p.setPen(on ? QColor(0x14, 0x15, 0x16) : QColor(0x7d, 0x80, 0x83));
+				p.setPen(on ? Console::Warm(QColor(0x14, 0x15, 0x16)) : Console::Warm(QColor(0x7d, 0x80, 0x83)));
 				const QRectF tr = r.adjusted(d + 6, 0, -2, 0);
 				p.drawText(tr, Qt::AlignLeft | Qt::AlignVCenter,
 					   QFontMetrics(f).elidedText(this->text(), Qt::ElideRight, (int)tr.width()));
@@ -988,13 +988,13 @@ protected:
 			/* bus FX bypass key: amber lamp while the FX are bypassed */
 			const bool lit = kind == BypassOn;
 			QLinearGradient g(r.topLeft(), r.bottomLeft());
-			g.setColorAt(0, lit ? QColor(0x5a, 0x3c, 0x12) : QColor(0x1d, 0x21, 0x24));
-			g.setColorAt(1, lit ? QColor(0x3c, 0x27, 0x0b) : QColor(0x15, 0x18, 0x1a));
-			p.setPen(QPen(lit ? QColor(0xf8, 0xac, 0x3d, 200) : QColor(0x0a, 0x0d, 0x0f), 1));
+			g.setColorAt(0, lit ? QColor(0x5a, 0x3c, 0x12) : Console::Warm(QColor(0x1d, 0x21, 0x24)));
+			g.setColorAt(1, lit ? QColor(0x3c, 0x27, 0x0b) : Console::Warm(QColor(0x15, 0x18, 0x1a)));
+			p.setPen(QPen(lit ? QColor(0xf8, 0xac, 0x3d, 200) : Console::Warm(QColor(0x0a, 0x0d, 0x0f)), 1));
 			p.setBrush(g);
 			p.drawRoundedRect(r, 2, 2);
 			text = lit ? (hover ? QColor(0xff, 0xe2, 0xb0) : QColor(0xf8, 0xac, 0x3d))
-				   : (hover ? QColor(0xd8, 0xdd, 0xe0) : QColor(0x7c, 0x86, 0x8d));
+				   : (hover ? Console::Warm(QColor(0xd8, 0xdd, 0xe0)) : Console::Warm(QColor(0x7c, 0x86, 0x8d)));
 			QFont f = Console::LabelFont(std::max(7.0, height() * 0.62), 700);
 			p.setFont(f);
 			p.setPen(text);
@@ -1007,28 +1007,28 @@ protected:
 			return;
 		}
 		if (kind == Add) {
-			p.setPen(QPen(hover ? QColor(0x6b, 0x76, 0x7d) : QColor(0x3e, 0x47, 0x4d), 1, Qt::DashLine));
+			p.setPen(QPen(hover ? Console::Warm(QColor(0x6b, 0x76, 0x7d)) : Console::Warm(QColor(0x3e, 0x47, 0x4d)), 1, Qt::DashLine));
 			p.setBrush(Qt::NoBrush);
 			p.drawRoundedRect(r, 2, 2);
-			text = hover ? QColor(0xd8, 0xdd, 0xe0) : QColor(0x7c, 0x86, 0x8d);
+			text = hover ? Console::Warm(QColor(0xd8, 0xdd, 0xe0)) : Console::Warm(QColor(0x7c, 0x86, 0x8d));
 		} else {
 			QLinearGradient g(r.topLeft(), r.bottomLeft());
 			if (kind == On) {
-				g.setColorAt(0, QColor(0x24, 0x34, 0x3a));
-				g.setColorAt(1, QColor(0x17, 0x21, 0x26));
+				g.setColorAt(0, Console::Warm(QColor(0x24, 0x34, 0x3a)));
+				g.setColorAt(1, Console::Warm(QColor(0x17, 0x21, 0x26)));
 				text = hover ? QColor(0xd6, 0xff, 0xe0) : QColor(0x9f, 0xe3, 0xb0);
 			} else {
-				g.setColorAt(0, QColor(0x18, 0x1c, 0x1f));
-				g.setColorAt(1, QColor(0x13, 0x16, 0x18));
-				text = hover ? QColor(0x9a, 0xa3, 0xa8) : QColor(0x5d, 0x66, 0x6c);
+				g.setColorAt(0, Console::Warm(QColor(0x18, 0x1c, 0x1f)));
+				g.setColorAt(1, Console::Warm(QColor(0x13, 0x16, 0x18)));
+				text = hover ? Console::Warm(QColor(0x9a, 0xa3, 0xa8)) : Console::Warm(QColor(0x5d, 0x66, 0x6c));
 			}
-			p.setPen(QPen(QColor(0x0a, 0x0d, 0x0f), 1));
+			p.setPen(QPen(Console::Warm(QColor(0x0a, 0x0d, 0x0f)), 1));
 			p.setBrush(g);
 			p.drawRoundedRect(r, 2, 2);
 			/* on/off lamp dot */
 			const qreal d = std::max(3.0, height() * 0.3);
 			p.setPen(Qt::NoPen);
-			p.setBrush(kind == On ? QColor(0x5d, 0xe0, 0x7a) : QColor(0x3a, 0x40, 0x44));
+			p.setBrush(kind == On ? QColor(0x5d, 0xe0, 0x7a) : Console::Warm(QColor(0x3a, 0x40, 0x44)));
 			p.drawEllipse(QRectF(r.left() + 3, r.center().y() - d / 2, d, d));
 		}
 		QFont f = Console::LabelFont(std::max(7.0, height() * 0.68), 600);

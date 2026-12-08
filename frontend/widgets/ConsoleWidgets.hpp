@@ -60,8 +60,17 @@ bool Vintage();
 /* "studio desk" look of the theme com.studiopulse.Desk: light grey channel strips, black fader
  * caps, square lit keys and LED meters, like a large-format analog desk (an original design) */
 bool Desk();
-void SetSkin(bool vintage, bool modern, bool desk);
-/* skin name for the console title: "VINTAGE CONSOLE", "MODERN DAW", "STUDIO DESK" */
+/* "burgundy DAW" look of the theme com.studiopulse.Burgundy: the flat modern painting on blue-grey
+ * strips with a burgundy red accent (Modern() is true with it too) */
+bool Burgundy();
+void SetSkin(bool vintage, bool modern, bool desk, bool burgundy = false);
+/* the flat skins' accent: blue (modern) or burgundy red, and the text drawn on it */
+QColor Accent();
+QColor AccentInk();
+/* the modern skin's cool greys, turned to warm (reddish) charcoal for the burgundy skin */
+QColor Warm(const QColor &c);
+QString WarmSheet(const QString &sheet);
+/* skin name for the console title: "VINTAGE CONSOLE", "MODERN DAW", "STUDIO DESK", "BURGUNDY DAW" */
 QString SkinTitle();
 /* dark text on the light desk strips, grey on the dark ones */
 QColor StripInk();

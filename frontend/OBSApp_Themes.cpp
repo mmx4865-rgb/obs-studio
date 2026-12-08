@@ -853,14 +853,17 @@ void ApplyCaption(QWidget *w)
 	const DWORD caption = captionSkin == 1   ? RGB(0xcd, 0xd1, 0xd4)
 			      : captionSkin == 2 ? RGB(0x11, 0x12, 0x14)
 			      : captionSkin == 3 ? RGB(0x2e, 0x2e, 0x2d)
+			      : captionSkin == 4 ? RGB(0x24, 0x1c, 0x1e)
 						 : kDwmColorDefault;
 	const DWORD text = captionSkin == 1   ? RGB(0x2a, 0x30, 0x36)
 			   : captionSkin == 2 ? RGB(0xe4, 0xe5, 0xe8)
 			   : captionSkin == 3 ? RGB(0xdc, 0xdb, 0xd6)
+			   : captionSkin == 4 ? RGB(0xee, 0xe4, 0xdf)
 					      : kDwmColorDefault;
 	const DWORD border = captionSkin == 1   ? RGB(0x10, 0x14, 0x17)
 			     : captionSkin == 2 ? RGB(0x0d, 0x0e, 0x10)
 			     : captionSkin == 3 ? RGB(0x0c, 0x0e, 0x10)
+			     : captionSkin == 4 ? RGB(0x6e, 0x14, 0x28)
 						: kDwmColorDefault;
 	set(hwnd, kDwmCaptionColor, &caption, sizeof(caption));
 	set(hwnd, kDwmTextColor, &text, sizeof(text));
@@ -1001,7 +1004,8 @@ bool OBSApp::SetTheme(const QString &name)
 	const bool vintageSkin = themeIds.contains("com.studiopulse.Vintage");
 	const bool modernSkin = themeIds.contains("com.studiopulse.Modern");
 	const bool deskSkin = themeIds.contains("com.studiopulse.Desk");
-	Console::SetSkin(vintageSkin, modernSkin, deskSkin);
+	const bool burgundySkin = themeIds.contains("com.studiopulse.Burgundy");
+	Console::SetSkin(vintageSkin, modernSkin, deskSkin, burgundySkin);
 
 	const QString stylesheet = PrepareQSS(vars, contents);
 	const QPalette palette = PreparePalette(vars, defaultPalette);
@@ -1032,7 +1036,7 @@ bool OBSApp::SetTheme(const QString &name)
 	SetMacOSDarkMode(theme->isDark);
 #endif
 #ifdef _WIN32
-	SetCaptionSkin(vintageSkin ? 1 : modernSkin ? 2 : deskSkin ? 3 : 0);
+	SetCaptionSkin(vintageSkin ? 1 : burgundySkin ? 4 : modernSkin ? 2 : deskSkin ? 3 : 0);
 #endif
 
 	emit StyleChanged();

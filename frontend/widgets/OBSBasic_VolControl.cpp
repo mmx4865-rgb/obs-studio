@@ -467,20 +467,21 @@ void OBSBasic::SetupConsoleMixer()
 		auto skin = [b] {
 			b->setStyleSheet(
 				Console::Desk()
-					? "QPushButton { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #f4f4f1, "
+					? QString("QPushButton { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #f4f4f1, "
 					  "stop:1 #c9cbc8); color: #33373b; border: 1px solid #2a2d30; border-radius: 2px; "
 					  "padding: 0; margin: 0; min-height: 0; max-height: 18px; } "
 					  "QPushButton:checked { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, "
-					  "stop:0 #f28b4f, stop:1 #c25a22); color: #1a0c04; }"
+					  "stop:0 #f28b4f, stop:1 #c25a22); color: #1a0c04; }")
 				: Console::Modern()
-					? "QPushButton { background: #2a2b2f; color: #a3a6ad; border: 1px solid #0d0e10; "
-					  "border-radius: 3px; padding: 0; margin: 0; min-height: 0; max-height: 18px; } "
-					  "QPushButton:checked { background: #4c9dff; color: #08141f; }"
-					: "QPushButton { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #1a1d21, "
+					? Console::WarmSheet(QString("QPushButton { background: #2a2b2f; color: #a3a6ad; border: 1px solid #0d0e10; "
+						  "border-radius: 3px; padding: 0; margin: 0; min-height: 0; max-height: 18px; } "
+						  "QPushButton:checked { background: %1; color: %2; }"))
+						  .arg(Console::Accent().name(), Console::AccentInk().name())
+					: QString("QPushButton { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #1a1d21, "
 					  "stop:1 #2b3036); color: #8c939b; border: 1px solid #000; border-radius: 2px; "
 					  "padding: 0; margin: 0; min-height: 0; max-height: 18px; } "
 					  "QPushButton:checked { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, "
-					  "stop:0 #f2efe6, stop:1 #bdb8ab); color: #121417; }");
+					  "stop:0 #f2efe6, stop:1 #bdb8ab); color: #121417; }"));
 		};
 		skin();
 		QObject::connect(ConsoleBus::Get(), &ConsoleBus::SkinChanged, b, skin);
@@ -507,12 +508,12 @@ void OBSBasic::SetupConsoleMixer()
 			return;
 		const bool on = obs_monitor_solo_active();
 		const bool modern = Console::Modern(), desk = Console::Desk();
-		pflLamp->setStyleSheet(on ? (modern ? "QLabel { color: #f2c94c; background: transparent; }"
+		pflLamp->setStyleSheet(Console::WarmSheet(on ? (modern ? "QLabel { color: #f2c94c; background: transparent; }"
 						    : desk ? "QLabel { color: #f0822e; background: transparent; }"
 							   : "QLabel { color: #f8ac3d; background: transparent; }")
 					  : (modern ? "QLabel { color: #45474c; background: transparent; }"
 						    : desk ? "QLabel { color: #5e5e5b; background: transparent; }"
-							   : "QLabel { color: #4a3a20; background: transparent; }"));
+							   : "QLabel { color: #4a3a20; background: transparent; }")));
 	};
 	connect(ConsoleBus::Get(), &ConsoleBus::SoloChanged, this, updatePfl);
 	connect(ConsoleBus::Get(), &ConsoleBus::SkinChanged, this, updatePfl);
@@ -911,7 +912,7 @@ void OBSBasic::SetupConsoleChrome()
 		QMenu *skinMenu = ui->viewMenu->addMenu(QTStr("Console.SkinMenu"));
 		auto *group = new QActionGroup(skinMenu);
 		group->setExclusive(true);
-		for (const char *id : {"com.studiopulse.Vintage", "com.studiopulse.Modern", "com.studiopulse.Desk"}) {
+		for (const char *id : {"com.studiopulse.Vintage", "com.studiopulse.Modern", "com.studiopulse.Desk", "com.studiopulse.Burgundy"}) {
 			const OBSTheme *theme = App()->GetTheme(QString::fromUtf8(id));
 			if (!theme)
 				continue;
@@ -950,13 +951,13 @@ void OBSBasic::SetupConsoleChrome()
 	auto skinCorner = [langLabel, sep, title = consoleTitle.data(), lang] {
 		/* the modern and desk themes have a dark menu bar */
 		const bool modern = Console::Modern() || Console::Desk();
-		langLabel->setStyleSheet(modern ? "QLabel { color: #a3a6ad; background: transparent; }"
-						: "QLabel { color: #2a3036; background: transparent; }");
-		sep->setStyleSheet(modern ? "QFrame { background: #36383d; border: none; }"
-					  : "QFrame { background: rgba(0,0,0,0.25); border-right: 1px solid "
-					    "rgba(255,255,255,0.5); }");
-		title->setStyleSheet(modern ? "QLabel { color: #6e727a; background: transparent; }"
-					    : "QLabel { color: #4a5056; background: transparent; }");
+		langLabel->setStyleSheet(Console::WarmSheet(modern ? "QLabel { color: #a3a6ad; background: transparent; }"
+								   : "QLabel { color: #2a3036; background: transparent; }"));
+		sep->setStyleSheet(Console::WarmSheet(modern ? "QFrame { background: #36383d; border: none; }"
+						     : "QFrame { background: rgba(0,0,0,0.25); border-right: 1px solid "
+						       "rgba(255,255,255,0.5); }"));
+		title->setStyleSheet(Console::WarmSheet(modern ? "QLabel { color: #6e727a; background: transparent; }"
+							       : "QLabel { color: #4a5056; background: transparent; }"));
 		lang->update();
 	};
 	skinCorner();
