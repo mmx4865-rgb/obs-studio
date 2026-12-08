@@ -7,7 +7,7 @@
 }
 
 /* StudioPulse "Burgundy DAW": a flat studio-workstation layout (clean panels, rounded
- * buttons, coloured track names) in warm charcoal with a burgundy red accent and ivory text.
+ * buttons, coloured track names) in warm charcoal with a burgundy red accent (#760c0c) and ivory text.
  * The mixer paints its own parts for this theme (Console::Burgundy()). */
 
 @OBSThemeVars {
@@ -29,10 +29,10 @@
     --ink: #efe6df;
     --ink_dim: #b8aaa4;
     --ink_mute: #82746f;
-    --accent: #b8294d;
-    --accent_lt: #d24a6a;
-    --accent_dk: #7a1430;
-    --accent_bg: rgba(184, 41, 77, 0.26);
+    --accent: #760c0c;
+    --accent_lt: #c43a3a;
+    --accent_dk: #4e0808;
+    --accent_bg: rgba(118, 12, 12, 0.42);
     --rec: #ff4d5e;
     --ok: #47d16c;
 
@@ -40,11 +40,11 @@
     --bg_base: var(--panel);
     --bg_preview: var(--grey8);
 
-    --primary: var(--accent_dk);
-    --primary_light: #9a2040;
-    --primary_lighter: var(--accent);
-    --primary_dark: #631026;
-    --primary_darker: #4a0c1c;
+    --primary: var(--accent);
+    --primary_light: #8e1616;
+    --primary_lighter: var(--accent_lt);
+    --primary_dark: #5c0a0a;
+    --primary_darker: #420707;
 
     --warning: #e0b872;
     --danger: var(--rec);

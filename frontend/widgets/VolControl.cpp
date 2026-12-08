@@ -1099,7 +1099,7 @@ void VolControl::ApplySkin()
 	nameLabel->SetBand(modern || desk ? Track::Color(source) : QColor());
 	folderKey->setStyleSheet(QString("QPushButton { background: transparent; color: %1; border: none; padding: 0; "
 					 "margin: 0; min-height: 0; }")
-					 .arg(modern ? Console::Accent().name() : desk ? QStringLiteral("#f0822e") : QStringLiteral("#f8ac3d")));
+					 .arg(modern ? Console::AccentText().name() : desk ? QStringLiteral("#f0822e") : QStringLiteral("#f8ac3d")));
 	UpdateInputBadge();
 	if (vertical && zoneWidget)
 		ApplyZoom(); /* number colour */
@@ -1147,7 +1147,7 @@ void VolControl::paintEvent(QPaintEvent *event)
 	/* folder (bus) marks: a bracket under the bus and its tracks (strips), a tree line (rows) */
 	if (trackDepth > 0 || (trackChildren > 0 && !trackCollapsed)) {
 		QColor fc = trackFolderColor.isValid() ? trackFolderColor
-						       : (modern ? Console::Accent()
+						       : (modern ? Console::AccentText()
 							  : Console::Desk() ? QColor(0xf0, 0x82, 0x2e)
 									    : QColor(0xf8, 0xac, 0x3d));
 		if (vertical) {
@@ -1262,7 +1262,7 @@ void VolControl::UpdateInputBadge()
 	static const char *const tip[] = {"", "Track.InputMonoLeft", "Track.InputMonoRight", "Track.InputMonoSum"};
 	const int i = (int)mode >= 0 && (int)mode <= 3 ? (int)mode : 0;
 	QStringList parts, tips;
-	const QString amber = Console::Modern() ? Console::Accent().name() : Console::Desk() ? QStringLiteral("#f0822e") : QStringLiteral("#f8ac3d");
+	const QString amber = Console::Modern() ? Console::AccentText().name() : Console::Desk() ? QStringLiteral("#f0822e") : QStringLiteral("#f8ac3d");
 	const QString warn = Console::Modern() ? "#ff5252" : "#ff6a3d";
 	if (i) {
 		parts << QString("<span style=\"color:%3; font-size:%2px;\">%1</span>")

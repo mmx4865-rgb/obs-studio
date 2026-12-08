@@ -131,7 +131,12 @@ void SetSkin(bool vintage, bool modern, bool desk, bool burgundy)
 
 QColor Accent()
 {
-	return g_burgundy ? QColor(0xb8, 0x29, 0x4d) : QColor(0x4c, 0x9d, 0xff);
+	return g_burgundy ? QColor(0x76, 0x0c, 0x0c) : QColor(0x4c, 0x9d, 0xff);
+}
+
+QColor AccentText()
+{
+	return g_burgundy ? QColor(0xc4, 0x3a, 0x3a) : Accent();
 }
 
 QColor AccentInk()
@@ -693,7 +698,7 @@ void ConsoleFader::paintEvent(QPaintEvent *)
 		   orientation() == Qt::Vertical ? Zoom() : 1.0);
 	if (hasFocus()) {
 		p.setRenderHint(QPainter::Antialiasing, false);
-		p.setPen(g_modern ? QColor(Accent().red(), Accent().green(), Accent().blue(), 110)
+		p.setPen(g_modern ? QColor(AccentText().red(), AccentText().green(), AccentText().blue(), 110)
 			 : g_desk ? QColor(0xe8, 0x6f, 0x2d, 140)
 				  : QColor(0xf8, 0xac, 0x3d, 70));
 		p.setBrush(Qt::NoBrush); /* PaintFader leaves the cap gradient as the brush */
@@ -901,7 +906,7 @@ void LampKey::paintEvent(QPaintEvent *)
 				ink = AccentInk();
 				break;
 			default: /* monitor (headphones): green, or the burgundy accent in that skin */
-				bg = g_burgundy ? Accent().lighter(118) : QColor(0x47, 0xd1, 0x6c);
+				bg = g_burgundy ? QColor(0xa3, 0x16, 0x16) : QColor(0x47, 0xd1, 0x6c);
 				ink = g_burgundy ? QColor(0xff, 0xff, 0xff) : QColor(0x07, 0x1d, 0x0e);
 				break;
 			}
@@ -918,7 +923,7 @@ void LampKey::paintEvent(QPaintEvent *)
 		p.setFont(LabelFont(10.5 * Zoom(), 700));
 		KeyLabel(p, fr, this->text(), kind == Mon);
 		if (hasFocus()) {
-			p.setPen(QPen(QColor(Accent().red(), Accent().green(), Accent().blue(), 170), 1));
+			p.setPen(QPen(QColor(AccentText().red(), AccentText().green(), AccentText().blue(), 170), 1));
 			p.setBrush(Qt::NoBrush);
 			p.drawRoundedRect(fr.adjusted(1, 1, -1, -1), 2, 2);
 		}

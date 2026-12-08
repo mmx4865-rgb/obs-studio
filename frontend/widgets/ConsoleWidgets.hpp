@@ -67,6 +67,8 @@ void SetSkin(bool vintage, bool modern, bool desk, bool burgundy = false);
 /* the flat skins' accent: blue (modern) or burgundy red, and the text drawn on it */
 QColor Accent();
 QColor AccentInk();
+/* the accent for text and thin lines on a dark panel (lighter where the accent itself is dark) */
+QColor AccentText();
 /* the modern skin's cool greys, turned to warm (reddish) charcoal for the burgundy skin */
 QColor Warm(const QColor &c);
 QString WarmSheet(const QString &sheet);

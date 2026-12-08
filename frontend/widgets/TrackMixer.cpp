@@ -938,7 +938,7 @@ protected:
 					   QFontMetrics(f).elidedText(this->text(), Qt::ElideRight, (int)tr.width()));
 			}
 			if (hasFocus()) {
-				p.setPen(QPen(QColor(Console::Accent().red(), Console::Accent().green(), Console::Accent().blue(), 170), 1));
+				p.setPen(QPen(QColor(Console::AccentText().red(), Console::AccentText().green(), Console::AccentText().blue(), 170), 1));
 				p.setBrush(Qt::NoBrush);
 				p.drawRoundedRect(r.adjusted(1, 1, -1, -1), 2, 2);
 			}
