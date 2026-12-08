@@ -131,12 +131,12 @@ void SetSkin(bool vintage, bool modern, bool desk, bool burgundy)
 
 QColor Accent()
 {
-	return g_burgundy ? QColor(0x76, 0x0c, 0x0c) : QColor(0x4c, 0x9d, 0xff);
+	return g_burgundy ? QColor(0xa1, 0x1d, 0x1d) : QColor(0x4c, 0x9d, 0xff);
 }
 
 QColor AccentText()
 {
-	return g_burgundy ? QColor(0xc4, 0x3a, 0x3a) : Accent();
+	return g_burgundy ? QColor(0xd8, 0x55, 0x55) : Accent();
 }
 
 QColor AccentInk()
@@ -906,7 +906,7 @@ void LampKey::paintEvent(QPaintEvent *)
 				ink = AccentInk();
 				break;
 			default: /* monitor (headphones): green, or the burgundy accent in that skin */
-				bg = g_burgundy ? QColor(0xa3, 0x16, 0x16) : QColor(0x47, 0xd1, 0x6c);
+				bg = g_burgundy ? QColor(0xc4, 0x2b, 0x2b) : QColor(0x47, 0xd1, 0x6c);
 				ink = g_burgundy ? QColor(0xff, 0xff, 0xff) : QColor(0x07, 0x1d, 0x0e);
 				break;
 			}
