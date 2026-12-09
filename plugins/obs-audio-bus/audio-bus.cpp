@@ -1305,13 +1305,15 @@ static void send_destroy(void *data)
 }
 
 /* The bus this send writes to on the audio thread (null: none, or it would feed back). */
-static std::shared_ptr<Bus> send_target_bus(bus_send *s, obs_source_t *parent)
+static std::shared_ptr<Bus> send_target_bus(bus_send *s, obs_source_t *parent, bool *into_bus = nullptr)
 {
 	std::shared_ptr<Bus> bus;
+	bool to_source = false;
 	{
 		std::unique_lock<std::mutex> g(s->bus_mutex, std::try_to_lock);
 		if (g.owns_lock()) {
 			bus = s->bus;
+			to_source = s->rcv != nullptr;
 			if (s->rcv) {
 				if (s->rcv->gone)
 					s->target_pending = true; /* removed: reconnect if it comes back (undo) */
@@ -1332,6 +1334,8 @@ static std::shared_ptr<Bus> send_target_bus(bus_send *s, obs_source_t *parent)
 		else if (up)
 			bus->noteUpstream(up);
 	}
+	if (into_bus)
+		*into_bus = bus && !to_source; /* a bus track / MASTER, not "into an input source" */
 	return bus;
 }
 
@@ -1505,13 +1509,23 @@ static struct obs_audio_data *send_filter_audio(void *data, struct obs_audio_dat
 	s->filter_run_ns = os_gettime_ns();
 	const uint64_t ts = send_map_ts(s, parent, audio->timestamp, audio->frames, info->samples_per_sec);
 	s->next_ts = ts + frames_to_ns(audio->frames, info->samples_per_sec);
-	std::shared_ptr<Bus> bus = send_target_bus(s, parent);
+	bool into_bus = false;
+	std::shared_ptr<Bus> bus = send_target_bus(s, parent, &into_bus);
 	/* Post-fader: follow the parent source's volume fader and mute, like a DAW post-fader send. */
 	float target = s->gain;
 	if (s->post_fader) {
 		if (parent)
 			target *= obs_source_muted(parent) ? 0.0f : obs_source_get_volume(parent);
 	}
+	/* A bus track / MASTER only takes what is on air: a source that is not in the program scene
+	 * (another scene, or only in the studio-mode preview) sends silence, so a scene change takes
+	 * its sound out of the buses and MASTER as well, as for a track going straight out. Silence
+	 * is still written (see below), with the usual one-block fade, so nothing clicks or stalls.
+	 * Sends into an input source or a device are left as they are, and so is a bus track's own
+	 * send (a Bus Return into MASTER): it only carries what its tracks sent, which is already
+	 * gated here, and a bus placed in one scene keeps serving the tracks of the others. */
+	if (into_bus && parent && !is_return(parent) && !obs_source_active(parent))
+		target = 0.0f;
 	const float start = s->last_gain < 0.0f ? target : s->last_gain;
 	s->last_gain = target;
 
