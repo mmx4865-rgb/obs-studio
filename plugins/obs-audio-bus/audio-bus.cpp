@@ -114,21 +114,46 @@ struct SendState {
 class Bus {
 public:
 	explicit Bus(std::string n) : name(std::move(n)) {}
+	~Bus()
+	{
+		obs_weak_source_release(ret);
+		for (obs_weak_source_t *w : spare)
+			obs_weak_source_release(w);
+	}
 
+	/* The newest Return of this bus name plays it. Others with the same name (a duplicated
+	 * bus track / MASTER, a Return renamed onto a used name) wait as spares: when the playing
+	 * one goes, a remaining one takes over instead of the bus going silent. */
 	void setReturn(obs_source_t *src)
 	{
 		std::lock_guard<std::mutex> g(mutex);
-		obs_weak_source_release(ret);
-		ret = src ? obs_source_get_weak_source(src) : nullptr;
+		if (!src)
+			return;
+		if (ret && !obs_weak_source_references_source(ret, src))
+			spare.push_back(ret);
+		else
+			obs_weak_source_release(ret);
+		ret = obs_source_get_weak_source(src);
+		dropSpare(src);
 		resetLocked();
 	}
 
 	void clearReturn(obs_source_t *src)
 	{
 		std::lock_guard<std::mutex> g(mutex);
+		dropSpare(src);
 		if (ret && obs_weak_source_references_source(ret, src)) {
 			obs_weak_source_release(ret);
 			ret = nullptr;
+			/* the newest spare still alive takes over */
+			while (!ret && !spare.empty()) {
+				obs_weak_source_t *w = spare.back();
+				spare.pop_back();
+				if (obs_weak_source_expired(w))
+					obs_weak_source_release(w);
+				else
+					ret = w;
+			}
 			resetLocked();
 		}
 	}
@@ -206,6 +231,37 @@ public:
 		upstream.push_back(up);
 	}
 
+	/* its Return (the bus track / MASTER) is soloed */
+	bool returnSoloed()
+	{
+		obs_source_t *r = nullptr;
+		{
+			std::lock_guard<std::mutex> g(mutex);
+			r = ret ? obs_weak_source_get_source(ret) : nullptr;
+		}
+		const bool solo = r && obs_source_get_monitor_solo(r);
+		obs_source_release(r);
+		return solo;
+	}
+
+	/* `b` feeds this bus, directly or through other buses */
+	bool fedBy(const Bus *b, int depth = 0)
+	{
+		if (depth > 8) /* feedback route */
+			return false;
+		std::vector<std::shared_ptr<Bus>> ups;
+		{
+			std::lock_guard<std::mutex> g(up_mutex);
+			for (auto &w : upstream)
+				if (auto u = w.lock())
+					ups.push_back(u);
+		}
+		for (auto &u : ups)
+			if (u.get() == b || u->fedBy(b, depth + 1))
+				return true;
+		return false;
+	}
+
 	int rank(int depth = 0)
 	{
 		if (depth > 8) /* feedback route */
@@ -249,6 +305,18 @@ private:
 	std::mutex mutex;      // timeline + send table
 	std::mutex emit_mutex; // keeps emitted blocks in order; only ever try-locked
 	obs_weak_source_t *ret = nullptr;
+	std::vector<obs_weak_source_t *> spare; // other Returns of the same name (under mutex)
+	void dropSpare(obs_source_t *src)
+	{
+		for (auto it = spare.begin(); it != spare.end();) {
+			if (obs_weak_source_references_source(*it, src)) {
+				obs_weak_source_release(*it);
+				it = spare.erase(it);
+			} else {
+				++it;
+			}
+		}
+	}
 	std::map<const void *, SendState> sends;
 
 	/* Timeline in samples: sample k is at base_ts + k / rate. acc[c][0] is sample `emitted`. */
@@ -537,6 +605,8 @@ void Bus::tick(uint64_t end_ts, size_t channels, uint32_t rate)
 /* Emit everything that every active send has already delivered. Runs on whichever send thread
  * gets here first; never blocks (try_lock), so no routing - not even a feedback loop - can
  * deadlock. Output happens outside the timeline mutex. */
+static constexpr size_t kMaxEmitFrames = 4096;
+
 void Bus::emit(size_t channels, uint32_t rate)
 {
 	/* A feedback route (A -> B -> A) re-enters emit() of a bus this thread is already emitting:
@@ -550,7 +620,9 @@ void Bus::emit(size_t channels, uint32_t rate)
 	emitting.push_back(this);
 
 	/* loop: a write that landed while we were outputting (and found emit busy) is sent too */
-	for (int round = 0; round < 4; round++) {
+	/* (more rounds than writes need: a backlog after a stall goes out in blocks of at most
+	 * kMaxEmitFrames - plug-ins on the Return expect blocks of a normal size) */
+	for (int round = 0; round < 16; round++) {
 		auto &block = out_block; /* reused (emit is serialized per bus): no allocation per block */
 		uint64_t block_ts = 0;
 		size_t frames = 0;
@@ -601,7 +673,7 @@ void Bus::emit(size_t channels, uint32_t rate)
 			}
 			if (safe_end <= emitted)
 				break;
-			frames = std::min((size_t)(safe_end - emitted), acc[0].size());
+			frames = std::min({(size_t)(safe_end - emitted), acc[0].size(), kMaxEmitFrames});
 			if (!frames)
 				break;
 			for (size_t c = 0; c < channels; c++) {
@@ -627,22 +699,35 @@ void Bus::emit(size_t channels, uint32_t rate)
  * offset is anchored on the first packet and kept, with small jitter smoothed away. Updated on
  * every packet from the filter's first one - even with no bus attached - so it matches the
  * anchor libobs chose for the parent source. */
+/* One caller's own smoothing state on a SendClock (a send, or a receiver's prefilter) */
+struct ClockUser {
+	uint64_t next_ts = 0;
+	/* memo of the last block: a block mapped again (the same block seen twice, e.g. by the
+	 * drive path and the source's own) must get the identical mapping - re-mapping it would
+	 * look like a jump to the smoother */
+	bool has_last = false;
+	uint64_t last_raw = 0;
+	uint32_t last_frames = 0;
+	uint64_t last_mapped = 0;
+};
+
 struct SendClock {
 	std::mutex mutex;
 	bool timing_set = false;
 	int64_t adjust = 0;
-	uint64_t next_ts = 0;
-	/* memo of the last block: every Send on the same source sees the same block and must get
-	 * the identical mapping (re-mapping it would look like a jump to the smoother) */
-	uint64_t last_raw = 0;
-	uint32_t last_frames = 0;
-	uint64_t last_mapped = 0;
+	uint64_t anchor_raw = 0; /* the block `adjust` was last anchored on */
 
-	uint64_t map(uint64_t raw_ts, uint32_t frames, uint32_t rate)
+	/* Only the anchor (`adjust`) is shared by the source's sends: the smoothing (ClockUser,
+	 * the caller's own) is not. A filter between two sends can re-stamp blocks (noise
+	 * suppression hands its blocks on one block late), so a send before it and one after it
+	 * see different timestamps for the same moment; one shared `next_ts` would pull each one
+	 * onto the other's and make both jump. Sends seeing the same block still get the same
+	 * mapping, as their own smoothing follows the same timestamps. */
+	uint64_t map(uint64_t raw_ts, uint32_t frames, uint32_t rate, ClockUser &u)
 	{
 		std::lock_guard<std::mutex> g(mutex);
-		if (timing_set && raw_ts == last_raw && frames == last_frames)
-			return last_mapped;
+		if (u.has_last && raw_ts == u.last_raw && frames == u.last_frames)
+			return u.last_mapped;
 		uint64_t in_ts = raw_ts;
 		const uint64_t now = os_gettime_ns();
 		const bool direct = udiff(in_ts, now) < MAX_TS_VAR_NS;
@@ -652,19 +737,26 @@ struct SendClock {
 		}
 		if (!timing_set) {
 			adjust = (int64_t)now - (int64_t)in_ts;
+			anchor_raw = raw_ts;
 			timing_set = true;
-		} else if (next_ts) {
-			const uint64_t diff = udiff(next_ts, in_ts);
-			if (diff > MAX_TS_VAR_NS && !direct)
-				adjust = (int64_t)now - (int64_t)in_ts; // timestamp jump: re-anchor
-			else if (diff < TS_SMOOTHING_NS)
-				in_ts = next_ts;
+		} else if (u.next_ts) {
+			const uint64_t diff = udiff(u.next_ts, in_ts);
+			if (diff > MAX_TS_VAR_NS && !direct) {
+				/* timestamp jump: re-anchor - once per block, the source's other sends
+				 * seeing the same jump keep that anchor */
+				if (raw_ts != anchor_raw)
+					adjust = (int64_t)now - (int64_t)in_ts;
+				anchor_raw = raw_ts;
+			} else if (diff < TS_SMOOTHING_NS) {
+				in_ts = u.next_ts;
+			}
 		}
-		next_ts = in_ts + frames_to_ns(frames, rate);
-		last_raw = raw_ts;
-		last_frames = frames;
-		last_mapped = (uint64_t)((int64_t)in_ts + adjust);
-		return last_mapped;
+		u.next_ts = in_ts + frames_to_ns(frames, rate);
+		u.has_last = true;
+		u.last_raw = raw_ts;
+		u.last_frames = frames;
+		u.last_mapped = (uint64_t)((int64_t)in_ts + adjust);
+		return u.last_mapped;
 	}
 };
 
@@ -693,6 +785,25 @@ static std::shared_ptr<SendClock> clock_for(const obs_source_t *parent)
 /* Registry of named buses. */
 static std::mutex g_buses_mutex;
 static std::map<std::string, std::shared_ptr<Bus>> g_buses;
+
+/* While something is soloed: does a send into `bus` still reach the output? Yes when that bus
+ * track, or a bus it feeds (e.g. MASTER), is the one soloed - soloing a bus opens what goes in. */
+static bool solo_passes(const std::shared_ptr<Bus> &bus)
+{
+	if (bus->returnSoloed())
+		return true;
+	std::vector<std::shared_ptr<Bus>> all;
+	{
+		std::lock_guard<std::mutex> g(g_buses_mutex);
+		for (auto &[n, b] : g_buses)
+			if (b != bus)
+				all.push_back(b);
+	}
+	for (auto &b : all)
+		if (b->returnSoloed() && b->fedBy(bus.get()))
+			return true;
+	return false;
+}
 
 static std::shared_ptr<Bus> get_bus(const std::string &name)
 {
@@ -788,6 +899,9 @@ struct Receiver {
 	obs_weak_source_t *weak = nullptr;
 	int users = 0;
 	std::shared_ptr<SendClock> clock;      /* the target's clock (kept: smoothing needs its state) */
+	/* audio thread only: this receiver's own smoothing on that clock */
+	std::shared_ptr<SendClock> clock_of_next;
+	ClockUser clock_user;
 	std::atomic<uint64_t> own_audio_ns{0}; /* when the target last output audio of its own */
 	std::atomic<bool> gone{false};         /* the target source was destroyed (removed) */
 	bool driving = false;                  /* drive thread only */
@@ -810,7 +924,11 @@ static void receiver_prefilter(void *param, obs_source_t *, struct obs_audio_dat
 	/* atomic: an undo of the target's removal swaps it in on the UI thread while the old
 	 * source may still be running its last block here */
 	const std::shared_ptr<SendClock> clock = std::atomic_load(&r->clock);
-	const uint64_t ts = clock->map(audio->timestamp, audio->frames, rate);
+	if (clock != r->clock_of_next) { /* swapped in: its smoothing starts again */
+		r->clock_of_next = clock;
+		r->clock_user = ClockUser();
+	}
+	const uint64_t ts = clock->map(audio->timestamp, audio->frames, rate, r->clock_user);
 	r->bus->mixInto(ts, audio, channels, rate);
 }
 
@@ -1049,6 +1167,10 @@ struct bus_send {
 	bool post_fader = true;
 	float last_gain = -1.0f;          // audio thread only: previous block's effective gain
 	std::shared_ptr<SendClock> clock; // audio thread only: shared with the source's other sends
+	ClockUser clock_user;             // audio thread only: this send's own smoothing on it
+	/* audio thread only: the target as last read under bus_mutex (used while it is busy) */
+	std::shared_ptr<Bus> seen_bus;
+	bool seen_to_source = false;
 	const obs_source_t *clock_parent = nullptr;
 	/* While the filter is disabled libobs stops calling filter_audio. A capture callback on the
 	 * parent (runs after the filter chain, on the same thread) then keeps writing silence, so
@@ -1322,6 +1444,14 @@ static std::shared_ptr<Bus> send_target_bus(bus_send *s, obs_source_t *parent, b
 				if (parent && s->receiver == obs_source_get_uuid(parent))
 					bus = nullptr;
 			}
+			s->seen_bus = bus;
+			s->seen_to_source = to_source;
+		} else {
+			/* the UI thread is changing the target (a device closing can take a while): keep
+			 * the last one for these blocks. A null bus here would let a send-only track's
+			 * sound into the mix directly, and the bus would miss it. */
+			bus = s->seen_bus;
+			to_source = s->seen_to_source;
 		}
 	}
 	/* a Bus Return sending into its own bus would feed back on itself: ignore it; into another
@@ -1392,8 +1522,9 @@ static uint64_t send_map_ts(bus_send *s, obs_source_t *parent, uint64_t raw_ts, 
 	if (!s->clock || s->clock_parent != parent) {
 		s->clock = clock_for(parent);
 		s->clock_parent = parent;
+		s->clock_user = ClockUser();
 	}
-	return s->clock->map(raw_ts, frames, rate);
+	return s->clock->map(raw_ts, frames, rate, s->clock_user);
 }
 
 /* to a Windows device (virtual cable): through the "Output to device" plug-in */
@@ -1524,7 +1655,13 @@ static struct obs_audio_data *send_filter_audio(void *data, struct obs_audio_dat
 	 * Sends into an input source or a device are left as they are, and so is a bus track's own
 	 * send (a Bus Return into MASTER): it only carries what its tracks sent, which is already
 	 * gated here, and a bus placed in one scene keeps serving the tracks of the others. */
-	if (into_bus && parent && !is_return(parent) && !obs_source_active(parent))
+	const bool off_air = into_bus && parent && !is_return(parent) && !obs_source_active(parent);
+	if (off_air)
+		target = 0.0f;
+	/* SOLO: only soloed tracks reach a bus / MASTER (the Returns themselves are not muted by a
+	 * solo, see libobs get_source_volume), unless the bus it goes into is what is soloed */
+	if (into_bus && target > 0.0f && parent && !is_return(parent) && obs_source_monitor_silenced(parent) &&
+	    !solo_passes(bus))
 		target = 0.0f;
 	const float start = s->last_gain < 0.0f ? target : s->last_gain;
 	s->last_gain = target;
@@ -1574,7 +1711,7 @@ static struct obs_audio_data *send_filter_audio(void *data, struct obs_audio_dat
 			 * one still get the sound (a reverb return can be monitored) */
 			obs_source_set_audio_send_only_block(parent);
 			/* heard through that bus ("headphones = MASTER"); a device is not in any mix */
-			if (bus)
+			if (bus && !off_air) /* off air: MASTER does not carry it, monitor it directly */
 				obs_source_mark_sent_to_bus(parent);
 		} else {
 			/* composite sources mix through another path: silence the block here (direct

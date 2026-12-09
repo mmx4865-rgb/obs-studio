@@ -290,6 +290,7 @@ static void *vx_thread(void *data)
 	long cur_lb = -1;
 	uint64_t start_ns = 0, produced = 0;
 	uint32_t cur_rate = 0;
+	uint64_t last_live_ns = os_gettime_ns();
 	os_set_thread_name("voxdsp-loopback");
 
 	while (!s->stop) {
@@ -328,6 +329,19 @@ static void *vx_thread(void *data)
 			const uint64_t ts = start_ns + util_mul_div64(produced, 1000000000ULL, rate);
 			const bool live = reader_read(&rd, r, planes[0], planes[1], n);
 			produced += n;
+#ifndef _WIN32
+			/* VoxDSP restarted: it unlinks and creates the shared memory again, and the old
+			 * mapping never comes alive. Quiet for a few seconds: map it again. (Windows keeps
+			 * the named mapping while it is open here, so the new VoxDSP writes into it.) */
+			if (live) {
+				last_live_ns = now;
+			} else if (now - last_live_ns > 3000000000ULL) {
+				map_close(s);
+				last_live_ns = now;
+				start_ns = 0;
+				continue;
+			}
+#endif
 			if (live) {
 				struct obs_source_audio a = {0};
 				a.data[0] = (const uint8_t *)planes[0];

@@ -180,6 +180,10 @@ void LoudnessPanel::Connect()
 		configuredRate = info->samples_per_sec;
 		configuredSpeakers = info->speakers;
 		configuredMix = mix;
+	} else {
+		/* same format after a gap (dock hidden, or the watchdog): the window and the filters
+		 * must not mix audio from before the gap into the new readings */
+		meter.Resume();
 	}
 
 	struct audio_convert_info conv = {};

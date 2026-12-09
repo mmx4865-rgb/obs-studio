@@ -96,8 +96,8 @@ QString OBSPlatformDocks::CleanId(int p, const QString &text)
 					return s;
 			break;
 		case P_SOOP: /* ch.sooplive.co.kr/<id>, play.sooplive.co.kr/<id>/<broadNo> */
-			if (!parts.isEmpty() && u.host().contains("sooplive"))
-				return parts[0];
+			if (!parts.isEmpty() && u.host().contains("sooplive")) /* www.sooplive.co.kr/station/<id> */
+				return (parts[0] == "station" && parts.size() > 1 ? parts[1] : parts[0]).toLower();
 			break;
 		case P_YOUTUBE: /* youtube.com/channel/UC..., studio.youtube.com/channel/UC... */
 			for (const QString &s : parts)
@@ -110,10 +110,11 @@ QString OBSPlatformDocks::CleanId(int p, const QString &text)
 					return s.mid(1);
 			break;
 		case P_TWITCH: /* twitch.tv/<name> */
-			if (!parts.isEmpty() && parts[0] != "popout")
-				return parts[0];
+			/* twitch.tv/<name>, twitch.tv/popout/<name>/chat, dashboard.twitch.tv/u/<name>/... */
+			if (!parts.isEmpty() && parts[0] != "popout" && parts[0] != "u")
+				return parts[0].toLower();
 			if (parts.size() > 1)
-				return parts[1];
+				return parts[1].toLower();
 			break;
 		}
 		return parts.isEmpty() ? t : parts.last();

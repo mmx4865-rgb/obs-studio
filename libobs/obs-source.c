@@ -5219,6 +5219,14 @@ void *obs_source_get_type_data(obs_source_t *source)
 	return obs_source_valid(source, "obs_source_get_type_data") ? source->info.type_data : NULL;
 }
 
+/* A bus track / MASTER (Bus Return) carries other tracks' sends: it is not muted by a solo
+ * itself - the sends into it are (audio-bus: only soloed tracks reach a bus), like a DAW's
+ * folder and master staying open while a track inside is soloed. */
+static inline bool is_bus_return(const obs_source_t *source)
+{
+	return source->info.unversioned_id && strcmp(source->info.unversioned_id, "audio_bus_return") == 0;
+}
+
 static float get_source_volume(obs_source_t *source, uint64_t os_time)
 {
 	if (source->push_to_mute_enabled && source->push_to_mute_pressed)
@@ -5235,7 +5243,8 @@ static float get_source_volume(obs_source_t *source, uint64_t os_time)
 
 	/* StudioPulse SOLO (DAW style, solo in place): while any source is soloed, the others leave
 	 * the output mixes. Scenes/groups are not muted: their soloed children still pass. */
-	if (!muted && obs_source_monitor_silenced(source) && !(source->info.output_flags & OBS_SOURCE_COMPOSITE))
+	if (!muted && obs_source_monitor_silenced(source) && !(source->info.output_flags & OBS_SOURCE_COMPOSITE) &&
+	    !is_bus_return(source))
 		muted = true;
 
 	if (muted || close_float(source->volume, 0.0f, 0.0001f))

@@ -22,6 +22,7 @@
 #include <condition_variable>
 #include <deque>
 #include <map>
+#include <chrono>
 #include <thread>
 #include <vector>
 
@@ -94,6 +95,7 @@ struct vst3_filter {
 	 * the SYNCROOM app) never holds back the dry signal or the source's thread. */
 	std::atomic<bool> async{false};
 	std::thread worker;
+	std::atomic<bool> worker_running{false}; /* worker_main has not returned yet */
 	std::mutex q_mutex;
 	std::condition_variable q_cv;
 	bool q_stop = false;
@@ -105,6 +107,10 @@ struct vst3_filter {
 
 static void worker_main(vst3_filter *f)
 {
+	struct Running {
+		vst3_filter *f;
+		~Running() { f->worker_running = false; }
+	} running{f};
 	std::vector<float> buf[MAX_AUDIO_CHANNELS];
 	std::unique_lock<std::mutex> g(f->q_mutex);
 	for (;;) {
@@ -135,15 +141,25 @@ static void worker_main(vst3_filter *f)
 	}
 }
 
-static void stop_worker(vst3_filter *f)
+/* false: the plug-in is still blocked inside process() after `wait_ms` (e.g. a bridge waiting
+ * forever on its app); the worker is left running, detached, and `f` must then be kept alive */
+static bool stop_worker(vst3_filter *f, int wait_ms = -1)
 {
 	if (!f->worker.joinable())
-		return;
+		return true;
 	{
 		std::lock_guard<std::mutex> g(f->q_mutex);
 		f->q_stop = true;
 	}
 	f->q_cv.notify_all();
+	if (wait_ms >= 0) {
+		for (int t = 0; f->worker_running && t < wait_ms; t += 10)
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		if (f->worker_running) {
+			f->worker.detach();
+			return false;
+		}
+	}
 	f->worker.join();
 	std::lock_guard<std::mutex> g(f->q_mutex);
 	f->q_stop = false;
@@ -151,12 +167,15 @@ static void stop_worker(vst3_filter *f)
 		q.clear();
 	for (auto &q : f->out_q)
 		q.clear();
+	return true;
 }
 
 static void start_worker(vst3_filter *f)
 {
-	if (!f->worker.joinable())
+	if (!f->worker.joinable()) {
+		f->worker_running = true;
 		f->worker = std::thread(worker_main, f);
+	}
 }
 
 /* Runs `fn` on the Qt UI thread (synchronously when already there). */
@@ -442,7 +461,15 @@ static void vst3_destroy(void *data)
 	 * module is unloaded. filter_audio is no longer called once destroy runs. */
 	run_on_ui(
 		[f]() {
-			stop_worker(f);
+			/* a plug-in stuck in process() must not freeze OBS (deleting the filter, or
+			 * quitting): after 3 s it is left as it is - its memory is not freed, as the
+			 * blocked call still uses it */
+			if (!stop_worker(f, 3000)) {
+				blog(LOG_WARNING, "[vst3] '%s' did not return from processing: left loaded",
+				     f->host.path().c_str());
+				close_editor(f);
+				return;
+			}
 			close_editor(f);
 			delete f;
 		},

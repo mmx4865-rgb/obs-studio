@@ -637,6 +637,10 @@ static void ll_stop(struct audio_monitor *monitor)
 		CloseHandle(monitor->ll_thread);
 		monitor->ll_thread = NULL;
 	}
+	/* the client was given ll_event (SetEventHandle): stop it before the handle is closed,
+	 * so it never signals a closed (or by then reused) handle value */
+	if (monitor->ll_event && monitor->client)
+		monitor->client->lpVtbl->Stop(monitor->client);
 	if (monitor->ll_event) {
 		CloseHandle(monitor->ll_event);
 		monitor->ll_event = NULL;
@@ -1052,11 +1056,12 @@ struct audio_monitor *audio_monitor_create(obs_source_t *source)
 
 	out = bmemdup(&monitor, sizeof(monitor));
 
+	/* started under the lock: a device reset (suspend_all_monitors) must not tear the stream
+	 * down while ll_start is creating its render thread */
 	pthread_mutex_lock(&obs->audio.monitoring_mutex);
 	da_push_back(obs->audio.monitors, &out);
-	pthread_mutex_unlock(&obs->audio.monitoring_mutex);
-
 	audio_monitor_init_final(out);
+	pthread_mutex_unlock(&obs->audio.monitoring_mutex);
 	return out;
 
 fail:
@@ -1112,12 +1117,13 @@ void audio_monitor_reset(struct audio_monitor *monitor)
 void audio_monitor_destroy(struct audio_monitor *monitor)
 {
 	if (monitor) {
-		audio_monitor_free(monitor);
-
+		/* out of the list first: a device reset running meanwhile (suspend_all_monitors, under
+		 * monitoring_mutex) must not free this monitor's stream a second time */
 		pthread_mutex_lock(&obs->audio.monitoring_mutex);
 		da_erase_item(obs->audio.monitors, &monitor);
 		pthread_mutex_unlock(&obs->audio.monitoring_mutex);
 
+		audio_monitor_free(monitor);
 		bfree(monitor);
 	}
 }

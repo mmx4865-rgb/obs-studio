@@ -88,7 +88,7 @@ static void restore_old_scene_changes()
 				done.emplace_back(obs_data_item_get_name(item));
 		}
 		for (const auto &name : done)
-			obs_data_unset_user_value(saved, name.c_str());
+			obs_data_erase(saved, name.c_str());
 		obs_data_item_t *left = obs_data_first(saved);
 		const bool empty = !left;
 		obs_data_item_release(&left);

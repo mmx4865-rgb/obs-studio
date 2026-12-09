@@ -300,6 +300,7 @@ bool Vst3Host::load(const std::string &path, const std::string &classUid, double
 	context.timeSigNumerator = 4;
 	context.timeSigDenominator = 4;
 	context.tempo = tempoShared.load();
+	ppq = (double)context.projectTimeSamples / sampleRate * context.tempo / 60.0;
 	data.processContext = &context;
 	latencyShared = (int)processor->getLatencySamples();
 	handler.latencyChanged = false;
@@ -390,7 +391,9 @@ bool Vst3Host::process(float **planes, uint32_t frames, int channels)
 		data.numSamples = n;
 		/* position of this block's first sample (advanced after processing) */
 		context.tempo = tempoShared.load();
-		context.projectTimeMusic = (double)context.projectTimeSamples / rate * context.tempo / 60.0;
+		/* running musical position: a tempo change moves on from where it is, instead of
+		 * re-scaling the whole history (which would jump tempo-synced LFOs and delays) */
+		context.projectTimeMusic = ppq;
 		context.barPositionMusic = std::floor(context.projectTimeMusic / 4.0) * 4.0; /* 4/4 */
 		context.continousTimeSamples = context.projectTimeSamples;
 		context.systemTime = (int64)os_gettime_ns();
@@ -400,6 +403,7 @@ bool Vst3Host::process(float **planes, uint32_t frames, int channels)
 		if (processor->process(data) != kResultOk)
 			return false; /* caller decides (dry mix must not add the dry signal twice) */
 		context.projectTimeSamples += n;
+		ppq += (double)n / rate * context.tempo / 60.0;
 		if (handler.latencyChanged.exchange(false))
 			latencyShared = (int)processor->getLatencySamples();
 		/* a channel flagged silent may not have been written: it is silence */

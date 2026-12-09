@@ -26,6 +26,10 @@ public:
 	void Configure(uint32_t rate, const std::vector<double> &weights);
 	/* integrated, range and maxima start again (the filters keep running). UI thread. */
 	void Reset();
+	/* the measurement continues after a gap (the callback was off): the filters, the 3 s window
+	 * and the sub-block in progress start empty, the integrated / range history is kept. Any
+	 * thread, while no audio is being processed. */
+	void Resume();
 
 	/* audio thread: `planes[c]` holds `frames` samples of channel c */
 	void Process(const float *const *planes, size_t frames);

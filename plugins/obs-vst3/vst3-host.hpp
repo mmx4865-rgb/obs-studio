@@ -125,6 +125,7 @@ private:
 	Steinberg::Vst::HostProcessData data;
 	Steinberg::Vst::ParameterChanges inChanges;
 	Steinberg::Vst::ProcessContext context{};
+	double ppq = 0.0; /* musical position (quarter notes) of the next block, audio thread */
 	int inChannels = 0;
 	int outChannels = 0; /* channels of the selected output bus */
 	std::atomic<int> outChannelsShared{0};

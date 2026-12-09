@@ -139,11 +139,33 @@ void LoudnessMeter::Reset()
 {
 	std::lock_guard<std::mutex> lock(mutex);
 	subSinceReset = 0;
+	/* the sub-block in progress holds audio from before the reset: start it again */
+	subPos = 0;
+	for (Channel &ch : chans)
+		ch.sum = 0.0;
 	newBlocks.clear();
 	newShorts.clear();
 	momentaryMax = shortTermMax = -HUGE_VAL;
 	peak = peakMax = 0.0;
 	resetUi = true;
+}
+
+void LoudnessMeter::Resume()
+{
+	std::lock_guard<std::mutex> lock(mutex);
+	subPos = 0;
+	subCount = 0;
+	subSinceReset = 0; /* the next gating blocks are built only from new audio */
+	std::fill(std::begin(ring), std::end(ring), 0.0);
+	for (Channel &ch : chans) {
+		ch.sum = 0.0;
+		ch.shelf.z1 = ch.shelf.z2 = 0.0;
+		ch.highpass.z1 = ch.highpass.z2 = 0.0;
+		std::fill(ch.hist.begin(), ch.hist.end(), 0.0f);
+		ch.histPos = 0;
+		ch.quietRun = 0;
+	}
+	momentary = shortTerm = -HUGE_VAL;
 }
 
 /* `bound`: the true peak found so far (it only matters whether the result beats it). While the

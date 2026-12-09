@@ -1733,14 +1733,14 @@ void OBSBasic::closeEvent(QCloseEvent *event)
 	SaveProjectNow();
 	auth.reset();
 
+	config_set_string(App()->GetUserConfig(), "BasicWindow", "DockState", saveState().toBase64().constData());
+
 #ifdef _WIN32
 	/* from here on everything is saved: ends OBS with a report if the rest gets stuck */
 	StartShutdownWatchdog();
 #endif
 
 	delete extraBrowsers;
-
-	config_set_string(App()->GetUserConfig(), "BasicWindow", "DockState", saveState().toBase64().constData());
 
 #ifdef BROWSER_AVAILABLE
 	if (cef)

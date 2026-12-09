@@ -743,11 +743,18 @@ void CheckFxBypass(obs_source_t *bus)
 			OBSDataAutoRelease item = obs_data_array_item(list, i);
 			if (strcmp(obs_data_get_string(item, "src"), owner) != 0)
 				continue; /* the original's tracks: not the copy's business */
-			OBSSourceAutoRelease orig = obs_get_source_by_uuid(owner);
-			OBSSource of = orig ? filter_by_uuid(orig, obs_data_get_string(item, "fx")) : OBSSource();
-			if (!of)
+			/* the name stored with the record; records from before it: the original's FX */
+			std::string fxName = obs_data_get_string(item, "name");
+			if (fxName.empty()) {
+				OBSSourceAutoRelease orig = obs_get_source_by_uuid(owner);
+				OBSSource of = orig ? filter_by_uuid(orig, obs_data_get_string(item, "fx"))
+						    : OBSSource();
+				if (of)
+					fxName = obs_source_get_name(of);
+			}
+			if (fxName.empty())
 				continue;
-			OBSSourceAutoRelease mine = obs_source_get_filter_by_name(bus, obs_source_get_name(of));
+			OBSSourceAutoRelease mine = obs_source_get_filter_by_name(bus, fxName.c_str());
 			if (mine && !obs_source_enabled(mine)) {
 				obs_source_set_enabled(mine, true);
 				restored++;
@@ -821,6 +828,9 @@ static void set_fx_bypass(obs_source_t *bus, bool on, bool withChildren, bool sa
 				OBSDataAutoRelease item = obs_data_create();
 				obs_data_set_string(item, "src", obs_source_get_uuid(t));
 				obs_data_set_string(item, "fx", obs_source_get_uuid(f));
+				/* a copy of this bus matches its own FX by name, also once the original
+				 * is gone (see CheckFxBypass) */
+				obs_data_set_string(item, "name", obs_source_get_name(f));
 				obs_data_array_push_back(list, item);
 				obs_source_set_enabled(f, false);
 				changed++;
@@ -1125,7 +1135,7 @@ void TrackFxBox::Rebuild()
 				a->setCheckable(true);
 				a->setChecked(obs_source_enabled(f));
 				OBSSource ff = f;
-				connect(a, &QAction::toggled, this, [ff](bool on) {
+				connect(a, &QAction::toggled, &menu, [ff](bool on) {
 					obs_source_set_enabled(ff, on);
 					if (OBSBasic *main = OBSBasic::Get())
 						main->SaveProject();
@@ -1133,7 +1143,7 @@ void TrackFxBox::Rebuild()
 			}
 			menu.addSeparator();
 			OBSSource src(s.Get());
-			menu.addAction(QTStr("Track.FxAddMenu"), this, [src] { Track::OpenFx(src, nullptr, true); });
+			menu.addAction(QTStr("Track.FxAddMenu"), &menu, [src] { Track::OpenFx(src, nullptr, true); });
 			menu.exec(b->mapToGlobal(QPoint(0, b->height())));
 		});
 		box->addWidget(b);
@@ -1314,6 +1324,14 @@ static std::map<obs_source_t *, QPointer<TrackRouteDialog>> g_routeDialogs;
 void TrackRouteDialog::Open(obs_source_t *source, QWidget *parent)
 {
 	auto it = g_routeDialogs.find(source);
+	/* the key is an address: a window left from a source that is gone (a new source can be
+	 * at the same address) is not this source's */
+	if (it != g_routeDialogs.end() && it->second &&
+	    OBSSourceAutoRelease(OBSGetStrongRef(it->second->weak)) != source) {
+		it->second->close();
+		g_routeDialogs.erase(it);
+		it = g_routeDialogs.end();
+	}
 	if (it != g_routeDialogs.end() && it->second) {
 		it->second->show();
 		it->second->raise();
@@ -1774,8 +1792,11 @@ void TrackRouteDialog::RebuildSends()
 void TrackRouteDialog::RebuildReceives()
 {
 	OBSSourceAutoRelease src = OBSGetStrongRef(weak);
-	if (!src)
+	if (!src) {
+		/* the track is gone (its scene item deleted: no "remove" signal for an input) */
+		QMetaObject::invokeMethod(this, "close", Qt::QueuedConnection);
 		return;
+	}
 	struct Rx {
 		QString from;
 		bool on;
